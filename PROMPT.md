@@ -36,7 +36,9 @@ You are a spear-nosed fish in a glowing night ocean full of other fish. The ocea
   - Plankton adds to `progress`. When `progress ≥ scaleCost(scales) = round(10 × (1 + scales/70))`, the fish gains **+1 Scale**.
   - Show a small glow pop on each bite, plus an aggregated floating "+N Scales" text for the player.
 - **Size:** `R = 12 + 3.2 × (scales + progress/cost)^0.62`, multiplied by 1.08 at Tier 4. That gives R≈12 at 0 scales, ≈48 at 50, ≈122 at 300, and 160+ at 500. The drawn size lerps smoothly toward the target, both when growing and shrinking.
-- **Scale orbs:** scales knocked off a fish burst out as glowing hexagonal orbs in that fish's color, worth +1 each. If there are more than 90, spread the value across 90 orbs.
+- **Scale orbs:** scales knocked off a fish burst out as collectible **fish scales** in that fish's color, worth +1 each.
+  - Each one is drawn as a real cycloid scale from a cached sprite: a rounded free edge, growth-ring arcs, radial ridges, an iridescent gradient, a highlight and a white rim.
+  - Scales tumble slowly and flip like sequins (vertical scale `0.22 + 0.78×|cos(3.2t)|`), with a white glint when facing the viewer. If there are more than 90, spread the value across 90 orbs.
   - Orbs fly outward, slow down, and can't be eaten for their first 0.35 s.
   - They fade out after 40 s.
 - **Soft cap:** above 80 scales, a fish loses scales at `ex×0.003 + ex²×0.00003` per second, where `ex = scales − 80`. Giants of 200–450 can exist, with brief spikes after big kills. Without this, one bot reached 700+ by eating its victims' orbs.
@@ -54,6 +56,7 @@ You are a spear-nosed fish in a glowing night ocean full of other fish. The ocea
 - **Giants are slower.** Let `giant = clamp(1 − (scales − 50)/500, 0.55, 1)`. Multiply turn rate by `giant` and speed by `0.85 + 0.15 × giant`.
 - Every fish has:
   - A swimming tail wag and fluttering pectoral fins.
+  - A body texture of overlapping scale arcs (free edge toward the tail, with a dark line plus a light offset line; skipped when the fish is tiny on screen), and an iridescent sheen band sweeping along the body.
   - Eyes on both sides and a white spear snout.
   - A **pulsing orange-red belly patch**, which turns pale while the fish has i-frames.
   - Flicker while it has i-frames, and a white flash when hit.
@@ -106,13 +109,14 @@ Kills add an entry to the kill feed and give the killer credit for kills and sca
   - You can only boost while `scales + progress/cost > 2`, so a fresh fish has to eat before it has anything to boost with.
   - About 60% of the burnt mass falls behind as a trail of plankton in the fish's color (value 1 each, one per 1.6 progress burnt), which other fish can chase and eat.
   - The HUD's BOOST bar shows the reserve as `clamp((mass − 2)/12, 0, 1)` and the text says "eat more first", "costs scales", or "BOOSTING −X scales/s". Bots use the same reserve value to decide when they can afford to boost.
-  - Boost effects:
-    - A glowing, tapering ribbon trail in the fish's color (about 32 tail points, drawn additively; it fades once boosting stops).
-    - A colored aura around the body.
-    - A ring and bubble burst when boosting starts.
-    - Speed streaks rushing past the player.
+  - Boost effects should look like real water, not neon:
+    - **V-shaped Kelvin wake:** record the tail path every 0.03 s while boosting and keep 1.1 s of it. Draw two pale arms offset sideways by `0.35R + age × (70 + 0.6R)`, so the older a point is, the wider the V. Fade alpha and width with age, and use butt line caps (round caps show dots where segments overlap).
+    - Add a soft band of churned water along the center line for 0.6 s.
+    - **Cavitation bubbles:** a stream of small, varied bubbles kicked back off the tail.
+    - **Motion-blur afterimages:** the last 4 body and tail silhouettes, sampled every 0.04 s, drawn faintly behind the fish.
+    - **Body:** the tail beats 1.5× faster with a wider wag, and the body stretches slightly (×1.06 long, ×0.94 wide).
+    - When boosting starts, a pale water ring and a bubble burst.
     - The camera pulls back about 7%.
-    - The Tier 2 sail fin opens wider.
 - **Fire:** right-click or Space.
 - **Touch:**
   - Touching anywhere creates a floating virtual joystick.

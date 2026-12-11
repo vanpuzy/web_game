@@ -181,6 +181,40 @@ function planktonSprite(h, rich, frame) {
   return c;
 }
 
+// Dropped scale: a real cycloid fish-scale (rounded free edge, growth rings, ridges, iridescent sheen)
+const scaleCache = new Map();
+function scaleSprite(h) {
+  h = Math.round(h / 10) * 10;
+  let c = scaleCache.get(h);
+  if (c) return c;
+  c = document.createElement('canvas'); c.width = c.height = 48;
+  const g = c.getContext('2d'), S = 20;
+  g.translate(24, 24);
+  const shape = () => {
+    g.beginPath(); g.moveTo(0, S);
+    g.bezierCurveTo(-S * 0.55, S * 0.75, -S * 0.95, S * 0.05, -S * 0.82, -S * 0.45);
+    g.quadraticCurveTo(0, -S * 1.15, S * 0.82, -S * 0.45);
+    g.bezierCurveTo(S * 0.95, S * 0.05, S * 0.55, S * 0.75, 0, S);
+    g.closePath();
+  };
+  const gr = g.createLinearGradient(-S, -S, S, S);
+  gr.addColorStop(0, `hsl(${h + 50},95%,88%)`); gr.addColorStop(0.35, `hsl(${h + 15},90%,68%)`);
+  gr.addColorStop(0.7, `hsl(${h},85%,52%)`); gr.addColorStop(1, `hsl(${h - 25},80%,34%)`);
+  shape(); g.fillStyle = gr; g.fill();
+  g.save(); shape(); g.clip();
+  g.lineWidth = 1; g.strokeStyle = 'rgba(255,255,255,0.3)';
+  for (let k = 1; k <= 3; k++) { g.beginPath(); g.arc(0, S * 0.95, S * (0.5 + k * 0.42), -Math.PI * 0.9, -Math.PI * 0.1); g.stroke(); }
+  g.strokeStyle = 'rgba(255,255,255,0.16)';
+  for (const a of [-0.55, -0.2, 0.2, 0.55]) { g.beginPath(); g.moveTo(0, S * 0.85); g.lineTo(Math.sin(a) * S * 1.1, S * 0.85 - Math.cos(a) * S * 1.9); g.stroke(); }
+  const hl = g.createRadialGradient(-S * 0.3, -S * 0.45, 0, -S * 0.3, -S * 0.45, S * 0.7);
+  hl.addColorStop(0, 'rgba(255,255,255,0.65)'); hl.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = hl; g.fillRect(-S, -S, S * 2, S * 2);
+  g.restore();
+  shape(); g.lineWidth = 1.3; g.strokeStyle = 'rgba(255,255,255,0.8)'; g.stroke();
+  scaleCache.set(h, c);
+  return c;
+}
+
 /* =====================================================================
    Spatial hash
    ===================================================================== */
@@ -226,6 +260,12 @@ class Particle {
       ctx.globalAlpha = a;
       const s = this.size * (0.6 + a * 0.4);
       ctx.drawImage(glowSprite(this.h, this.s, this.l), this.x - s, this.y - s, s * 2, s * 2);
+    } else if (this.type === 'wake') {      // short water-wake line spreading sideways
+      const ca = Math.cos(this.a), sa = Math.sin(this.a);
+      ctx.globalAlpha = a * a * 0.4;
+      ctx.strokeStyle = `hsl(${this.h},${this.s}%,${this.l}%)`;
+      ctx.lineWidth = Math.max(0.8, this.size * 0.12 * a);
+      ctx.beginPath(); ctx.moveTo(this.x - ca * this.size, this.y - sa * this.size); ctx.lineTo(this.x + ca * this.size, this.y + sa * this.size); ctx.stroke();
     } else if (this.type === 'spark') {
       ctx.globalAlpha = a;
       ctx.strokeStyle = `hsl(${this.h},${this.s}%,${this.l}%)`;
@@ -274,7 +314,7 @@ class ScaleOrb extends Plankton {
     this.size = 5 + Math.min(10, Math.sqrt(value) * 2.6);
     const a = rand(0, TAU), sp = rand(80, 300);
     this.vx = Math.cos(a) * sp; this.vy = Math.sin(a) * sp;
-    this.life = 40; this.age = 0; this.spin = rand(-3, 3); this.rot = rand(0, TAU);
+    this.life = 40; this.age = 0; this.spin = rand(-1.6, 1.6); this.rot = rand(0, TAU);
   }
 }
 
@@ -409,7 +449,7 @@ class Fish {
     this.towed = null; this.alive = true; this.swim = rand(0, TAU); this.trailT = 0;
     this.peak = this.scales; this.kills = 0; this.extracted = 0; this.born = game.time;
     this.ctrl = { angle: this.angle, throttle: 1, dash: false, fire: false, aim: this.angle };
-    this.bot = null; this.needTextCD = 0; this.lastSpeed = 0; this.decayAcc = 0; this.trail = []; this.boostGlow = 0;
+    this.bot = null; this.needTextCD = 0; this.lastSpeed = 0; this.decayAcc = 0; this.trail = []; this.boostGlow = 0; this.ghostT = 0; this.wake = []; this.wakeT = 0;
     this.hb = { tip: { x: 0, y: 0 }, base: { x: 0, y: 0 }, mid: { x: 0, y: 0 }, mouth: { x: 0, y: 0 }, belly: { x: 0, y: 0, r: 0 },
       circles: BODY_CIRCLES.map(() => ({ x: 0, y: 0, r: 0 })) };
     this.computeHB();
@@ -450,8 +490,8 @@ class Fish {
     this.dashing = this.ctrl.dash && this.canBoost() && this.ctrl.throttle > 0.1;
     if (this.dashing && !wasDashing && g.onScreen(this.x, this.y, 200)) {     // boost kick-off burst
       const c0 = Math.cos(this.angle), s0 = Math.sin(this.angle);
-      g.emit(this.x - c0 * this.R, this.y - s0 * this.R, 0, 0, 0.45, this.R * 0.6, this.hue, 100, 70, 'ring', 0, this.R * 5);
-      for (let i = 0; i < 12; i++) g.emit(this.x - c0 * this.R * 1.3, this.y - s0 * this.R * 1.3, -c0 * rand(80, 220) + rand(-60, 60), -s0 * rand(80, 220) + rand(-60, 60), rand(0.5, 1), rand(2, 4) * this.R / 16, 195, 70, 85, 'bubble', 1.5, 3);
+      g.emit(this.x - c0 * this.R * 1.3, this.y - s0 * this.R * 1.3, 0, 0, 0.5, this.R * 0.5, 195, 50, 90, 'ring', 0, this.R * 3.5);
+      for (let i = 0; i < 18; i++) g.emit(this.x - c0 * this.R * 1.3, this.y - s0 * this.R * 1.3, -c0 * rand(80, 220) + rand(-60, 60), -s0 * rand(80, 220) + rand(-60, 60), rand(0.5, 1), rand(2, 4) * this.R / 16, 195, 70, 85, 'bubble', 1.5, 3);
     }
     if (this.dashing) this.burnForBoost(dt);
     let speed = T.speed * (0.85 + giant * 0.15) * this.ctrl.throttle * (this.dashing ? 1.75 : 1);
@@ -471,20 +511,18 @@ class Fish {
     // smooth growth / shrink
     this.R = lerp(this.R, this.targetR(), Math.min(1, dt * 4));
     this.lastSpeed = Math.hypot(this.vx, this.vy);
-    this.swim += dt * (5 + this.lastSpeed / 30);
+    this.swim += dt * (5 + this.lastSpeed / 30) * (this.dashing ? 1.5 : 1);   // tail beats faster when boosting
     // trail
     this.trailT -= dt;
     if (this.trailT <= 0 && g.onScreen(this.x, this.y, 200)) {
-      this.trailT = this.dashing ? 0.025 : 0.09;
+      this.trailT = this.dashing ? 0.045 : 0.09;
       const c = Math.cos(this.angle), s = Math.sin(this.angle);
       const tx = this.x - c * this.R * 1.6, ty = this.y - s * this.R * 1.6;
       g.emit(tx + rand(-3, 3), ty + rand(-3, 3), -c * 30 + rand(-15, 15), -s * 30 + rand(-15, 15), rand(0.6, 1.1), rand(1.5, 3.5) * (this.R / 16), 195, 70, 85, 'bubble', 1.5, 2);
       if (this.dashing) {
-        g.emit(tx, ty, -c * 60, -s * 60, 0.4, this.R * 0.8, this.hue, 100, 62, 'glow', 4, 0);
-        if (this.isPlayer) for (let i = 0; i < 2; i++) {        // speed streaks rushing past
-          const a = rand(0, TAU), d = this.R * rand(3, 7);
-          g.emit(this.x + Math.cos(a) * d + c * this.R * 4, this.y + Math.sin(a) * d + s * this.R * 4, -c * 900, -s * 900, 0.18, 1.6, 195, 60, 85, 'spark', 0, 0);
-        }
+        const R = this.R;
+        // cavitation: a churning stream of small bubbles kicked off the tail
+        for (let i = 0; i < 3; i++) g.emit(tx + rand(-0.3, 0.3) * R, ty + rand(-0.3, 0.3) * R, -c * rand(40, 130) + rand(-45, 45), -s * rand(40, 130) + rand(-45, 45), rand(0.5, 1.2), 0.6 + rand(1, 3.5) * R / 16, 195, 35, 92, 'bubble', 2.4, rand(1, 4));
       }
     }
     // metabolic decay keeps giants from snowballing forever
@@ -493,11 +531,18 @@ class Fish {
       this.decayAcc += (ex * 0.003 + ex * ex * 0.00003) * dt;  // soft cap: giants of 200-450 scales, brief spikes above
       if (this.decayAcc >= 1) { const n = Math.floor(this.decayAcc); this.decayAcc -= n; this.loseScales(n); }
     }
-    // glowing boost ribbon (tail positions), fades out after boosting stops
-    const tc = Math.cos(this.angle), ts = Math.sin(this.angle);
-    if (this.dashing) { this.trail.push(this.x - tc * this.R * 1.5, this.y - ts * this.R * 1.5); if (this.trail.length > 64) this.trail.splice(0, 2); }
-    else if (this.trail.length) this.trail.splice(0, 4);
+    // motion-blur afterimages while boosting
     this.boostGlow = lerp(this.boostGlow, this.dashing ? 1 : 0, Math.min(1, dt * 8));
+    this.ghostT -= dt;
+    if (this.boostGlow > 0.05 && this.ghostT <= 0) { this.ghostT = 0.04; this.trail.push({ x: this.x, y: this.y, a: this.angle, w: Math.sin(this.swim) }); if (this.trail.length > 4) this.trail.shift(); }
+    else if (this.boostGlow <= 0.05 && this.trail.length) this.trail.length = 0;
+    // path history for the V-shaped wake (only while boosting; old points age out on their own)
+    this.wakeT -= dt;
+    if (this.dashing && this.wakeT <= 0) {
+      this.wakeT = 0.03;
+      this.wake.push({ x: this.x - Math.cos(this.angle) * this.R * 1.2, y: this.y - Math.sin(this.angle) * this.R * 1.2, a: this.angle, t: g.time });
+    }
+    while (this.wake.length && g.time - this.wake[0].t > 1.1) this.wake.shift();
     if (this.ctrl.fire) { this.ctrl.fire = false; g.fireTorpedo(this); }
   }
 
@@ -913,8 +958,10 @@ class Game {
 
   /* ---------- helpers ---------- */
   emit(x, y, vx, vy, life, size, h, s, l, type, drag = 2, grow = 0) {
-    if (this.particles.length > 1500) return;
-    this.particles.push(new Particle(x, y, vx, vy, life, size, h, s, l, type, drag, grow));
+    if (this.particles.length > 1500) return null;
+    const p = new Particle(x, y, vx, vy, life, size, h, s, l, type, drag, grow);
+    this.particles.push(p);
+    return p;
   }
   text(x, y, str, color, size, life) { this.texts.push(new FloatText(x, y, str, color, size, life)); }
   showBanner(text, sub, hue) { this.banner = { text, sub, hue, t: 2.6 }; }
@@ -1402,6 +1449,7 @@ class Game {
       ctx.beginPath(); ctx.moveTo(p.x + c * p.R * 1.2, p.y + s * p.R * 1.2); ctx.lineTo(p.x + c * (p.R * 1.2 + TORPEDO_RANGE), p.y + s * (p.R * 1.2 + TORPEDO_RANGE)); ctx.stroke();
       ctx.restore();
     }
+    this.drawWakes(ctx);
     this.drawBoostTrails(ctx);
     for (const f of this.fish) if (f.alive && this.onScreen(f.x, f.y, f.R * 4)) this.drawFish(ctx, f);
     for (const t of this.torpedoes) if (t.state === 'FIRED' && this.onScreen(t.x, t.y, 80)) this.drawTorpedo(ctx, t);
@@ -1418,19 +1466,63 @@ class Game {
     this.drawTexts(ctx);
     this.drawHUD(ctx);
   }
-  drawBoostTrails(ctx) {
-    ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  // Kelvin-style wake: two arms leave the tail and spread wider the older they get
+  drawWakes(ctx) {
+    ctx.save(); ctx.lineCap = 'butt'; ctx.lineJoin = 'round';
     for (const f of this.fish) {
-      const tr = f.trail, n = tr.length / 2;
-      if (n < 2 || !f.alive || !this.onScreen(f.x, f.y, 600)) continue;
-      for (let i = 1; i < n; i++) {
-        const k = i / n;                                  // 0 = oldest, 1 = newest
-        ctx.strokeStyle = `hsla(${f.hue},100%,${60 + k * 20}%,${0.5 * k})`;
-        ctx.lineWidth = f.R * (0.25 + k * 0.9);
-        ctx.beginPath(); ctx.moveTo(tr[i * 2 - 2], tr[i * 2 - 1]); ctx.lineTo(tr[i * 2], tr[i * 2 + 1]); ctx.stroke();
+      const wk = f.wake, n = wk.length;
+      if (n < 2 || !this.onScreen(f.x, f.y, 900)) continue;
+      const R = f.R, spread = 70 + R * 0.6;
+      for (const side of [-1, 1]) {
+        for (let i = n - 1; i > 0; i--) {
+          const p0 = wk[i], p1 = wk[i - 1];
+          const a0 = this.time - p0.t, a1 = this.time - p1.t;
+          if (a0 > 1.05) break;
+          const o0 = R * 0.35 + a0 * spread, o1 = R * 0.35 + a1 * spread;
+          const k = 1 - a1 / 1.1;
+          ctx.globalAlpha = 0.45 * k * k;
+          ctx.lineWidth = Math.max(1, R * 0.11 * (0.4 + k));
+          ctx.strokeStyle = '#d8f4ff';
+          ctx.beginPath();
+          ctx.moveTo(p0.x - Math.sin(p0.a) * o0 * side, p0.y + Math.cos(p0.a) * o0 * side);
+          ctx.lineTo(p1.x - Math.sin(p1.a) * o1 * side, p1.y + Math.cos(p1.a) * o1 * side);
+          ctx.stroke();
+        }
+      }
+      // churned water along the centre line
+      ctx.strokeStyle = '#bfeaff';
+      for (let i = n - 1; i > 0; i--) {
+        const p0 = wk[i], p1 = wk[i - 1], age = this.time - p1.t;
+        if (age > 0.6) break;
+        const k = 1 - age / 0.6;
+        ctx.globalAlpha = 0.14 * k; ctx.lineWidth = R * (0.5 + age * 1.2);
+        ctx.beginPath(); ctx.moveTo(p0.x, p0.y); ctx.lineTo(p1.x, p1.y); ctx.stroke();
       }
     }
-    ctx.restore();
+    ctx.restore(); ctx.globalAlpha = 1;
+  }
+  // faint silhouettes of where the fish just was: reads as motion blur at speed
+  drawBoostTrails(ctx) {
+    for (const f of this.fish) {
+      const tr = f.trail, n = tr.length;
+      if (!n || !f.alive || !this.onScreen(f.x, f.y, 400)) continue;
+      const R = f.R;
+      ctx.fillStyle = `hsl(${f.hue},45%,62%)`;
+      for (let i = 0; i < n; i++) {
+        const g = tr[i];
+        ctx.globalAlpha = 0.16 * ((i + 1) / n) * f.boostGlow;
+        ctx.save(); ctx.translate(g.x, g.y); ctx.rotate(g.a);
+        ctx.beginPath();
+        ctx.moveTo(1.25 * R, 0);
+        ctx.bezierCurveTo(1.05 * R, -0.66 * R, -0.55 * R, -0.7 * R, -1.32 * R, -0.08 * R);
+        ctx.lineTo(-2.1 * R, -0.7 * R + g.w * 0.3 * R); ctx.lineTo(-1.9 * R, g.w * 0.25 * R); ctx.lineTo(-2.1 * R, 0.7 * R + g.w * 0.3 * R);
+        ctx.lineTo(-1.32 * R, 0.08 * R);
+        ctx.bezierCurveTo(-0.55 * R, 0.7 * R, 1.05 * R, 0.66 * R, 1.25 * R, 0);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+    ctx.globalAlpha = 1;
   }
   drawSeafloor(ctx, x0, y0, x1, y1) {
     // dotted sand grid
@@ -1489,23 +1581,24 @@ class Game {
         ctx.drawImage(planktonSprite(it.h, it.rich, fr), it.x - s, it.y - s, s * 2, s * 2);
       } else {
         const fade = it.life - it.age < 3 ? (it.life - it.age) / 3 : 1;
-        const s = it.size * 2.6;
-        ctx.globalAlpha = 0.7 * fade;
+        const s = it.size * 2.1;
+        ctx.globalAlpha = 0.4 * fade;
         ctx.drawImage(glowSprite(it.h, 100, 60), it.x - s, it.y - s, s * 2, s * 2);
+        const glint = Math.max(0, (Math.abs(Math.cos(t * 3.2 + it.phase)) - 0.9) / 0.1);   // flash when the scale faces us
+        if (glint > 0) { const gs = it.size * 1.6; ctx.globalAlpha = glint * 0.9 * fade; ctx.drawImage(glowSprite(it.h, 30, 95), it.x - gs, it.y - gs, gs * 2, gs * 2); }
       }
     }
     ctx.globalCompositeOperation = 'source-over';
-    // scale-orb hex cores
+    // dropped scales: tumble and flip like sequins sinking through water
     for (const it of this.items) {
       if (it.kind !== 'orb' || it.x < x0 - 20 || it.x > x1 + 20 || it.y < y0 - 20 || it.y > y1 + 20) continue;
       const fade = it.life - it.age < 3 ? (it.life - it.age) / 3 : 1;
-      ctx.globalAlpha = fade;
-      const s = it.size * 0.75;
-      ctx.beginPath();
-      for (let i = 0; i < 6; i++) { const a = it.rot + i / 6 * TAU; const px = it.x + Math.cos(a) * s, py = it.y + Math.sin(a) * s; if (i) ctx.lineTo(px, py); else ctx.moveTo(px, py); }
-      ctx.closePath();
-      ctx.fillStyle = `hsl(${it.h},85%,72%)`; ctx.fill();
-      ctx.strokeStyle = 'rgba(255,255,255,0.85)'; ctx.lineWidth = 1.2; ctx.stroke();
+      const flip = Math.cos(t * 3.2 + it.phase);
+      const s = it.size * 1.45;
+      ctx.globalAlpha = fade * (flip < 0 ? 0.75 : 1);
+      ctx.save(); ctx.translate(it.x, it.y); ctx.rotate(it.rot); ctx.scale(1, 0.22 + 0.78 * Math.abs(flip));
+      ctx.drawImage(scaleSprite(it.h), -s, -s, s * 2, s * 2);
+      ctx.restore();
     }
     ctx.globalAlpha = 1;
   }
@@ -1600,20 +1693,14 @@ class Game {
     ctx.save();
     ctx.translate(f.x, f.y); ctx.rotate(f.angle);
     if (f.iframes > 0 && Math.floor(time * 18) % 2 === 0) ctx.globalAlpha = 0.4;
-    const wag = Math.sin(f.swim) * (0.22 + (f.dashing ? 0.12 : 0));
+    const wag = Math.sin(f.swim) * (0.22 + f.boostGlow * 0.16);
+    if (f.boostGlow > 0.02) ctx.scale(1 + 0.06 * f.boostGlow, 1 - 0.06 * f.boostGlow);   // streamlined stretch
     // palettes per tier
     let body, back, fin, belly;
     if (tier === 0) { body = `hsl(${h},80%,62%)`; back = `hsl(${h},70%,42%)`; fin = `hsl(${h},90%,72%)`; belly = `hsl(${h},70%,82%)`; }
     else if (tier === 1) { body = `hsl(${h},75%,55%)`; back = `hsl(${h + 15},70%,32%)`; fin = `hsl(${h + 25},90%,60%)`; belly = `hsl(${h},60%,82%)`; }
     else if (tier === 2) { body = `hsl(${h},40%,48%)`; back = `hsl(${h},45%,24%)`; fin = `hsl(${h},35%,38%)`; belly = `hsl(${h},25%,85%)`; }
     else { body = `hsl(${h},55%,24%)`; back = `hsl(${h},60%,12%)`; fin = `hsl(${h},50%,20%)`; belly = `hsl(${h},40%,40%)`; }
-    // boost aura
-    if (f.boostGlow > 0.02) {
-      ctx.globalCompositeOperation = 'lighter';
-      const prev = ctx.globalAlpha; ctx.globalAlpha = prev * f.boostGlow * 0.55;
-      ctx.drawImage(glowSprite(h, 100, 60), -R * 2.4, -R * 1.4, R * 4.4, R * 2.8);
-      ctx.globalAlpha = prev; ctx.globalCompositeOperation = 'source-over';
-    }
     // leviathan aura
     if (tier === 3) {
       ctx.globalCompositeOperation = 'lighter';
@@ -1666,9 +1753,24 @@ class Game {
       for (let i = 0; i < 4; i++) ctx.fillRect((0.55 - i * 0.42) * R, -0.8 * R, 0.13 * R, 0.8 * R);
     }
     if (tier >= 2) { ctx.fillStyle = 'rgba(0,0,0,0.25)'; ctx.fillRect(-1.4 * R, -0.08 * R, 2.6 * R, 0.16 * R); }
-    // scale shimmer
-    ctx.strokeStyle = 'rgba(255,255,255,0.12)'; ctx.lineWidth = 1;
-    for (let i = 0; i < 5; i++) { ctx.beginPath(); ctx.arc((0.6 - i * 0.38) * R, -0.25 * R, 0.25 * R, -0.6, 0.6); ctx.stroke(); }
+    // overlapping scales (free edge toward the tail), skipped when the fish is tiny on screen
+    if (R * this.cam.zoom > 9) {
+      const st = R * 0.24, rr = st * 0.62;
+      ctx.beginPath();
+      for (let row = -3; row <= 3; row++) {
+        const y = row * st * 0.78, off = (row & 1) ? st * 0.5 : 0;
+        for (let x = 0.9 * R - off; x > -1.2 * R; x -= st) { ctx.moveTo(x, y + rr); ctx.arc(x, y, rr, Math.PI / 2, Math.PI * 1.5); }
+      }
+      ctx.lineWidth = Math.max(0.7, R * 0.022);
+      ctx.strokeStyle = 'rgba(0,15,35,0.22)'; ctx.stroke();
+      ctx.translate(R * 0.025, -R * 0.025);
+      ctx.strokeStyle = 'rgba(255,255,255,0.14)'; ctx.stroke();
+    }
+    // iridescent sheen sweeping along the body
+    const shx = ((time * 0.45 + f.id * 0.37) % 2.2) * 3.4 * R - 2.2 * R;
+    const sh = ctx.createLinearGradient(shx - 0.45 * R, -0.3 * R, shx + 0.45 * R, 0.3 * R);
+    sh.addColorStop(0, 'rgba(255,255,255,0)'); sh.addColorStop(0.5, `hsla(${h + 60},100%,85%,0.22)`); sh.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = sh; ctx.fillRect(-1.5 * R, -R, 3 * R, 2 * R);
     ctx.restore();
     // belly weakspot (glowing)
     const pulse = 0.65 + Math.sin(time * 5 + f.id) * 0.25;
