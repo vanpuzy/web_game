@@ -1,0 +1,178 @@
+# Build "Spearfish.io: Scale & Torpedo"
+
+You are an expert HTML5/JavaScript game developer. Build a complete, playable, top-down 2D .io arena game as **one self-contained file, `index.html`**.
+
+## The game in one paragraph
+
+You are a spear-nosed fish in a glowing night ocean full of other fish. The ocean is packed with colorful bioluminescent plankton, in the style of slither.io-like .io games: every bite visibly grows you. Each fish has a deadly spear snout and one weak spot, a glowing belly on its side. If your spear hits a smaller fish's belly, it dies. If it hits a bigger fish's belly, you knock exactly your own scale count off it. Numbered torpedoes float around the map; tow one whose number is no higher than your scales, then fire it at a rival. Fish range from tiny minnows to colossal leviathans more than ten times their size.
+
+## Technical constraints
+
+- Plain HTML5 Canvas 2D and ES6 classes: no libraries, no images, no audio files. Draw everything procedurally (vector shapes, gradients, glows, particles).
+- Target 60 FPS:
+  - Use pre-rendered glow sprites (radial gradients on offscreen canvases, drawn with `drawImage`), never `shadowBlur`.
+  - Cap devicePixelRatio at 2.
+  - Cull off-screen objects.
+- Classes: `Game`, `Fish`, `BotController`, `Torpedo`, `Plankton` (with a `ScaleOrb` subclass), `Particle`, `FloatText`, `Obstacle`, `SpatialHash`, `Input`.
+- Desktop and mobile/touch must both be fully playable.
+
+## World
+
+- Arena: 6400 × 6400, with a red glowing border and a darkened area outside it.
+- **Whirlpool** at the center, radius 950: swirls fish, plankton and idle torpedoes tangentially, with a gentle inward pull. Draw it as rotating glowing spiral arms.
+- **7 coral rocks**, radius 140–260, placed in a ring 1500–2500 px from the center. Pre-render each one to an offscreen canvas: irregular blob, shading, cracks, branching colorful corals, anemone dots. Fish bounce off rocks; torpedoes explode on them.
+- Background:
+  - Deep-blue gradient.
+  - A faint dot grid on the seafloor (half as many dots when zoomed far out).
+  - Drifting caustic glows, screen-space light rays, parallax motes.
+
+## Food & growth
+
+- **Plankton:** keep about 3600 alive, refilling up to 25 per frame.
+  - Many hues: cyan, teal, green, pink, magenta, violet, lime, gold.
+  - Values: most are worth 1, 18% are bigger and worth 2, and 28% of spawns are **gold rich plankton worth 3**, placed inside the whirlpool.
+  - Look: a glowing dot with a bright core and 4 small rotating tendrils, pulsing gently. **Pre-render it as sprites** (hue rounded to 10, 8 rotation frames) so each plankton costs a single `drawImage`. Per-plankton path drawing was too slow.
+- **Eating:** each fish has a mouth at its head, with eat radius `0.9R`. Food within `1.7R + 28` is magnetically pulled into the mouth.
+  - Plankton adds to `progress`. When `progress ≥ scaleCost(scales) = round(10 × (1 + scales/70))`, the fish gains **+1 Scale**.
+  - Show a small glow pop on each bite, plus an aggregated floating "+N Scales" text for the player.
+- **Size:** `R = 12 + 3.2 × (scales + progress/cost)^0.62`, multiplied by 1.08 at Tier 4. That gives R≈12 at 0 scales, ≈48 at 50, ≈122 at 300, and 160+ at 500. The drawn size lerps smoothly toward the target, both when growing and shrinking.
+- **Scale orbs:** scales knocked off a fish burst out as glowing hexagonal orbs in that fish's color, worth +1 each. If there are more than 90, spread the value across 90 orbs.
+  - Orbs fly outward, slow down, and can't be eaten for their first 0.35 s.
+  - They fade out after 40 s.
+- **Soft cap:** above 80 scales, a fish loses scales at `ex×0.003 + ex²×0.00003` per second, where `ex = scales − 80`. Giants of 200–450 can exist, with brief spikes after big kills. Without this, one bot reached 700+ by eating its victims' orbs.
+
+## Fish & evolution tiers
+
+| Scales | Tier | Speed | Turn (rad/s) | Knockback | Snout length (×R) | Look |
+|---|---|---|---|---|---|---|
+| 0–9 | 1 · Minnow Spear | 268 | 6.2 | 1.0 | 2.5 | Bright, small, forked tail |
+| 10–24 | 2 · Reef Marlin | 245 | 4.4 | 1.12 | 2.75 | Sail fin (opens wider while dashing), dark vertical bars |
+| 25–49 | 3 · Ocean Swordfish | 225 | 3.1 | 1.4 | 3.05 | Steel-toned body, crescent tail, long flat bill |
+| 50+ | 4 · Abyssal Leviathan | 205 | 2.25 | 1.6 | 2.6 | Dark body, bioluminescent aura and spots, glowing spear tip |
+
+- **Giants are slower.** Let `giant = clamp(1 − (scales − 50)/500, 0.55, 1)`. Multiply turn rate by `giant` and speed by `0.85 + 0.15 × giant`.
+- Every fish has:
+  - A swimming tail wag and fluttering pectoral fins.
+  - Eyes on both sides and a white spear snout.
+  - A **pulsing orange-red belly patch**, which turns pale while the fish has i-frames.
+  - Flicker while it has i-frames, and a white flash when hit.
+- Moving below a tier threshold shrinks the fish smoothly and reverts it to the lower tier. Show an "EVOLVED!" or "DE-EVOLVED" banner and a burst of particles for the player.
+
+## Combat: spear vs. belly
+
+Compute hitboxes in world space every frame from position, angle and current R. Local coordinates, with +x pointing forward:
+
+| Part | Local geometry |
+|---|---|
+| Spear | Base `(1.1R, 0)` to tip `(snout×R, 0)`. Only the **front 55%** (mid point to tip) strikes. |
+| **Belly weakspot** | Circle at `(0, +0.3R)`, radius `0.42R`, on one side of the body |
+| Armored body | Circles `(0.75, 0, 0.55)`, `(0, 0, 0.72)`, `(−0.8, 0, 0.5)`, `(−1.35, 0, 0.32)`, in units of R |
+| Mouth | `(1.0R, 0)` |
+
+For each nearby pair, found with a spatial hash, check both directions:
+
+1. **A's spear hits B's belly.** Skip this check if B has i-frames. A gets a 0.5 s attack cooldown.
+   - `A.scales < B.scales`: B loses **exactly A.scales**, dropped as orbs. B gets 1.0 s of i-frames and a forward escape boost, and A bounces back. If B reaches 0 or below, B dies.
+   - `A.scales > B.scales`: **B dies instantly**, and all its scales burst out as orbs.
+   - Equal scales, or A has 0 scales: both fish get a heavy knockback ("CLASH!") and nobody dies.
+2. **A's spear hits B's armored body, or the spears cross:** no damage. Elastic knockback split by mass (mass = R²) and multiplied by the attacker's tier knockback, so bigger fish push smaller ones farther. Add sparks and a ripple ring, and a 0.22 s cooldown.
+3. Overlapping body centers are pushed apart softly.
+
+Kills add an entry to the kill feed and give the killer credit for kills and scales extracted. A dead fish also drops a little plankton.
+
+## Torpedoes
+
+- Keep about **30 idle torpedoes** on the map, spawning one every 2.2 s away from rocks.
+  - Values and spawn weights: 2 (30), 5 (25), 10 (20), 18 (12), 30 (9), 45 (5), 80 (3).
+  - Look: a metallic capsule with a red warhead, a yellow stripe and fins. Its size scales with value, and the number is printed on it.
+- **IDLE:** bobs gently inside a pulsing ring: **green if the player can tow it, red if not**. It never explodes.
+- **TOWED:** a fish with no torpedo that touches one with `value ≤ scales` hooks it to its tail with a glowing rope tether.
+  - If `value > scales`, the torpedo bumps away and the player sees "Need X Scales" (throttled).
+  - Towing slows the fish by `0.32 × min(1, value/scales)`.
+  - A towed torpedo never detonates on contact.
+  - If the fish's scales fall below the torpedo's value, the torpedo slips off.
+- **FIRED:** Left click, Space or the FIRE button launches it from the fish's head at 820 px/s, toward the mouse for the player or along the heading for bots. Add an exhaust trail and a small recoil.
+  - It explodes on hitting any fish except its shooter, on hitting a rock or the arena edge, or after 650 px or 1.5 s.
+  - A direct hit removes **exactly `value` scales** (dropped as orbs). The target dies at 0 or below, and gets 0.8 s of i-frames. A target that already has i-frames shows "BLOCKED".
+  - Explosions show shockwave rings, sparks, bubbles and screen shake, but do no area damage.
+- While the player is towing a torpedo, draw an animated dashed aim line as long as the torpedo's range.
+
+## Controls
+
+- **Mouse:** the fish turns toward the cursor at its tier's turn rate. Speed depends on cursor distance, with a minimum of 18%.
+- **Dash:** hold right-click or Shift for ×1.75 speed.
+  - Stamina drains at 0.45/s and regenerates at 0.2/s.
+  - Running out locks dash until stamina is back to 30%.
+- **Touch:**
+  - Touching anywhere creates a floating virtual joystick.
+  - Round FIRE and DASH buttons sit at the bottom-right.
+  - The minimap moves to the top-left and the HUD bar to the top.
+- Enter starts the game from the menu or the death screen. Releasing all keys on window blur stops dashing.
+
+## AI bots (36)
+
+- Starting sizes: 40% at 0–9, 28% at 10–24, 15% at 25–49, 7% at 50–110, and **10% giants at 160–340**.
+- A dead bot respawns after 2–4.5 s, away from the player and from big fish. Respawn sizes: 55% at 0–8, 27% at 10–24, 13% at 25–60, and 5% giants at 150–280.
+- Each bot gets a fun name, a skin color and its own aggression and reaction time.
+
+Each bot re-plans every 0.12–0.26 s, taking the first behavior that applies:
+
+1. Dodge an incoming torpedo by moving sideways off its path.
+2. Fire if an enemy is lined up in front within range.
+3. Flee from bigger fish whose spear points at it, and from fish aiming a towed torpedo at it.
+4. After a belly strike on a bigger fish, retreat for 1.2–2 s.
+5. A big fish turns to face a small fish that is lining up on its belly.
+6. With a torpedo in tow, steer to lead the most valuable target in range.
+7. A small fish dashes into the exposed belly of a bigger fish that is not facing it.
+8. A big fish hunts smaller fish by aiming at their belly.
+9. Go to an idle torpedo it can tow.
+10. Forage: scale orbs first, then rich plankton, then plankton.
+11. Wander, with a pull toward the whirlpool.
+
+Steering always looks ahead to avoid rocks and is pushed away from the arena walls.
+
+## UI & game feel
+
+- **Menu:**
+  - The live ocean plays behind it, with the camera following a leader.
+  - Title panel with the title "Spearfish.io" and the subtitle "Scale & Torpedo".
+  - Name input (saved to localStorage inside try/catch), 8 skin-color swatches, a big PLAY button, and short tips.
+- **HUD, drawn on canvas:**
+  - Top-right: leaderboard of the top 8 (top 5 on narrow screens), with the player's rank on an extra row if they're outside the list.
+  - Bottom-center panel:
+    - Tier name and scale count.
+    - Progress bar to the next scale and bar toward the next tier.
+    - Stamina bar.
+    - Torpedo indicator, either "TORPEDO 18 · CLICK / SPACE" or "No torpedo · tow one ≤ N".
+  - Bottom-right: minimap with bounds, rocks, whirlpool, idle torpedoes (green or red), the top 5 fish, the player arrow and the view rectangle.
+  - Top-left: kill feed.
+- **Name labels** above each fish showing name and scales, colored by threat to the player: red for bigger, green for smaller, yellow for equal.
+- **Juice:**
+  - Floating damage numbers.
+  - Hit-stop of 70–120 ms and camera shake on belly strikes, torpedo hits and kills.
+  - Bubble trails, plus extra glow while dashing.
+  - Additive-blended particles, capped at about 1500.
+- **Camera:** smooth follow, zooming out as you grow: `zoom = base / (1 + (R − 12) × 0.012)`, where `base = clamp(min(w, h)/820, 0.55, 1.35)`.
+- **Spawn:** the player starts with **3 scales** (so a value-2 torpedo is usable immediately) and 2 s of spawn protection.
+- **Death screen:**
+  - Appears about 1.3 s after death, while the camera follows the killer.
+  - Title: "YOU WERE SPEARED" or "YOU WERE TORPEDOED", plus the killer's name.
+  - Stats: Peak Scales, Fish Eliminated, Scales Extracted.
+  - Buttons: PLAY AGAIN and "Change name / skin".
+
+## Pitfalls to avoid (found while building this)
+
+- **Clamp `dt` to [0, 1/30].** requestAnimationFrame timestamps can be earlier than the `performance.now()` taken in the constructor. A negative dt runs physics backwards, values blow up to Infinity, and the spatial-hash loop hangs the page.
+- `SpatialHash.query` must return at once on non-finite input. Reset any fish whose position becomes non-finite.
+- Giants are huge, so the grid queries for torpedo hooking and torpedo hits need large radii (`t.r + 320` and `t.r + 420`). Otherwise giants can never tow torpedoes or be hit by them.
+- Reuse spatial-hash cell arrays: a fish grid with cell size 256 and an item grid with cell size 128, both rebuilt every frame.
+
+## Done when
+
+- The page opens straight into the live menu, and PLAY starts within one click.
+- There are no console errors over 90 s of play.
+- Bots visibly eat, fight with belly strikes, tow and fire torpedoes, die and respawn.
+- On screen there is a mix of tiny fish and giants, and the leaderboard changes over time.
+- When testing headlessly:
+  - Step `game.update(1/60)` synchronously, because the rAF loop is extremely slow in headless Chrome.
+  - Capture frames with `canvas.toDataURL()`, because Chrome's `--screenshot` flag returns a blank canvas.

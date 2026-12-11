@@ -1,0 +1,1854 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Spearfish.io: Scale & Torpedo</title>
+<meta name="claude:search" content="A top-down .io-style arena game where you play a spear-nosed fish in a glowing ocean. Eat plankton to grow through four species tiers, spear the glowing belly weak spot of rival fish, and tow numbered torpedoes to fire at enemies. Features 28 AI bots, a whirlpool, coral rocks, a leaderboard, minimap and touch controls.">
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#021422;font-family:"Segoe UI",system-ui,-apple-system,Roboto,sans-serif;color:#e8f7ff;user-select:none;-webkit-user-select:none;touch-action:none;-webkit-tap-highlight-color:transparent}
+  canvas{display:block;position:fixed;inset:0;width:100%;height:100%;cursor:crosshair}
+  .overlay{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;z-index:10;background:radial-gradient(ellipse at center,rgba(2,24,48,.15),rgba(1,8,20,.7));transition:opacity .35s}
+  .overlay.hidden{opacity:0;pointer-events:none}
+  .panel{width:min(420px,92vw);padding:28px 28px 22px;border-radius:22px;background:linear-gradient(160deg,rgba(10,50,80,.78),rgba(4,20,40,.86));border:1px solid rgba(120,220,255,.25);box-shadow:0 20px 60px rgba(0,0,0,.5),inset 0 0 40px rgba(60,200,255,.07);backdrop-filter:blur(6px);text-align:center}
+  h1{margin:0;font-size:clamp(34px,8vw,50px);letter-spacing:1px;font-weight:900;background:linear-gradient(180deg,#bff6ff,#3fd0ff 55%,#1a7fd0);-webkit-background-clip:text;background-clip:text;color:transparent;filter:drop-shadow(0 0 14px rgba(70,200,255,.45))}
+  h1 span{font-size:.55em;opacity:.85}
+  .sub{margin:2px 0 18px;font-weight:700;letter-spacing:4px;font-size:13px;color:#ffb36b;text-transform:uppercase}
+  input{width:100%;box-sizing:border-box;padding:12px 14px;border-radius:12px;border:1px solid rgba(120,220,255,.3);background:rgba(0,15,30,.6);color:#fff;font-size:17px;text-align:center;outline:none}
+  input:focus{border-color:#5fe0ff;box-shadow:0 0 0 3px rgba(80,210,255,.2)}
+  .skins{display:flex;justify-content:center;gap:9px;margin:14px 0 18px;flex-wrap:wrap}
+  .sw{width:30px;height:30px;border-radius:50%;cursor:pointer;border:3px solid transparent;box-shadow:0 0 10px rgba(0,0,0,.4);transition:transform .12s}
+  .sw:hover{transform:scale(1.12)}
+  .sw.sel{border-color:#fff;transform:scale(1.18);box-shadow:0 0 16px currentColor}
+  .btn{width:100%;padding:15px;border:none;border-radius:14px;font-size:22px;font-weight:900;letter-spacing:2px;color:#03223a;cursor:pointer;background:linear-gradient(180deg,#8cf5ff,#29c4ff);box-shadow:0 6px 0 #1179b0,0 10px 30px rgba(40,190,255,.45);transition:transform .08s}
+  .btn:active{transform:translateY(4px);box-shadow:0 2px 0 #1179b0}
+  .btn.alt{margin-top:10px;font-size:14px;padding:10px;background:rgba(120,220,255,.12);color:#bfefff;box-shadow:none;border:1px solid rgba(120,220,255,.25)}
+  .tips{margin-top:16px;font-size:12.5px;line-height:1.65;color:#9fcbe0;text-align:left}
+  .tips b{color:#ffd28a}
+  .stats{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;margin:16px 0 18px}
+  .stat{background:rgba(0,20,40,.55);border:1px solid rgba(120,220,255,.18);border-radius:12px;padding:10px 4px}
+  .stat .v{font-size:26px;font-weight:900;color:#7fe7ff}
+  .stat .l{font-size:11px;color:#9fc3d6;text-transform:uppercase;letter-spacing:1px}
+  #deathTitle{font-size:30px;font-weight:900;color:#ff8a7a;margin:0}
+  #deathBy{color:#cfe6f2;margin-top:4px;font-size:14px}
+  #touchUI{position:fixed;right:0;bottom:0;z-index:5;display:none;pointer-events:none}
+  .tbtn{position:fixed;border-radius:50%;display:flex;align-items:center;justify-content:center;font-weight:900;color:#fff;pointer-events:auto;border:2px solid rgba(255,255,255,.35);text-shadow:0 1px 3px rgba(0,0,0,.6);touch-action:none}
+  #btnFire{right:22px;bottom:30px;width:92px;height:92px;font-size:15px;background:radial-gradient(circle at 40% 35%,rgba(255,150,90,.85),rgba(200,60,30,.7))}
+  #btnDash{right:128px;bottom:24px;width:72px;height:72px;font-size:13px;background:radial-gradient(circle at 40% 35%,rgba(110,220,255,.85),rgba(20,110,200,.7))}
+  .tbtn.on{filter:brightness(1.4);transform:scale(.94)}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div id="menu" class="overlay">
+  <div class="panel">
+    <h1>Spearfish<span>.io</span></h1>
+    <div class="sub">Scale &amp; Torpedo</div>
+    <input id="nameInput" maxlength="16" placeholder="Enter your name" autocomplete="off">
+    <div class="skins" id="skins"></div>
+    <button class="btn" id="playBtn">PLAY</button>
+    <div class="tips">
+      🐟 Eat <b>plankton</b> to grow. ~10 plankton = <b>+1 Scale</b> (more as you grow). Gold plankton swirl in the whirlpool.<br>
+      🗡️ Spear the <b>glowing belly</b> of other fish. Bigger fish: you steal your scales' worth. Smaller fish: they're done.<br>
+      🚀 Swim over a <b>torpedo</b> with value ≤ your scales to tow it. <b>Click / Space</b> fires it.<br>
+      💨 <b>Right-click / Shift</b> to dash. Keep your own belly away from spears.
+    </div>
+  </div>
+</div>
+
+<div id="death" class="overlay hidden">
+  <div class="panel">
+    <p id="deathTitle">YOU WERE SPEARED</p>
+    <div id="deathBy"></div>
+    <div class="stats">
+      <div class="stat"><div class="v" id="stPeak">0</div><div class="l">Peak Scales</div></div>
+      <div class="stat"><div class="v" id="stKills">0</div><div class="l">Fish Eliminated</div></div>
+      <div class="stat"><div class="v" id="stExtract">0</div><div class="l">Scales Extracted</div></div>
+    </div>
+    <button class="btn" id="againBtn">PLAY AGAIN</button>
+    <button class="btn alt" id="menuBtn">Change name / skin</button>
+  </div>
+</div>
+
+<div id="touchUI">
+  <div class="tbtn" id="btnDash">DASH</div>
+  <div class="tbtn" id="btnFire">FIRE</div>
+</div>
+
+<script>
+'use strict';
+/* =====================================================================
+   Utilities
+   ===================================================================== */
+const TAU = Math.PI * 2;
+const rand = (a, b) => a + Math.random() * (b - a);
+const randi = (a, b) => Math.floor(rand(a, b + 1));
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const lerp = (a, b, t) => a + (b - a) * t;
+const pick = arr => arr[Math.floor(Math.random() * arr.length)];
+function angDiff(a, b) { let d = (b - a) % TAU; if (d > Math.PI) d -= TAU; if (d < -Math.PI) d += TAU; return d; }
+function dist2(ax, ay, bx, by) { const dx = ax - bx, dy = ay - by; return dx * dx + dy * dy; }
+function segPointDist2(ax, ay, bx, by, px, py) {
+  const abx = bx - ax, aby = by - ay;
+  const t = clamp(((px - ax) * abx + (py - ay) * aby) / (abx * abx + aby * aby || 1), 0, 1);
+  return dist2(ax + abx * t, ay + aby * t, px, py);
+}
+function segSegDist2(a, b, c, d) {
+  const cross = (ox, oy, px, py, qx, qy) => (px - ox) * (qy - oy) - (py - oy) * (qx - ox);
+  const d1 = cross(c.x, c.y, d.x, d.y, a.x, a.y), d2 = cross(c.x, c.y, d.x, d.y, b.x, b.y);
+  const d3 = cross(a.x, a.y, b.x, b.y, c.x, c.y), d4 = cross(a.x, a.y, b.x, b.y, d.x, d.y);
+  if (((d1 > 0) !== (d2 > 0)) && ((d3 > 0) !== (d4 > 0))) return 0;
+  return Math.min(
+    segPointDist2(c.x, c.y, d.x, d.y, a.x, a.y), segPointDist2(c.x, c.y, d.x, d.y, b.x, b.y),
+    segPointDist2(a.x, a.y, b.x, b.y, c.x, c.y), segPointDist2(a.x, a.y, b.x, b.y, d.x, d.y));
+}
+
+/* =====================================================================
+   Config
+   ===================================================================== */
+const WORLD = { w: 6400, h: 6400 };
+const SCALE_PER = 10;              // plankton progress needed for +1 scale (at 0 scales)
+const scaleCost = s => Math.round(SCALE_PER * (1 + s / 70)); // bigger fish digest tiny plankton less efficiently
+const PLANKTON_TARGET = 3600;
+const TORPEDO_TARGET = 30;
+const BOT_COUNT = 36;
+const TORPEDO_SPEED = 820;
+const TORPEDO_RANGE = 650;
+const TORPEDO_LIFE = 1.5;
+const TORPEDO_VALUES = [[2, 30], [5, 25], [10, 20], [18, 12], [30, 9], [45, 5], [80, 3]];
+const PLANKTON_HUES = [175, 190, 140, 300, 330, 265, 95, 45];
+
+const TIERS = [
+  { name: 'Minnow Spear',      min: 0,  speed: 268, turn: 6.2, kb: 1.0,  snout: 2.5 },
+  { name: 'Reef Marlin',       min: 10, speed: 245, turn: 4.4, kb: 1.12, snout: 2.75 },
+  { name: 'Ocean Swordfish',   min: 25, speed: 225, turn: 3.1, kb: 1.4,  snout: 3.05 },
+  { name: 'Abyssal Leviathan', min: 50, speed: 205, turn: 2.25, kb: 1.6, snout: 2.6 },
+];
+const tierOf = s => (s >= 50 ? 3 : s >= 25 ? 2 : s >= 10 ? 1 : 0);
+const SKIN_HUES = [190, 160, 115, 48, 22, 345, 285, 225];
+const BOT_NAMES = ['Barracuda', 'Neptune', 'Coralina', 'Spike', 'Riptide', 'Abyss', 'Mako', 'Tsunami', 'Pike', 'Glimmer',
+  'Lancer', 'Kraken Jr', 'Reefer', 'Bubbles', 'Saltwater', 'Finnick', 'Jabber', 'Harpoon', 'Deep Blue', 'Ripcurl',
+  'Squall', 'Sushi', 'Torpedo Ted', 'Sharpie', 'Tidecaller', 'Sardine', 'Wavebreaker', 'Fishstick', 'Pointy', 'Skewer',
+  'Undertow', 'Lumen', 'Brine', 'Captain Fin', 'Darter', 'Swordy', 'Gilly', 'Nautilus', 'Pokey', 'Salty Pete'];
+
+/* =====================================================================
+   Sprite cache (pre-rendered radial glows: much faster than shadowBlur)
+   ===================================================================== */
+const glowCache = new Map();
+function glowSprite(h, s, l) {
+  h = Math.round(h / 5) * 5;
+  const key = h + '|' + s + '|' + l;
+  let c = glowCache.get(key);
+  if (c) return c;
+  c = document.createElement('canvas'); c.width = c.height = 64;
+  const g = c.getContext('2d');
+  const grad = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  grad.addColorStop(0, `hsla(${h},${s}%,${Math.min(100, l + 20)}%,1)`);
+  grad.addColorStop(0.25, `hsla(${h},${s}%,${l}%,0.55)`);
+  grad.addColorStop(1, `hsla(${h},${s}%,${l}%,0)`);
+  g.fillStyle = grad; g.fillRect(0, 0, 64, 64);
+  glowCache.set(key, c);
+  return c;
+}
+
+// Plankton sprite: glow + 4 tendrils + bright core, pre-rendered in 8 rotation frames (1 drawImage per plankton)
+const PLK_FRAMES = 8, planktonCache = new Map();
+function planktonSprite(h, rich, frame) {
+  h = Math.round(h / 10) * 10;
+  const key = h + '|' + (rich ? 1 : 0) + '|' + frame;
+  let c = planktonCache.get(key);
+  if (c) return c;
+  c = document.createElement('canvas'); c.width = c.height = 64;
+  const g = c.getContext('2d'), u = 32 / 3.4;            // 1 unit = plankton.size
+  const grad = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  grad.addColorStop(0, `hsla(${h},100%,70%,0.9)`); grad.addColorStop(0.3, `hsla(${h},100%,60%,0.4)`); grad.addColorStop(1, `hsla(${h},100%,55%,0)`);
+  g.fillStyle = grad; g.fillRect(0, 0, 64, 64);
+  const r = 0.6 * u, rot = frame / PLK_FRAMES * (TAU / 4);
+  g.strokeStyle = `hsla(${h},100%,78%,0.95)`; g.lineWidth = Math.max(1.5, r * 0.4); g.lineCap = 'round';
+  g.beginPath();
+  for (let k = 0; k < 4; k++) {
+    const a = rot + k * TAU / 4, l = r * (k % 2 ? 2.4 : 2.0);
+    g.moveTo(32 + Math.cos(a) * r * 0.8, 32 + Math.sin(a) * r * 0.8); g.lineTo(32 + Math.cos(a) * l, 32 + Math.sin(a) * l);
+  }
+  g.stroke();
+  g.fillStyle = rich ? '#fff4c4' : `hsl(${h},100%,90%)`;
+  g.beginPath(); g.arc(32, 32, r, 0, TAU); g.fill();
+  planktonCache.set(key, c);
+  return c;
+}
+
+/* =====================================================================
+   Spatial hash
+   ===================================================================== */
+class SpatialHash {
+  constructor(cell) { this.cell = cell; this.map = new Map(); }
+  clear() { for (const a of this.map.values()) a.length = 0; }
+  key(cx, cy) { return (cx + 64) * 4096 + (cy + 64); }
+  insert(o) {
+    const k = this.key(Math.floor(o.x / this.cell), Math.floor(o.y / this.cell));
+    let a = this.map.get(k); if (!a) { a = []; this.map.set(k, a); }
+    a.push(o);
+  }
+  query(x, y, r, out) {
+    out.length = 0;
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(r)) return out;
+    const c = this.cell, x0 = Math.floor((x - r) / c), x1 = Math.floor((x + r) / c), y0 = Math.floor((y - r) / c), y1 = Math.floor((y + r) / c);
+    for (let cx = x0; cx <= x1; cx++) for (let cy = y0; cy <= y1; cy++) {
+      const a = this.map.get(this.key(cx, cy));
+      if (a) for (let i = 0; i < a.length; i++) out.push(a[i]);
+    }
+    return out;
+  }
+}
+
+/* =====================================================================
+   Particles & floating text
+   ===================================================================== */
+class Particle {
+  constructor(x, y, vx, vy, life, size, h, s, l, type, drag, grow) {
+    this.x = x; this.y = y; this.vx = vx; this.vy = vy; this.life = life; this.max = life; this.size = size;
+    this.h = h; this.s = s; this.l = l; this.type = type; this.drag = drag; this.grow = grow;
+  }
+  update(dt) {
+    this.life -= dt;
+    const k = Math.exp(-this.drag * dt);
+    this.vx *= k; this.vy *= k;
+    this.x += this.vx * dt; this.y += this.vy * dt;
+    this.size += this.grow * dt;
+  }
+  draw(ctx) {
+    const a = clamp(this.life / this.max, 0, 1);
+    if (this.type === 'glow') {
+      ctx.globalAlpha = a;
+      const s = this.size * (0.6 + a * 0.4);
+      ctx.drawImage(glowSprite(this.h, this.s, this.l), this.x - s, this.y - s, s * 2, s * 2);
+    } else if (this.type === 'spark') {
+      ctx.globalAlpha = a;
+      ctx.strokeStyle = `hsl(${this.h},${this.s}%,${this.l}%)`;
+      ctx.lineWidth = this.size;
+      ctx.beginPath(); ctx.moveTo(this.x, this.y); ctx.lineTo(this.x - this.vx * 0.035, this.y - this.vy * 0.035); ctx.stroke();
+    } else if (this.type === 'ring') {
+      ctx.globalAlpha = a * 0.9;
+      ctx.strokeStyle = `hsl(${this.h},${this.s}%,${this.l}%)`;
+      ctx.lineWidth = Math.max(0.5, 6 * a);
+      ctx.beginPath(); ctx.arc(this.x, this.y, Math.max(0.1, this.size), 0, TAU); ctx.stroke();
+    } else { // bubble
+      ctx.globalAlpha = a * 0.55;
+      ctx.strokeStyle = `hsl(${this.h},${this.s}%,${this.l}%)`;
+      ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.arc(this.x, this.y, Math.max(0.1, this.size), 0, TAU); ctx.stroke();
+    }
+  }
+}
+
+class FloatText {
+  constructor(x, y, text, color, size = 18, life = 1.1) {
+    this.x = x; this.y = y; this.text = text; this.color = color; this.size = size; this.life = life; this.max = life; this.vy = -46; this.age = 0;
+  }
+  update(dt) { this.life -= dt; this.age += dt; this.y += this.vy * dt; this.vy *= Math.exp(-1.5 * dt); }
+}
+
+/* =====================================================================
+   Plankton (food) and dropped Scale Orbs
+   ===================================================================== */
+class Plankton {
+  constructor(x, y, rich) {
+    this.x = x; this.y = y; this.kind = 'plankton'; this.dead = false;
+    this.rich = rich;
+    const big = !rich && Math.random() < 0.18;
+    this.value = rich ? 3 : big ? 2 : 1;
+    this.h = rich ? rand(38, 55) : pick(PLANKTON_HUES) + rand(-8, 8);
+    this.size = rich ? rand(7, 8.5) : big ? rand(6, 7.5) : rand(3.8, 5.2);
+    this.phase = rand(0, TAU);
+    this.vx = 0; this.vy = 0;
+  }
+}
+class ScaleOrb extends Plankton {
+  constructor(x, y, value, hue) {
+    super(x, y, false);
+    this.kind = 'orb'; this.value = value; this.h = hue;
+    this.size = 5 + Math.min(10, Math.sqrt(value) * 2.6);
+    const a = rand(0, TAU), sp = rand(80, 300);
+    this.vx = Math.cos(a) * sp; this.vy = Math.sin(a) * sp;
+    this.life = 40; this.age = 0; this.spin = rand(-3, 3); this.rot = rand(0, TAU);
+  }
+}
+
+/* =====================================================================
+   Obstacles (coral rocks) - pre-rendered to offscreen canvas
+   ===================================================================== */
+class Obstacle {
+  constructor(x, y, r) {
+    this.x = x; this.y = y; this.r = r; this.hitR = r * 0.93;
+    this.sprite = this.render();
+  }
+  render() {
+    const pad = 40, size = Math.ceil(this.r * 2 + pad * 2);
+    const c = document.createElement('canvas'); c.width = c.height = size;
+    const g = c.getContext('2d'), cx = size / 2, cy = size / 2, r = this.r;
+    const pts = [], n = 22;
+    for (let i = 0; i < n; i++) { const a = i / n * TAU; const rr = r * rand(0.9, 1.08); pts.push([cx + Math.cos(a) * rr, cy + Math.sin(a) * rr]); }
+    const blob = () => {
+      g.beginPath();
+      for (let i = 0; i < n; i++) {
+        const p = pts[i], q = pts[(i + 1) % n];
+        const mx = (p[0] + q[0]) / 2, my = (p[1] + q[1]) / 2;
+        if (i === 0) g.moveTo(mx, my); else g.quadraticCurveTo(p[0], p[1], mx, my);
+      }
+      g.quadraticCurveTo(pts[0][0], pts[0][1], (pts[0][0] + pts[1][0]) / 2, (pts[0][1] + pts[1][1]) / 2);
+      g.closePath();
+    };
+    // shadow
+    g.save(); g.translate(10, 14); blob(); g.fillStyle = 'rgba(0,0,0,0.35)'; g.fill(); g.restore();
+    blob();
+    const grad = g.createRadialGradient(cx - r * 0.3, cy - r * 0.35, r * 0.1, cx, cy, r * 1.1);
+    grad.addColorStop(0, '#5b6f86'); grad.addColorStop(0.6, '#33465e'); grad.addColorStop(1, '#1b2638');
+    g.fillStyle = grad; g.fill();
+    g.lineWidth = 3; g.strokeStyle = 'rgba(140,190,230,0.25)'; g.stroke();
+    // cracks / texture
+    g.save(); blob(); g.clip();
+    for (let i = 0; i < 14; i++) {
+      g.fillStyle = `rgba(${randi(10, 40)},${randi(20, 50)},${randi(40, 70)},0.35)`;
+      g.beginPath(); g.arc(cx + rand(-r, r) * 0.8, cy + rand(-r, r) * 0.8, rand(r * 0.08, r * 0.22), 0, TAU); g.fill();
+    }
+    g.restore();
+    // coral branches
+    const coralHues = [330, 15, 280, 45, 175];
+    for (let k = 0; k < 7; k++) {
+      const a = rand(0, TAU), d = rand(0.1, 0.75) * r;
+      const bx = cx + Math.cos(a) * d, by = cy + Math.sin(a) * d, hue = pick(coralHues);
+      g.strokeStyle = `hsl(${hue},75%,58%)`; g.lineCap = 'round';
+      const branch = (x, y, ang, len, w, depth) => {
+        const x2 = x + Math.cos(ang) * len, y2 = y + Math.sin(ang) * len;
+        g.lineWidth = w; g.beginPath(); g.moveTo(x, y); g.lineTo(x2, y2); g.stroke();
+        if (depth > 0) { branch(x2, y2, ang - rand(0.3, 0.7), len * 0.7, w * 0.7, depth - 1); branch(x2, y2, ang + rand(0.3, 0.7), len * 0.7, w * 0.7, depth - 1); }
+        else { g.fillStyle = `hsl(${hue},90%,75%)`; g.beginPath(); g.arc(x2, y2, w * 1.1, 0, TAU); g.fill(); }
+      };
+      branch(bx, by, rand(0, TAU), r * rand(0.12, 0.2), r * 0.05, 2);
+    }
+    // anemone dots
+    for (let i = 0; i < 18; i++) {
+      const a = rand(0, TAU), d = rand(0.2, 0.9) * r;
+      g.fillStyle = `hsla(${pick([190, 300, 50])},100%,70%,0.8)`;
+      g.beginPath(); g.arc(cx + Math.cos(a) * d, cy + Math.sin(a) * d, rand(2, 4), 0, TAU); g.fill();
+    }
+    return c;
+  }
+}
+
+/* =====================================================================
+   Torpedo
+   ===================================================================== */
+class Torpedo {
+  constructor(x, y, value) {
+    this.x = x; this.y = y; this.value = value; this.state = 'IDLE';
+    this.r = 9 + Math.sqrt(value) * 2.6;
+    this.vx = 0; this.vy = 0; this.angle = rand(0, TAU); this.bob = rand(0, TAU);
+    this.owner = null; this.travelled = 0; this.life = 0; this.dead = false; this.bumpCD = 0;
+  }
+  update(dt, game) {
+    this.bob += dt * 2.5;
+    this.bumpCD -= dt;
+    if (this.state === 'IDLE') {
+      const k = Math.exp(-2 * dt);
+      this.vx *= k; this.vy *= k;
+      game.applyCurrent(this, dt, 0.5);
+      this.x += this.vx * dt; this.y += this.vy * dt;
+      this.angle += dt * 0.3;
+      this.x = clamp(this.x, 60, WORLD.w - 60); this.y = clamp(this.y, 60, WORLD.h - 60);
+      for (const r of game.rocks) {
+        const dx = this.x - r.x, dy = this.y - r.y, d = Math.hypot(dx, dy) || 1, m = r.hitR + this.r;
+        if (d < m) { this.x = r.x + dx / d * m; this.y = r.y + dy / d * m; }
+      }
+    } else if (this.state === 'TOWED') {
+      const f = this.owner;
+      const R = f.R, c = Math.cos(f.angle), s = Math.sin(f.angle);
+      const tx = f.x - c * R * 1.55, ty = f.y - s * R * 1.55;
+      const L = 26 + this.r * 1.6;
+      let dx = this.x - tx, dy = this.y - ty, d = Math.hypot(dx, dy) || 1;
+      if (d > L) { this.x = tx + dx / d * L; this.y = ty + dy / d * L; }
+      // gentle settle behind
+      this.x = lerp(this.x, tx - c * L, Math.min(1, dt * 1.5));
+      this.y = lerp(this.y, ty - s * L, Math.min(1, dt * 1.5));
+      const want = Math.atan2(ty - this.y, tx - this.x);
+      this.angle += angDiff(this.angle, want) * Math.min(1, dt * 8);
+    } else if (this.state === 'FIRED') {
+      const sp = Math.hypot(this.vx, this.vy);
+      this.x += this.vx * dt; this.y += this.vy * dt;
+      this.travelled += sp * dt; this.life += dt;
+      if (Math.random() < 0.9) {
+        game.emit(this.x - Math.cos(this.angle) * this.r * 1.3, this.y - Math.sin(this.angle) * this.r * 1.3,
+          -this.vx * 0.1 + rand(-30, 30), -this.vy * 0.1 + rand(-30, 30), 0.45, this.r * 0.9, 25, 100, 60, 'glow', 3, 0);
+        game.emit(this.x - Math.cos(this.angle) * this.r * 1.3, this.y - Math.sin(this.angle) * this.r * 1.3,
+          rand(-20, 20), rand(-20, 20), 0.9, rand(2, 4), 195, 60, 85, 'bubble', 1, 3);
+      }
+    }
+  }
+}
+
+/* =====================================================================
+   Fish
+   ===================================================================== */
+const BODY_CIRCLES = [[0.75, 0, 0.55], [0, 0, 0.72], [-0.8, 0, 0.5], [-1.35, 0, 0.32]];
+class Fish {
+  constructor(game, opts) {
+    this.game = game;
+    this.id = Fish.nextId++;
+    this.name = opts.name; this.hue = opts.hue; this.isPlayer = !!opts.isPlayer;
+    this.x = opts.x; this.y = opts.y;
+    this.scales = opts.scales | 0; this.progress = 0;
+    this.tier = tierOf(this.scales);
+    this.angle = rand(0, TAU); this.vx = 0; this.vy = 0;
+    this.R = this.targetR();
+    this.stamina = 1; this.exhausted = false; this.dashing = false;
+    this.iframes = 2.0; this.attackCD = 0; this.flash = 0;
+    this.towed = null; this.alive = true; this.swim = rand(0, TAU); this.trailT = 0;
+    this.peak = this.scales; this.kills = 0; this.extracted = 0; this.born = game.time;
+    this.ctrl = { angle: this.angle, throttle: 1, dash: false, fire: false, aim: this.angle };
+    this.bot = null; this.needTextCD = 0; this.lastSpeed = 0; this.decayAcc = 0;
+    this.hb = { tip: { x: 0, y: 0 }, base: { x: 0, y: 0 }, mid: { x: 0, y: 0 }, mouth: { x: 0, y: 0 }, belly: { x: 0, y: 0, r: 0 },
+      circles: BODY_CIRCLES.map(() => ({ x: 0, y: 0, r: 0 })) };
+    this.computeHB();
+  }
+  targetR() {
+    const s = this.scales + this.progress / scaleCost(this.scales);
+    let r = 12 + 3.2 * Math.pow(s, 0.62);
+    if (this.tier === 3) r *= 1.08;
+    return r;
+  }
+  get mass() { return this.R * this.R; }
+  // world-space hitboxes from position, rotation and current visual scale
+  computeHB() {
+    const R = this.R, c = Math.cos(this.angle), s = Math.sin(this.angle), x = this.x, y = this.y, hb = this.hb;
+    const L = (lx, ly, o) => { o.x = x + lx * c - ly * s; o.y = y + lx * s + ly * c; return o; };
+    const sn = TIERS[this.tier].snout;
+    L(sn * R, 0, hb.tip);
+    L(1.1 * R, 0, hb.base);
+    L((1.1 + (sn - 1.1) * 0.45) * R, 0, hb.mid);
+    L(1.0 * R, 0, hb.mouth);
+    L(0, 0.3 * R, hb.belly); hb.belly.r = 0.42 * R;   // belly weakspot on the +y (under) side
+    for (let i = 0; i < BODY_CIRCLES.length; i++) {
+      const b = BODY_CIRCLES[i]; L(b[0] * R, b[1] * R, hb.circles[i]); hb.circles[i].r = b[2] * R;
+    }
+  }
+  bellyNormal() { return { x: -Math.sin(this.angle), y: Math.cos(this.angle) }; }
+
+  update(dt) {
+    const g = this.game, T = TIERS[this.tier];
+    this.iframes -= dt; this.attackCD -= dt; this.flash -= dt; this.needTextCD -= dt;
+    // steering with tier-dependent turn radius
+    const d = angDiff(this.angle, this.ctrl.angle);
+    const giant = clamp(1 - (this.scales - 50) / 500, 0.55, 1);
+    const maxTurn = T.turn * giant * dt * (this.dashing ? 0.8 : 1);
+    this.angle += clamp(d, -maxTurn, maxTurn);
+    // dash & stamina
+    if (this.stamina <= 0.01) this.exhausted = true;
+    if (this.exhausted && this.stamina > 0.3) this.exhausted = false;
+    this.dashing = this.ctrl.dash && !this.exhausted && this.ctrl.throttle > 0.1;
+    if (this.dashing) this.stamina = Math.max(0, this.stamina - 0.45 * dt);
+    else this.stamina = Math.min(1, this.stamina + 0.2 * dt);
+    let speed = T.speed * (0.85 + giant * 0.15) * this.ctrl.throttle * (this.dashing ? 1.75 : 1);
+    if (this.towed) speed *= 1 - 0.32 * clamp(this.towed.value / Math.max(1, this.scales), 0, 1);
+    const k = Math.min(1, dt * 3.2);
+    this.vx += (Math.cos(this.angle) * speed - this.vx) * k;
+    this.vy += (Math.sin(this.angle) * speed - this.vy) * k;
+    g.applyCurrent(this, dt, 1);
+    this.x += this.vx * dt; this.y += this.vy * dt;
+    if (!Number.isFinite(this.x) || !Number.isFinite(this.y)) { this.x = WORLD.w / 2; this.y = WORLD.h / 2; this.vx = this.vy = 0; }
+    // arena bounds
+    const m = this.R;
+    if (this.x < m) { this.x = m; this.vx = Math.abs(this.vx) * 0.5; }
+    if (this.x > WORLD.w - m) { this.x = WORLD.w - m; this.vx = -Math.abs(this.vx) * 0.5; }
+    if (this.y < m) { this.y = m; this.vy = Math.abs(this.vy) * 0.5; }
+    if (this.y > WORLD.h - m) { this.y = WORLD.h - m; this.vy = -Math.abs(this.vy) * 0.5; }
+    // smooth growth / shrink
+    this.R = lerp(this.R, this.targetR(), Math.min(1, dt * 4));
+    this.lastSpeed = Math.hypot(this.vx, this.vy);
+    this.swim += dt * (5 + this.lastSpeed / 30);
+    // trail
+    this.trailT -= dt;
+    if (this.trailT <= 0 && g.onScreen(this.x, this.y, 200)) {
+      this.trailT = this.dashing ? 0.025 : 0.09;
+      const c = Math.cos(this.angle), s = Math.sin(this.angle);
+      const tx = this.x - c * this.R * 1.6, ty = this.y - s * this.R * 1.6;
+      g.emit(tx + rand(-3, 3), ty + rand(-3, 3), -c * 30 + rand(-15, 15), -s * 30 + rand(-15, 15), rand(0.6, 1.1), rand(1.5, 3.5) * (this.R / 16), 195, 70, 85, 'bubble', 1.5, 2);
+      if (this.dashing) g.emit(tx, ty, -c * 60, -s * 60, 0.35, this.R * 0.7, this.hue, 90, 60, 'glow', 4, 0);
+    }
+    // metabolic decay keeps giants from snowballing forever
+    if (this.scales > 80) {
+      const ex = this.scales - 80;
+      this.decayAcc += (ex * 0.003 + ex * ex * 0.00003) * dt;  // soft cap: giants of 200-450 scales, brief spikes above
+      if (this.decayAcc >= 1) { const n = Math.floor(this.decayAcc); this.decayAcc -= n; this.loseScales(n); }
+    }
+    if (this.ctrl.fire) { this.ctrl.fire = false; g.fireTorpedo(this); }
+  }
+
+  addProgress(v) {
+    this.progress += v;
+    let c; while (this.progress >= (c = scaleCost(this.scales))) { this.progress -= c; this.gainScales(1); }
+  }
+  gainScales(n) {
+    this.scales += n;
+    if (this.scales > this.peak) this.peak = this.scales;
+    this.checkTier();
+    if (this.isPlayer) this.game.playerGain(n);
+  }
+  loseScales(n) {
+    this.scales = Math.max(0, this.scales - n);
+    this.checkTier();
+    if (this.towed && this.towed.value > this.scales) this.game.detachTorpedo(this, true);
+  }
+  checkTier() {
+    const t = tierOf(this.scales);
+    if (t !== this.tier) { const up = t > this.tier; this.tier = t; this.game.onTierChange(this, up); }
+  }
+}
+Fish.nextId = 1;
+
+/* =====================================================================
+   Bot AI
+   ===================================================================== */
+class BotController {
+  constructor(fish, game) {
+    this.f = fish; this.g = game; fish.bot = this;
+    this.t = rand(0, 0.3); this.goalX = fish.x; this.goalY = fish.y; this.dash = false;
+    this.aggro = rand(0.45, 1.1); this.reaction = rand(0.12, 0.26); this.aimErr = rand(0.0, 0.12);
+    this.wanderA = rand(0, TAU); this.retreatT = 0; this.fleeFrom = null; this.near = []; this.items = [];
+    this.mode = 'forage';
+  }
+  setGoal(x, y) { this.goalX = x; this.goalY = y; }
+  onStrike(victim) { if (this.f.scales < victim.scales) { this.retreatT = rand(1.2, 2.0); this.fleeFrom = victim; } }
+  update(dt) {
+    const f = this.f; if (!f.alive) return;
+    this.t -= dt; this.retreatT -= dt;
+    if (this.t <= 0) { this.t = this.reaction; this.think(); }
+    let a = Math.atan2(this.goalY - f.y, this.goalX - f.x);
+    a = this.avoid(a);
+    f.ctrl.angle = a; f.ctrl.throttle = 1; f.ctrl.dash = this.dash; f.ctrl.aim = f.angle;
+  }
+  avoid(a) {
+    const f = this.f, g = this.g, look = f.R * 3 + 110;
+    const px = f.x + Math.cos(a) * look, py = f.y + Math.sin(a) * look;
+    for (const r of g.rocks) {
+      const rr = r.hitR + f.R * 1.3 + 30;
+      if (dist2(px, py, r.x, r.y) < rr * rr || dist2(f.x, f.y, r.x, r.y) < rr * rr) {
+        const toR = Math.atan2(r.y - f.y, r.x - f.x);
+        const side = angDiff(toR, a) > 0 ? 1 : -1;
+        a = toR + side * Math.PI * 0.58;
+        break;
+      }
+    }
+    let vx = Math.cos(a), vy = Math.sin(a); const m = 260;
+    if (f.x < m) vx += (m - f.x) / m * 2.2; if (f.x > WORLD.w - m) vx -= (f.x - (WORLD.w - m)) / m * 2.2;
+    if (f.y < m) vy += (m - f.y) / m * 2.2; if (f.y > WORLD.h - m) vy -= (f.y - (WORLD.h - m)) / m * 2.2;
+    return Math.atan2(vy, vx);
+  }
+  think() {
+    const f = this.f, g = this.g;
+    const near = g.fishGrid.query(f.x, f.y, 760, this.near);
+    let threat = null, threatD = 1e9, prey = null, preyS = 0, belly = null, bellyS = 0, bellyThreat = null, shooter = null;
+    for (const o of near) {
+      if (o === f || !o.alive) continue;
+      const dx = o.x - f.x, dy = o.y - f.y, d = Math.hypot(dx, dy) || 1;
+      if (d > 760) continue;
+      const ox = Math.cos(o.angle), oy = Math.sin(o.angle);
+      const oFacing = (-dx * ox - dy * oy) / d; // how much o points at me
+      // bigger fish hunting me
+      if (o.scales > f.scales && f.iframes < 0.3) {
+        const danger = (d < 200 + o.R * 3 && oFacing > 0.45) || d < o.R * 2 + f.R * 2 + 50;
+        if (danger && d < threatD) { threat = o; threatD = d; }
+      }
+      // anyone towing a torpedo pointed at me
+      if (o.towed && d < 620 && oFacing > 0.9 && o.towed.value >= f.scales * 0.4) shooter = o;
+      // I'm bigger: hunt
+      if (f.scales > o.scales && o.iframes <= 0.2) {
+        const s = (o.scales + 2) / (d + 60) * this.aggro;
+        if (s > preyS) { preyS = s; prey = o; }
+      }
+      // I'm smaller: opportunistic belly strike
+      if (f.scales >= 1 && f.scales < o.scales && o.iframes <= 0.2 && d < 520) {
+        const bn = o.bellyNormal();
+        const exposed = ((f.x - o.x) * bn.x + (f.y - o.y) * bn.y) / d;
+        if (exposed > 0.15 && oFacing < 0.35) {
+          const s = Math.min(f.scales, o.scales) / (d + 60) * this.aggro * (1 + exposed);
+          if (s > bellyS) { bellyS = s; belly = o; }
+        }
+      }
+      // big fish: a small striker is lining up on my belly -> turn and face it
+      if (o.scales < f.scales && o.scales >= 1 && d < 320) {
+        const bn = f.bellyNormal();
+        const onBellySide = (dx * bn.x + dy * bn.y) / d;
+        if (onBellySide > 0.2 && oFacing > 0.5) bellyThreat = o;
+      }
+    }
+    this.dash = false;
+    // 1) dodge incoming torpedoes
+    for (const t of g.torpedoes) {
+      if (t.state !== 'FIRED' || t.owner === f) continue;
+      const dx = f.x - t.x, dy = f.y - t.y; if (dx * dx + dy * dy > 480 * 480) continue;
+      const sp = Math.hypot(t.vx, t.vy) || 1;
+      if ((dx * t.vx + dy * t.vy) / sp < 0) continue;
+      const nx = -t.vy / sp, ny = t.vx / sp, side = (dx * nx + dy * ny);
+      if (Math.abs(side) < f.R * 2 + t.r + 24) {
+        const sg = side >= 0 ? 1 : -1;
+        this.setGoal(f.x + nx * sg * 320, f.y + ny * sg * 320); this.dash = f.stamina > 0.12; return;
+      }
+    }
+    // 2) fire if an enemy is lined up in front
+    if (f.towed) {
+      for (const o of near) {
+        if (o === f || !o.alive || o.iframes > 0.3) continue;
+        const d = Math.hypot(o.x - f.x, o.y - f.y);
+        if (d > TORPEDO_RANGE - 20 || d < 30) continue;
+        const tol = Math.atan2(o.R * 0.85, d) + 0.04;
+        if (Math.abs(angDiff(f.angle, Math.atan2(o.y - f.y, o.x - f.x))) < tol) { f.ctrl.fire = true; break; }
+      }
+    }
+    // 3) flee from bigger threats / torpedo shooters
+    const runFrom = threat || shooter;
+    if (runFrom && !(bellyS > 0 && belly === runFrom && runFrom !== shooter)) {
+      const ax = f.x - runFrom.x, ay = f.y - runFrom.y, d = Math.hypot(ax, ay) || 1;
+      // run away, slightly sideways so we leave its spear line
+      const side = angDiff(runFrom.angle, Math.atan2(-ay, -ax)) > 0 ? 1 : -1;
+      const a = Math.atan2(ay, ax) + side * 0.5;
+      this.setGoal(f.x + Math.cos(a) * 400, f.y + Math.sin(a) * 400);
+      this.dash = d < 280 && f.stamina > 0.15;
+      return;
+    }
+    if (this.retreatT > 0 && this.fleeFrom && this.fleeFrom.alive) {
+      const ax = f.x - this.fleeFrom.x, ay = f.y - this.fleeFrom.y, d = Math.hypot(ax, ay) || 1;
+      this.setGoal(f.x + ax / d * 400, f.y + ay / d * 400); this.dash = f.stamina > 0.2; return;
+    }
+    // 4) big fish turns its spear to face a belly-striker
+    if (bellyThreat) { this.setGoal(bellyThreat.x, bellyThreat.y); this.dash = false; return; }
+    // 5) torpedo in tow: line up on the most valuable target in range
+    if (f.towed) {
+      let best = null, bs = 0;
+      for (const o of near) {
+        if (o === f || !o.alive) continue;
+        const d = Math.hypot(o.x - f.x, o.y - f.y); if (d > 720) continue;
+        const s = (Math.min(o.scales, f.towed.value) + 1) / (d + 100);
+        if (s > bs) { bs = s; best = o; }
+      }
+      if (best) {
+        const lead = Math.hypot(best.x - f.x, best.y - f.y) / TORPEDO_SPEED;
+        this.setGoal(best.x + best.vx * lead + rand(-1, 1) * this.aimErr * 200, best.y + best.vy * lead + rand(-1, 1) * this.aimErr * 200);
+        return;
+      }
+    }
+    // 6) small fish: dash into an exposed belly
+    if (belly && bellyS * 1.4 > preyS) {
+      const b = belly.hb.belly;
+      const d = Math.hypot(b.x - f.x, b.y - f.y);
+      this.setGoal(b.x + belly.vx * 0.2, b.y + belly.vy * 0.2);
+      this.dash = d < 240 + f.R * 2 && f.stamina > 0.25;
+      return;
+    }
+    // 7) big fish: hunt smaller fish (aim at their belly)
+    if (prey && preyS > 0.0035) {
+      const b = prey.hb.belly;
+      const d = Math.hypot(b.x - f.x, b.y - f.y);
+      if (d < 650) {
+        this.setGoal(b.x + prey.vx * 0.25, b.y + prey.vy * 0.25);
+        this.dash = d < 230 + f.R * 2 && f.stamina > 0.3;
+        return;
+      }
+    }
+    // 8) grab a torpedo we can tow
+    if (!f.towed && f.scales >= 2) {
+      let best = null, bs = 0;
+      for (const t of g.torpedoes) {
+        if (t.state !== 'IDLE' || t.value > f.scales) continue;
+        const d = Math.hypot(t.x - f.x, t.y - f.y); if (d > 950) continue;
+        const s = (t.value + 4) / (d + 120);
+        if (s > bs) { bs = s; best = t; }
+      }
+      if (best && bs > 0.012) { this.setGoal(best.x, best.y); return; }
+    }
+    // 9) forage: scale orbs > rich plankton > plankton
+    const items = g.itemGrid.query(f.x, f.y, 480, this.items);
+    let best = null, bs = 0;
+    for (const it of items) {
+      if (it.dead) continue;
+      const d = Math.hypot(it.x - f.x, it.y - f.y);
+      const s = (it.kind === 'orb' ? it.value * 12 : it.value) / (d + 40);
+      if (s > bs) { bs = s; best = it; }
+    }
+    if (best) { this.setGoal(best.x, best.y); return; }
+    // 10) wander, with a pull towards the rich whirlpool
+    this.wanderA += rand(-0.6, 0.6);
+    if (Math.random() < 0.25) { const w = g.whirl; this.setGoal(w.x + rand(-300, 300), w.y + rand(-300, 300)); }
+    else this.setGoal(f.x + Math.cos(this.wanderA) * 400, f.y + Math.sin(this.wanderA) * 400);
+  }
+}
+
+/* =====================================================================
+   Input (mouse / keyboard / touch)
+   ===================================================================== */
+class Input {
+  constructor(game) {
+    this.g = game;
+    this.mx = innerWidth / 2; this.my = innerHeight / 2;
+    this.dashKey = false; this.dashMouse = false; this.dashTouch = false; this.firePressed = false;
+    this.touchMode = ('ontouchstart' in window) || navigator.maxTouchPoints > 0;
+    this.joy = { active: false, id: null, bx: 0, by: 0, x: 0, y: 0 };
+    const cv = game.canvas;
+    cv.addEventListener('mousemove', e => { this.mx = e.clientX; this.my = e.clientY; });
+    cv.addEventListener('mousedown', e => {
+      this.mx = e.clientX; this.my = e.clientY;
+      if (e.button === 0) this.firePressed = true;
+      if (e.button === 2) this.dashMouse = true;
+    });
+    window.addEventListener('mouseup', e => { if (e.button === 2) this.dashMouse = false; });
+    cv.addEventListener('contextmenu', e => e.preventDefault());
+    window.addEventListener('keydown', e => {
+      if (document.activeElement && document.activeElement.tagName === 'INPUT') {
+        if (e.code === 'Enter') game.start();
+        return;
+      }
+      if (e.code === 'Space') { this.firePressed = true; e.preventDefault(); }
+      if (e.key === 'Shift') this.dashKey = true;
+      if (e.code === 'Enter' && game.state !== 'playing') game.start();
+    });
+    window.addEventListener('keyup', e => { if (e.key === 'Shift') this.dashKey = false; });
+    window.addEventListener('blur', () => { this.dashKey = this.dashMouse = this.dashTouch = false; });
+
+    // touch: virtual joystick anywhere on the canvas
+    cv.addEventListener('touchstart', e => {
+      e.preventDefault(); this.touchMode = true; game.showTouchUI();
+      for (const t of e.changedTouches) {
+        if (!this.joy.active) { this.joy.active = true; this.joy.id = t.identifier; this.joy.bx = this.joy.x = t.clientX; this.joy.by = this.joy.y = t.clientY; }
+      }
+    }, { passive: false });
+    cv.addEventListener('touchmove', e => {
+      e.preventDefault();
+      for (const t of e.changedTouches) if (t.identifier === this.joy.id) {
+        this.joy.x = t.clientX; this.joy.y = t.clientY;
+        const dx = this.joy.x - this.joy.bx, dy = this.joy.y - this.joy.by, d = Math.hypot(dx, dy), max = 70;
+        if (d > max) { this.joy.bx = this.joy.x - dx / d * max; this.joy.by = this.joy.y - dy / d * max; }
+      }
+    }, { passive: false });
+    const end = e => { for (const t of e.changedTouches) if (t.identifier === this.joy.id) { this.joy.active = false; this.joy.id = null; } };
+    cv.addEventListener('touchend', end); cv.addEventListener('touchcancel', end);
+
+    const fire = document.getElementById('btnFire'), dash = document.getElementById('btnDash');
+    fire.addEventListener('touchstart', e => { e.preventDefault(); this.firePressed = true; fire.classList.add('on'); }, { passive: false });
+    fire.addEventListener('touchend', e => { e.preventDefault(); fire.classList.remove('on'); }, { passive: false });
+    dash.addEventListener('touchstart', e => { e.preventDefault(); this.dashTouch = true; dash.classList.add('on'); }, { passive: false });
+    const dEnd = e => { e.preventDefault(); this.dashTouch = false; dash.classList.remove('on'); };
+    dash.addEventListener('touchend', dEnd, { passive: false }); dash.addEventListener('touchcancel', dEnd, { passive: false });
+  }
+  get dash() { return this.dashKey || this.dashMouse || this.dashTouch; }
+}
+
+/* =====================================================================
+   Game
+   ===================================================================== */
+class Game {
+  constructor() {
+    this.canvas = document.getElementById('c');
+    this.ctx = this.canvas.getContext('2d');
+    this.resize(); addEventListener('resize', () => this.resize());
+    this.time = 0; this.state = 'menu';
+    this.fish = []; this.bots = []; this.items = []; this.torpedoes = []; this.particles = []; this.texts = [];
+    this.rocks = []; this.killFeed = []; this.respawns = [];
+    this.fishGrid = new SpatialHash(256); this.itemGrid = new SpatialHash(128);
+    this.tmp = []; this.tmp2 = [];
+    this.cam = { x: WORLD.w / 2, y: WORLD.h / 2, zoom: 0.6, shake: 0, ox: 0, oy: 0 };
+    this.hitStop = 0; this.player = null; this.banner = null; this.gainText = null;
+    this.whirl = { x: WORLD.w / 2, y: WORLD.h / 2, r: 950, rot: 0 };
+    this.torpedoTimer = 0; this.deathTimer = -1; this.spectate = null;
+    this.selectedHue = SKIN_HUES[0];
+    this.motes = Array.from({ length: 70 }, () => ({ x: Math.random(), y: Math.random(), z: rand(0.2, 1), s: rand(0.6, 2) }));
+    this.input = new Input(this);
+    this.buildWorld();
+    this.setupUI();
+    this.last = performance.now();
+    requestAnimationFrame(t => this.loop(t));
+  }
+
+  /* ---------- setup ---------- */
+  resize() {
+    this.dpr = Math.min(2, window.devicePixelRatio || 1);
+    this.w = innerWidth; this.h = innerHeight;
+    this.canvas.width = Math.floor(this.w * this.dpr); this.canvas.height = Math.floor(this.h * this.dpr);
+  }
+  setupUI() {
+    const sk = document.getElementById('skins');
+    SKIN_HUES.forEach((h, i) => {
+      const d = document.createElement('div');
+      d.className = 'sw' + (i === 0 ? ' sel' : '');
+      d.style.background = `radial-gradient(circle at 35% 35%, hsl(${h},90%,75%), hsl(${h},80%,45%))`;
+      d.style.color = `hsl(${h},90%,60%)`;
+      d.onclick = () => { this.selectedHue = h; sk.querySelectorAll('.sw').forEach(x => x.classList.remove('sel')); d.classList.add('sel'); };
+      sk.appendChild(d);
+    });
+    const ni = document.getElementById('nameInput');
+    try { ni.value = localStorage.getItem('spearfish_name') || ''; } catch (e) { /* ignore */ }
+    document.getElementById('playBtn').onclick = () => this.start();
+    document.getElementById('againBtn').onclick = () => this.start();
+    document.getElementById('menuBtn').onclick = () => {
+      document.getElementById('death').classList.add('hidden');
+      document.getElementById('menu').classList.remove('hidden');
+      this.state = 'menu';
+    };
+    if (this.input.touchMode) this.showTouchUI(false);
+  }
+  showTouchUI(show = true) { document.getElementById('touchUI').style.display = (show && this.state === 'playing') ? 'block' : 'none'; }
+
+  buildWorld() {
+    const W = WORLD.w, H = WORLD.h, cx = W / 2, cy = H / 2;
+    // 6 coral rocks arranged around the whirlpool, with jitter
+    const n = 7, off = rand(0, TAU);
+    for (let i = 0; i < n; i++) {
+      const a = off + i / n * TAU + rand(-0.25, 0.25), d = rand(1500, 2500);
+      this.rocks.push(new Obstacle(cx + Math.cos(a) * d, cy + Math.sin(a) * d, rand(140, 260)));
+    }
+    for (let i = 0; i < PLANKTON_TARGET; i++) this.spawnPlankton();
+    for (let i = 0; i < TORPEDO_TARGET; i++) this.spawnTorpedo();
+    // bots with a spread of starting tiers so the world feels alive immediately
+    const dist = [];
+    for (let i = 0; i < BOT_COUNT; i++) {
+      const r = i / BOT_COUNT;
+      dist.push(r < 0.4 ? randi(0, 9) : r < 0.68 ? randi(10, 24) : r < 0.83 ? randi(25, 49) : r < 0.9 ? randi(50, 110) : randi(160, 340));
+    }
+    const names = BOT_NAMES.slice().sort(() => Math.random() - 0.5);
+    dist.forEach((s, i) => this.spawnBot(s, names[i % names.length]));
+  }
+  freeSpot(margin = 150, avoidBig = 0) {
+    for (let tries = 0; tries < 40; tries++) {
+      const x = rand(margin, WORLD.w - margin), y = rand(margin, WORLD.h - margin);
+      if (this.rocks.some(r => dist2(x, y, r.x, r.y) < (r.hitR + 80) ** 2)) continue;
+      if (avoidBig && this.fish.some(f => f.scales > avoidBig && dist2(x, y, f.x, f.y) < 500 * 500)) continue;
+      if (avoidBig && dist2(x, y, this.whirl.x, this.whirl.y) < 600 * 600) continue;
+      return { x, y };
+    }
+    return { x: rand(margin, WORLD.w - margin), y: rand(margin, WORLD.h - margin) };
+  }
+  spawnPlankton() {
+    let x, y, rich = Math.random() < 0.28;
+    if (rich) { const a = rand(0, TAU), d = Math.sqrt(Math.random()) * this.whirl.r * 0.95; x = this.whirl.x + Math.cos(a) * d; y = this.whirl.y + Math.sin(a) * d; }
+    else { x = rand(30, WORLD.w - 30); y = rand(30, WORLD.h - 30); }
+    if (this.rocks.some(r => dist2(x, y, r.x, r.y) < r.hitR * r.hitR)) return;
+    this.items.push(new Plankton(x, y, rich));
+  }
+  spawnTorpedo() {
+    const tot = TORPEDO_VALUES.reduce((s, v) => s + v[1], 0);
+    let r = Math.random() * tot, val = 2;
+    for (const [v, w] of TORPEDO_VALUES) { if ((r -= w) <= 0) { val = v; break; } }
+    const p = this.freeSpot(120);
+    this.torpedoes.push(new Torpedo(p.x, p.y, val));
+  }
+  spawnBot(scales, name) {
+    const hue = pick(SKIN_HUES) + rand(-12, 12);
+    const p = this.freeSpot(200, this.player ? Math.max(scales, 5) : 0);
+    const f = new Fish(this, { name, hue, scales, x: p.x, y: p.y });
+    f.progress = rand(0, scaleCost(scales) - 1);
+    this.fish.push(f);
+    this.bots.push(new BotController(f, this));
+    return f;
+  }
+
+  start() {
+    if (this.state === 'playing') return;
+    const ni = document.getElementById('nameInput');
+    ni.blur();
+    const name = (ni.value || '').trim().slice(0, 16) || 'Spearfish';
+    try { localStorage.setItem('spearfish_name', name); } catch (e) { /* ignore */ }
+    document.getElementById('menu').classList.add('hidden');
+    document.getElementById('death').classList.add('hidden');
+    const p = this.freeSpot(400, 3);
+    const f = new Fish(this, { name, hue: this.selectedHue, scales: 3, x: p.x, y: p.y, isPlayer: true });
+    f.angle = Math.atan2(this.whirl.y - f.y, this.whirl.x - f.x);
+    this.player = f; this.fish.push(f);
+    this.state = 'playing'; this.deathTimer = -1; this.spectate = null;
+    this.input.firePressed = false;
+    this.cam.x = f.x; this.cam.y = f.y;
+    this.showBanner('DIVE IN!', 'Spear bellies, tow torpedoes, grow huge', 195);
+    this.showTouchUI(this.input.touchMode);
+  }
+
+  /* ---------- helpers ---------- */
+  emit(x, y, vx, vy, life, size, h, s, l, type, drag = 2, grow = 0) {
+    if (this.particles.length > 1500) return;
+    this.particles.push(new Particle(x, y, vx, vy, life, size, h, s, l, type, drag, grow));
+  }
+  text(x, y, str, color, size, life) { this.texts.push(new FloatText(x, y, str, color, size, life)); }
+  showBanner(text, sub, hue) { this.banner = { text, sub, hue, t: 2.6 }; }
+  onScreen(x, y, m) {
+    const z = this.cam.zoom, hw = this.w / 2 / z + m, hh = this.h / 2 / z + m;
+    return Math.abs(x - this.cam.x) < hw && Math.abs(y - this.cam.y) < hh;
+  }
+  shake(amount, x, y) {
+    if (x !== undefined) { const d = Math.hypot(x - this.cam.x, y - this.cam.y); amount *= clamp(1 - d / 1400, 0, 1); }
+    this.cam.shake = Math.max(this.cam.shake, amount);
+  }
+  applyCurrent(o, dt, strength) {
+    const w = this.whirl, dx = o.x - w.x, dy = o.y - w.y, d2 = dx * dx + dy * dy;
+    if (d2 > w.r * w.r) return;
+    const d = Math.sqrt(d2) || 1, f = 1 - d / w.r;
+    const nx = dx / d, ny = dy / d;
+    // tangential swirl + gentle inward pull
+    o.vx += (-ny * 150 - nx * 70) * f * dt * strength;
+    o.vy += (nx * 150 - ny * 70) * f * dt * strength;
+  }
+  playerGain(n) {
+    const p = this.player; if (!p) return;
+    if (this.gainText && this.gainText.life > 0.6 && this.texts.includes(this.gainText)) {
+      this.gainText.amount += n; this.gainText.text = `+${this.gainText.amount} Scale${this.gainText.amount > 1 ? 's' : ''}`;
+      this.gainText.life = this.gainText.max; this.gainText.x = p.x; this.gainText.y = p.y - p.R * 1.8;
+    } else {
+      const t = new FloatText(p.x, p.y - p.R * 1.8, `+${n} Scale${n > 1 ? 's' : ''}`, '#7dffb0', 19, 1.1);
+      t.amount = n; this.texts.push(t); this.gainText = t;
+    }
+  }
+  onTierChange(f, up) {
+    for (let i = 0; i < 30; i++) {
+      const a = rand(0, TAU), sp = rand(80, 260);
+      this.emit(f.x, f.y, Math.cos(a) * sp, Math.sin(a) * sp, rand(0.5, 1), rand(6, 14), up ? 50 : 0, 100, 65, 'glow', 2.5);
+    }
+    this.emit(f.x, f.y, 0, 0, 0.7, f.R, up ? 50 : 0, 100, 70, 'ring', 0, 260);
+    if (f.isPlayer) {
+      this.showBanner(up ? 'EVOLVED!' : 'DE-EVOLVED', `Tier ${f.tier + 1} · ${TIERS[f.tier].name}`, up ? 48 : 5);
+      this.shake(up ? 6 : 10);
+    }
+  }
+  dropOrbs(x, y, count, hue) {
+    if (count <= 0) return;
+    const n = Math.min(count, 90);
+    const base = Math.floor(count / n); let rem = count - base * n;
+    for (let i = 0; i < n; i++) {
+      const v = base + (rem > 0 ? 1 : 0); if (rem > 0) rem--;
+      this.items.push(new ScaleOrb(x + rand(-8, 8), y + rand(-8, 8), v, hue));
+    }
+  }
+  kill(victim, killer, how) {
+    if (!victim.alive) return;
+    const lost = victim.scales;
+    victim.alive = false;
+    this.dropOrbs(victim.x, victim.y, lost, victim.hue);
+    // leftover progress / body bits become plankton
+    for (let i = 0; i < 4 + Math.floor(victim.progress / 2); i++) {
+      const p = new Plankton(victim.x + rand(-victim.R, victim.R), victim.y + rand(-victim.R, victim.R), false);
+      this.items.push(p);
+    }
+    victim.scales = 0;
+    if (victim.towed) this.detachTorpedo(victim, false);
+    if (killer && killer !== victim) { killer.kills++; killer.extracted += lost; }
+    // juice
+    for (let i = 0; i < 40; i++) {
+      const a = rand(0, TAU), sp = rand(60, 380);
+      this.emit(victim.x, victim.y, Math.cos(a) * sp, Math.sin(a) * sp, rand(0.4, 1.1), rand(4, 12) * (victim.R / 18), victim.hue, 90, 60, i % 3 ? 'glow' : 'spark', 3);
+    }
+    this.emit(victim.x, victim.y, 0, 0, 0.6, victim.R * 0.5, victim.hue, 100, 75, 'ring', 0, 320);
+    this.shake(14, victim.x, victim.y);
+    const kname = killer ? killer.name : 'the deep';
+    this.killFeed.unshift({ text: `${kname} ${how} ${victim.name}`, t: 5, mine: (killer && killer.isPlayer) || victim.isPlayer });
+    if (this.killFeed.length > 5) this.killFeed.pop();
+    if (killer && killer.isPlayer) { this.text(victim.x, victim.y - 30, 'ELIMINATED!', '#ffd35c', 26, 1.4); this.hitStop = Math.max(this.hitStop, 0.09); }
+    if (victim.isPlayer) {
+      this.deathTimer = 1.3; this.spectate = killer && killer.alive ? killer : null;
+      this.deathBy = killer ? `${how} by ${killer.name} (${killer.scales} scales)` : '';
+      this.hitStop = Math.max(this.hitStop, 0.12);
+      this.showTouchUI(false);
+    } else {
+      this.respawns.push({ t: rand(2, 4.5) });
+    }
+  }
+  detachTorpedo(f, notify) {
+    const t = f.towed; if (!t) return;
+    t.state = 'IDLE'; t.owner = null; f.towed = null; t.bumpCD = 1;
+    if (notify && f.isPlayer) this.text(t.x, t.y - 20, 'Torpedo slipped!', '#ff9f80', 16, 1.2);
+  }
+  fireTorpedo(f) {
+    const t = f.towed;
+    if (!t) { if (f.isPlayer && f.needTextCD <= 0) { this.text(f.x, f.y - f.R * 2, 'No torpedo in tow', '#9fd8ff', 14, 0.9); f.needTextCD = 0.8; } return; }
+    const a = f.isPlayer ? f.ctrl.aim : f.angle;
+    const c = Math.cos(a), s = Math.sin(a);
+    f.towed = null;
+    t.state = 'FIRED'; t.owner = f; t.angle = a; t.life = 0; t.travelled = 0;
+    t.x = f.x + c * f.R * 1.2; t.y = f.y + s * f.R * 1.2;
+    t.vx = c * TORPEDO_SPEED + f.vx * 0.3; t.vy = s * TORPEDO_SPEED + f.vy * 0.3;
+    f.vx -= c * 90; f.vy -= s * 90;
+    for (let i = 0; i < 12; i++) this.emit(t.x, t.y, c * rand(100, 300) + rand(-80, 80), s * rand(100, 300) + rand(-80, 80), 0.35, rand(5, 10), 35, 100, 65, 'glow', 4);
+    this.emit(t.x, t.y, 0, 0, 0.3, 6, 40, 100, 75, 'ring', 0, 160);
+    if (f.isPlayer) this.shake(4);
+  }
+  explode(t, target) {
+    t.dead = true;
+    const big = 0.6 + Math.sqrt(t.value) * 0.25;
+    for (let i = 0; i < 40; i++) {
+      const a = rand(0, TAU), sp = rand(100, 520) * big;
+      this.emit(t.x, t.y, Math.cos(a) * sp, Math.sin(a) * sp, rand(0.3, 0.8), rand(6, 16) * big, rand(15, 45), 100, 60, i % 4 ? 'glow' : 'spark', 3.5);
+    }
+    for (let i = 0; i < 14; i++) this.emit(t.x + rand(-20, 20), t.y + rand(-20, 20), rand(-60, 60), rand(-60, 60), rand(0.8, 1.6), rand(3, 7), 195, 60, 85, 'bubble', 1, 4);
+    this.emit(t.x, t.y, 0, 0, 0.55, 10, 30, 100, 70, 'ring', 0, 420 * big);
+    this.emit(t.x, t.y, 0, 0, 0.8, 10, 190, 100, 80, 'ring', 0, 240 * big);
+    this.emit(t.x, t.y, 0, 0, 0.25, 60 * big, 40, 100, 80, 'glow', 0, 120);
+    this.shake(10 + t.value * 0.4, t.x, t.y);
+    if (!target) return;
+    if (target.iframes > 0) { this.text(target.x, target.y - target.R * 2, 'BLOCKED', '#cfe9ff', 16, 0.9); return; }
+    const owner = t.owner;
+    const loss = Math.min(t.value, target.scales);
+    target.flash = 0.25;
+    const sp = Math.hypot(t.vx, t.vy) || 1;
+    target.vx += t.vx / sp * 420; target.vy += t.vy / sp * 420;
+    this.text(target.x, target.y - target.R * 2, `-${t.value}`, '#ff6a5a', 22 + Math.min(14, t.value * 0.4), 1.2);
+    if (owner && (owner.isPlayer || target.isPlayer)) this.hitStop = Math.max(this.hitStop, 0.07);
+    if (target.scales - t.value <= 0) {
+      this.kill(target, owner, 'torpedoed');
+      return;
+    }
+    target.loseScales(t.value);
+    this.dropOrbs(target.x, target.y, loss, target.hue);
+    target.iframes = 0.8;
+    if (owner) owner.extracted += loss;
+  }
+
+  /* ---------- per-frame systems ---------- */
+  updatePlayerControl() {
+    const p = this.player, inp = this.input;
+    if (inp.touchMode) {
+      if (inp.joy.active) {
+        const dx = inp.joy.x - inp.joy.bx, dy = inp.joy.y - inp.joy.by, d = Math.hypot(dx, dy);
+        if (d > 6) p.ctrl.angle = Math.atan2(dy, dx);
+        p.ctrl.throttle = clamp(d / 55, 0.25, 1);
+      } else p.ctrl.throttle = 0.55;
+      p.ctrl.aim = p.angle;
+    } else {
+      const sx = (p.x - this.cam.x) * this.cam.zoom + this.w / 2, sy = (p.y - this.cam.y) * this.cam.zoom + this.h / 2;
+      const dx = inp.mx - sx, dy = inp.my - sy, d = Math.hypot(dx, dy);
+      if (d > 4) { p.ctrl.angle = Math.atan2(dy, dx); p.ctrl.aim = p.ctrl.angle; }
+      p.ctrl.throttle = clamp((d - 8) / 150, 0.18, 1);
+    }
+    p.ctrl.dash = inp.dash;
+    if (inp.firePressed) p.ctrl.fire = true;
+    inp.firePressed = false;
+  }
+
+  knock(A, B, base, hx, hy) {
+    let dx = B.x - A.x, dy = B.y - A.y, d = Math.hypot(dx, dy);
+    if (d < 0.001) { dx = Math.cos(A.angle); dy = Math.sin(A.angle); d = 1; }
+    const nx = dx / d, ny = dy / d, mA = A.mass, mB = B.mass, tot = mA + mB;
+    const iB = base * (2 * mA / tot) * TIERS[A.tier].kb, iA = base * (2 * mB / tot) * TIERS[B.tier].kb;
+    B.vx += nx * iB; B.vy += ny * iB; A.vx -= nx * iA; A.vy -= ny * iA;
+    if (hx !== undefined && this.onScreen(hx, hy, 50)) {
+      for (let i = 0; i < 10; i++) {
+        const a = rand(0, TAU), sp = rand(120, 360);
+        this.emit(hx, hy, Math.cos(a) * sp, Math.sin(a) * sp, rand(0.15, 0.35), rand(1.2, 2.2), 50, 100, 80, 'spark', 4);
+      }
+      this.emit(hx, hy, 0, 0, 0.45, 4, 195, 90, 80, 'ring', 0, 110);
+    }
+  }
+  checkStrike(A, B) {
+    if (A.attackCD > 0) return;
+    const ha = A.hb, hb = B.hb, bel = hb.belly;
+    // spear tip (front 55% of the snout) vs belly weakspot
+    if (B.iframes <= 0 && segPointDist2(ha.mid.x, ha.mid.y, ha.tip.x, ha.tip.y, bel.x, bel.y) < bel.r * bel.r) {
+      this.bellyStrike(A, B); return;
+    }
+    // spear vs armored body / tail
+    for (const c of hb.circles) {
+      if (segPointDist2(ha.mid.x, ha.mid.y, ha.tip.x, ha.tip.y, c.x, c.y) < c.r * c.r) {
+        A.attackCD = 0.22; this.knock(A, B, 330, ha.tip.x, ha.tip.y); return;
+      }
+    }
+    // spear vs spear
+    if (segSegDist2(ha.base, ha.tip, hb.base, hb.tip) < 9) {
+      A.attackCD = 0.22; B.attackCD = Math.max(B.attackCD, 0.22);
+      this.knock(A, B, 300, ha.tip.x, ha.tip.y);
+    }
+  }
+  bellyStrike(A, B) {
+    const sA = A.scales, sB = B.scales, bel = B.hb.belly;
+    A.attackCD = 0.5;
+    const involvesPlayer = A.isPlayer || B.isPlayer;
+    // impact juice
+    for (let i = 0; i < 18; i++) {
+      const a = rand(0, TAU), sp = rand(150, 420);
+      this.emit(bel.x, bel.y, Math.cos(a) * sp, Math.sin(a) * sp, rand(0.2, 0.5), rand(1.5, 3), 10, 100, 70, 'spark', 4);
+    }
+    this.emit(bel.x, bel.y, 0, 0, 0.4, 6, 0, 100, 70, 'ring', 0, 200);
+    if (sA === sB || sA <= 0) {
+      this.knock(A, B, 700, bel.x, bel.y);
+      B.attackCD = Math.max(B.attackCD, 0.3);
+      if (involvesPlayer) { this.text(bel.x, bel.y - 20, sA <= 0 ? 'Too small!' : 'CLASH!', '#bfe6ff', 20, 0.9); this.shake(6); }
+      return;
+    }
+    if (sA < sB) {
+      // smaller spears bigger: extract exactly A.scales from B
+      const loss = Math.min(sB, sA);
+      B.flash = 0.3;
+      this.text(B.x, B.y - B.R * 2, `-${loss}`, '#ff6a5a', 22 + Math.min(16, loss * 0.5), 1.2);
+      if (involvesPlayer) { this.hitStop = Math.max(this.hitStop, 0.08); this.shake(9); }
+      if (A.bot) A.bot.onStrike(B);
+      if (sB - loss <= 0) { this.kill(B, A, 'speared'); return; }
+      B.loseScales(loss);
+      this.dropOrbs(bel.x, bel.y, loss, B.hue);
+      A.extracted += loss;
+      B.iframes = 1.0;
+      B.vx += Math.cos(B.angle) * 380; B.vy += Math.sin(B.angle) * 380;   // escape boost
+      const dx = A.x - B.x, dy = A.y - B.y, d = Math.hypot(dx, dy) || 1;
+      A.vx += dx / d * 260; A.vy += dy / d * 260;
+      if (A.isPlayer) this.text(A.x, A.y - A.R * 2.6, 'BELLY STRIKE!', '#ffb35c', 22, 1.1);
+    } else {
+      // bigger spears smaller: instant kill
+      if (involvesPlayer) this.shake(12);
+      this.kill(B, A, 'speared');
+    }
+  }
+  fishCombat() {
+    const list = this.fish;
+    for (const A of list) {
+      if (!A.alive) continue;
+      const reach = A.R * (TIERS[A.tier].snout + 1.5) + 120;
+      const near = this.fishGrid.query(A.x, A.y, reach, this.tmp);
+      for (const B of near) {
+        if (B.id <= A.id || !B.alive || !A.alive) continue;
+        const rr = A.R * TIERS[A.tier].snout + B.R * TIERS[B.tier].snout + 20;
+        if (dist2(A.x, A.y, B.x, B.y) > rr * rr) continue;
+        this.checkStrike(A, B);
+        if (A.alive && B.alive) this.checkStrike(B, A);
+        if (!A.alive || !B.alive) continue;
+        // soft body separation
+        const dx = B.x - A.x, dy = B.y - A.y, d = Math.hypot(dx, dy) || 0.01, min = (A.R + B.R) * 0.72;
+        if (d < min) {
+          const push = (min - d), mA = A.mass, mB = B.mass, tot = mA + mB;
+          A.x -= dx / d * push * (mB / tot); A.y -= dy / d * push * (mB / tot);
+          B.x += dx / d * push * (mA / tot); B.y += dy / d * push * (mA / tot);
+        }
+      }
+    }
+  }
+  rockCollisions() {
+    for (const f of this.fish) {
+      for (const r of this.rocks) {
+        const dx = f.x - r.x, dy = f.y - r.y, m = r.hitR + f.R * 0.8;
+        if (dx * dx + dy * dy < m * m) {
+          const d = Math.hypot(dx, dy) || 1, nx = dx / d, ny = dy / d;
+          f.x = r.x + nx * m; f.y = r.y + ny * m;
+          const vn = f.vx * nx + f.vy * ny;
+          if (vn < 0) { f.vx -= 1.6 * vn * nx; f.vy -= 1.6 * vn * ny; }
+        }
+        // spear tip poking a rock: bounce
+        const t = f.hb.tip;
+        if (dist2(t.x, t.y, r.x, r.y) < r.hitR * r.hitR) {
+          const d = Math.hypot(f.x - r.x, f.y - r.y) || 1;
+          f.vx += (f.x - r.x) / d * 120; f.vy += (f.y - r.y) / d * 120;
+        }
+      }
+    }
+  }
+  updateItems(dt) {
+    const w = this.whirl, wr2 = w.r * w.r;
+    let planktonCount = 0;
+    for (const it of this.items) {
+      if (it.dead) continue;
+      if (it.kind === 'orb') {
+        it.age += dt;
+        if (it.age > it.life) { it.dead = true; continue; }
+        const k = Math.exp(-3 * dt); it.vx *= k; it.vy *= k;
+        it.x += it.vx * dt; it.y += it.vy * dt; it.rot += it.spin * dt;
+        it.x = clamp(it.x, 10, WORLD.w - 10); it.y = clamp(it.y, 10, WORLD.h - 10);
+      } else {
+        planktonCount++;
+        const dx = it.x - w.x, dy = it.y - w.y, d2 = dx * dx + dy * dy;
+        if (d2 < wr2) { // orbit the whirlpool
+          const d = Math.sqrt(d2) || 1, f = 1 - d / w.r;
+          it.x += (-dy / d) * 55 * f * dt; it.y += (dx / d) * 55 * f * dt;
+        }
+        if (it.vx || it.vy) { const k = Math.exp(-3 * dt); it.vx *= k; it.vy *= k; it.x += it.vx * dt; it.y += it.vy * dt; }
+      }
+    }
+    this.itemGrid.clear();
+    for (const it of this.items) if (!it.dead) this.itemGrid.insert(it);
+    // eating & magnet
+    for (const f of this.fish) {
+      if (!f.alive) continue;
+      const m = f.hb.mouth, eatR = f.R * 0.9, magR = f.R * 1.7 + 28;
+      const cand = this.itemGrid.query(m.x, m.y, magR, this.tmp2);
+      for (const it of cand) {
+        if (it.dead) continue;
+        const dx = m.x - it.x, dy = m.y - it.y, d2 = dx * dx + dy * dy;
+        if (d2 < (eatR + it.size) ** 2) {
+          if (it.kind === 'orb' && it.age < 0.35) continue; // let the burst spread a little first
+          it.dead = true;
+          if (it.kind === 'orb') {
+            f.gainScales(it.value);
+            if (f.towed === null && f.isPlayer) { /* nothing */ }
+            if (this.onScreen(it.x, it.y, 20)) this.emit(it.x, it.y, 0, 0, 0.3, it.size * 2, it.h, 100, 70, 'glow', 0, 0);
+          } else {
+            f.addProgress(it.value);
+            if (f.isPlayer) { this.emit(it.x, it.y, 0, 0, 0.3, it.size * 3, it.h, 100, 70, 'glow', 0, 0); this.emit(it.x, it.y, 0, 0, 0.3, it.size, it.h, 100, 80, 'ring', 0, 60); }
+          }
+        } else if (d2 < magR * magR && (it.kind !== 'orb' || it.age > 0.25)) {
+          const d = Math.sqrt(d2) || 1, pull = (1 - d / magR) * 520 * dt;
+          it.x += dx / d * pull; it.y += dy / d * pull;
+        }
+      }
+    }
+    this.items = this.items.filter(it => !it.dead);
+    // refill plankton
+    const need = PLANKTON_TARGET - planktonCount;
+    for (let i = 0; i < Math.min(need, 25); i++) this.spawnPlankton();
+  }
+  updateTorpedoes(dt) {
+    let idle = 0;
+    for (const t of this.torpedoes) {
+      if (t.dead) continue;
+      t.update(dt, this);
+      if (t.state === 'IDLE') {
+        idle++;
+        // hook / bump
+        const near = this.fishGrid.query(t.x, t.y, t.r + 320, this.tmp);
+        for (const f of near) {
+          if (!f.alive) continue;
+          const reach = f.R * 1.1 + t.r;
+          if (dist2(f.x, f.y, t.x, t.y) > reach * reach && dist2(f.hb.mouth.x, f.hb.mouth.y, t.x, t.y) > reach * reach) continue;
+          if (!f.towed && t.value <= f.scales && t.bumpCD <= 0) {
+            t.state = 'TOWED'; t.owner = f; f.towed = t;
+            this.emit(t.x, t.y, 0, 0, 0.5, t.r, 180, 100, 70, 'ring', 0, 120);
+            if (f.isPlayer) this.text(t.x, t.y - t.r - 10, `Torpedo ${t.value} hooked!`, '#7fe7ff', 17, 1.2);
+            break;
+          } else {
+            const dx = t.x - f.x, dy = t.y - f.y, d = Math.hypot(dx, dy) || 1;
+            t.vx += dx / d * 140; t.vy += dy / d * 140;
+            if (f.isPlayer && !f.towed && f.needTextCD <= 0) {
+              this.text(t.x, t.y - t.r - 12, `Need ${t.value} Scales`, '#ff9d7a', 16, 1.1);
+              f.needTextCD = 1.2;
+            }
+          }
+        }
+      } else if (t.state === 'FIRED') {
+        let hit = null;
+        const near = this.fishGrid.query(t.x, t.y, t.r + 420, this.tmp);
+        outer: for (const f of near) {
+          if (f === t.owner || !f.alive) continue;
+          for (const c of f.hb.circles) {
+            const rr = c.r + t.r * 0.7;
+            if (dist2(c.x, c.y, t.x, t.y) < rr * rr) { hit = f; break outer; }
+          }
+        }
+        if (hit) { this.explode(t, hit); continue; }
+        if (this.rocks.some(r => dist2(t.x, t.y, r.x, r.y) < r.hitR * r.hitR) ||
+          t.x < 0 || t.y < 0 || t.x > WORLD.w || t.y > WORLD.h ||
+          t.travelled > TORPEDO_RANGE || t.life > TORPEDO_LIFE) this.explode(t, null);
+      }
+    }
+    this.torpedoes = this.torpedoes.filter(t => !t.dead);
+    this.torpedoTimer -= dt;
+    if (idle < TORPEDO_TARGET && this.torpedoTimer <= 0) { this.torpedoTimer = 2.2; this.spawnTorpedo(); }
+  }
+
+  update(dt) {
+    this.time += dt;
+    this.whirl.rot += dt * 0.55;
+    if (this.state === 'playing' && this.player && this.player.alive) this.updatePlayerControl();
+    for (const b of this.bots) b.update(dt);
+    for (const f of this.fish) if (f.alive) f.update(dt);
+    this.fishGrid.clear();
+    for (const f of this.fish) if (f.alive) { f.computeHB(); this.fishGrid.insert(f); }
+    this.rockCollisions();
+    this.fishCombat();
+    for (const f of this.fish) if (f.alive) f.computeHB();
+    this.updateItems(dt);
+    this.updateTorpedoes(dt);
+    // cleanup dead fish / bots
+    this.fish = this.fish.filter(f => f.alive);
+    this.bots = this.bots.filter(b => b.f.alive);
+    // respawns keep the ocean populated
+    for (const r of this.respawns) r.t -= dt;
+    const ready = this.respawns.filter(r => r.t <= 0);
+    this.respawns = this.respawns.filter(r => r.t > 0);
+    for (let i = 0; i < ready.length; i++) {
+      const used = new Set(this.fish.map(f => f.name));
+      const name = BOT_NAMES.find(n => !used.has(n) && Math.random() < 0.5) || pick(BOT_NAMES);
+      const r = Math.random();
+      this.spawnBot(r < 0.55 ? randi(0, 8) : r < 0.82 ? randi(10, 24) : r < 0.95 ? randi(25, 60) : randi(150, 280), name);
+    }
+    // particles & texts
+    for (const p of this.particles) p.update(dt);
+    this.particles = this.particles.filter(p => p.life > 0);
+    for (const t of this.texts) t.update(dt);
+    this.texts = this.texts.filter(t => t.life > 0);
+    for (const k of this.killFeed) k.t -= dt;
+    this.killFeed = this.killFeed.filter(k => k.t > 0);
+    if (this.banner) { this.banner.t -= dt; if (this.banner.t <= 0) this.banner = null; }
+    // death screen timing
+    if (this.deathTimer > 0) {
+      this.deathTimer -= dt;
+      if (this.deathTimer <= 0) this.showDeath();
+    }
+  }
+  showDeath() {
+    const p = this.player;
+    this.state = 'dead';
+    document.getElementById('stPeak').textContent = p.peak;
+    document.getElementById('stKills').textContent = p.kills;
+    document.getElementById('stExtract').textContent = p.extracted;
+    document.getElementById('deathBy').textContent = this.deathBy ? `You were ${this.deathBy}` : '';
+    document.getElementById('deathTitle').textContent = this.deathBy && this.deathBy.startsWith('torpedoed') ? 'YOU WERE TORPEDOED' : 'YOU WERE SPEARED';
+    document.getElementById('death').classList.remove('hidden');
+  }
+
+  updateCamera(dt) {
+    let target = null;
+    if (this.player && this.player.alive) target = this.player;
+    else if (this.spectate && this.spectate.alive) target = this.spectate;
+    else if (this.state !== 'playing') {
+      if (!this.attract || !this.attract.alive || Math.random() < 0.001) this.attract = this.fish.slice().sort((a, b) => b.scales - a.scales)[randi(0, 3)] || null;
+      target = this.attract;
+    }
+    const cam = this.cam;
+    const base = clamp(Math.min(this.w, this.h) / 820, 0.55, 1.35);
+    let zt = base;
+    if (target) {
+      cam.x = lerp(cam.x, target.x, Math.min(1, dt * (this.state === 'playing' ? 6 : 1.5)));
+      cam.y = lerp(cam.y, target.y, Math.min(1, dt * (this.state === 'playing' ? 6 : 1.5)));
+      zt = base / (1 + (target.R - 12) * 0.012);
+      if (this.state === 'menu') zt *= 0.8;
+    }
+    cam.zoom = lerp(cam.zoom, zt, Math.min(1, dt * 1.8));
+    cam.shake *= Math.exp(-dt * 9);
+    cam.ox = (Math.random() * 2 - 1) * cam.shake; cam.oy = (Math.random() * 2 - 1) * cam.shake;
+  }
+
+  loop(now) {
+    let dt = (now - this.last) / 1000; this.last = now;
+    dt = clamp(dt, 0, 1 / 30);   // rAF timestamps can precede the constructor's now(): never run physics backwards
+    if (this.hitStop > 0) { this.hitStop -= dt; }
+    else this.update(dt);
+    this.updateCamera(dt);
+    this.render();
+    requestAnimationFrame(t => this.loop(t));
+  }
+
+  /* =====================================================================
+     Rendering
+     ===================================================================== */
+  w2s(x, y) { return [(x - this.cam.x) * this.cam.zoom + this.w / 2, (y - this.cam.y) * this.cam.zoom + this.h / 2]; }
+  render() {
+    const ctx = this.ctx, cam = this.cam, z = cam.zoom, dpr = this.dpr;
+    // background (screen space)
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
+    const bg = ctx.createLinearGradient(0, 0, 0, this.h);
+    bg.addColorStop(0, '#06345a'); bg.addColorStop(1, '#021326');
+    ctx.fillStyle = bg; ctx.fillRect(0, 0, this.w, this.h);
+    // world transform
+    ctx.setTransform(dpr * z, 0, 0, dpr * z, dpr * (this.w / 2 - cam.x * z + cam.ox), dpr * (this.h / 2 - cam.y * z + cam.oy));
+    const hw = this.w / 2 / z, hh = this.h / 2 / z;
+    const vx0 = cam.x - hw, vx1 = cam.x + hw, vy0 = cam.y - hh, vy1 = cam.y + hh;
+    this.drawSeafloor(ctx, vx0, vy0, vx1, vy1);
+    this.drawWhirlpool(ctx);
+    this.drawItems(ctx, vx0, vy0, vx1, vy1);
+    for (const r of this.rocks) {
+      if (r.x + r.r + 50 < vx0 || r.x - r.r - 50 > vx1 || r.y + r.r + 50 < vy0 || r.y - r.r - 50 > vy1) continue;
+      ctx.drawImage(r.sprite, r.x - r.sprite.width / 2, r.y - r.sprite.height / 2);
+    }
+    for (const t of this.torpedoes) if (t.state === 'IDLE' && this.onScreen(t.x, t.y, 80)) this.drawTorpedo(ctx, t);
+    // tethers & towed torpedoes
+    for (const t of this.torpedoes) if (t.state === 'TOWED' && this.onScreen(t.x, t.y, 200)) { this.drawTether(ctx, t); this.drawTorpedo(ctx, t); }
+    // aim guide for the player
+    const p = this.player;
+    if (p && p.alive && p.towed) {
+      const a = p.ctrl.aim, c = Math.cos(a), s = Math.sin(a);
+      ctx.save(); ctx.setLineDash([10, 12]); ctx.lineDashOffset = -this.time * 60;
+      ctx.strokeStyle = 'rgba(255,190,120,0.35)'; ctx.lineWidth = 2 / z;
+      ctx.beginPath(); ctx.moveTo(p.x + c * p.R * 1.2, p.y + s * p.R * 1.2); ctx.lineTo(p.x + c * (p.R * 1.2 + TORPEDO_RANGE), p.y + s * (p.R * 1.2 + TORPEDO_RANGE)); ctx.stroke();
+      ctx.restore();
+    }
+    for (const f of this.fish) if (f.alive && this.onScreen(f.x, f.y, f.R * 4)) this.drawFish(ctx, f);
+    for (const t of this.torpedoes) if (t.state === 'FIRED' && this.onScreen(t.x, t.y, 80)) this.drawTorpedo(ctx, t);
+    // particles (additive)
+    ctx.globalCompositeOperation = 'lighter';
+    for (const pt of this.particles) if (pt.x > vx0 - 60 && pt.x < vx1 + 60 && pt.y > vy0 - 60 && pt.y < vy1 + 60) pt.draw(ctx);
+    ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
+    // arena boundary
+    this.drawBounds(ctx);
+    // screen-space layers
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    this.drawLightRays(ctx);
+    this.drawLabels(ctx);
+    this.drawTexts(ctx);
+    this.drawHUD(ctx);
+  }
+  drawSeafloor(ctx, x0, y0, x1, y1) {
+    // dotted sand grid
+    const z = this.cam.zoom, step = z < 0.5 ? 180 : 90;
+    const sx = Math.max(0, Math.floor(x0 / step) * step), ex = Math.min(WORLD.w, x1), sy = Math.max(0, Math.floor(y0 / step) * step), ey = Math.min(WORLD.h, y1);
+    ctx.fillStyle = 'rgba(120,200,255,0.10)';
+    const ds = 2.4 / Math.max(z, 0.5);
+    for (let x = sx; x <= ex; x += step) for (let y = sy; y <= ey; y += step) {
+      const o = ((x * 7 + y * 13) % 30) - 15;
+      ctx.fillRect(x + o, y - o * 0.6, ds, ds);
+    }
+    // soft caustic blobs
+    ctx.globalCompositeOperation = 'lighter';
+    const t = this.time;
+    for (let i = 0; i < 6; i++) {
+      const cx = this.cam.x + Math.sin(t * 0.13 + i * 1.7) * 700, cy = this.cam.y + Math.cos(t * 0.11 + i * 2.3) * 500;
+      const r = 380 + i * 40;
+      ctx.globalAlpha = 0.05;
+      ctx.drawImage(glowSprite(195, 80, 55), cx - r, cy - r, r * 2, r * 2);
+    }
+    ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
+  }
+  drawWhirlpool(ctx) {
+    const w = this.whirl;
+    if (!this.onScreen(w.x, w.y, w.r)) return;
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.globalAlpha = 0.28;
+    ctx.drawImage(glowSprite(185, 90, 45), w.x - w.r, w.y - w.r, w.r * 2, w.r * 2);
+    ctx.globalAlpha = 0.5;
+    ctx.drawImage(glowSprite(200, 100, 70), w.x - 140, w.y - 140, 280, 280);
+    ctx.lineCap = 'round';
+    for (let k = 0; k < 7; k++) {
+      ctx.beginPath();
+      const base = w.rot + k / 7 * TAU;
+      for (let i = 0; i <= 34; i++) {
+        const f = i / 34, r = 30 + f * (w.r - 30), a = base + f * 3.6;
+        const x = w.x + Math.cos(a) * r, y = w.y + Math.sin(a) * r;
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      }
+      ctx.strokeStyle = `hsla(${185 + k * 4},90%,70%,0.09)`;
+      ctx.lineWidth = 26 - k * 2; ctx.stroke();
+      ctx.strokeStyle = 'hsla(190,100%,85%,0.12)'; ctx.lineWidth = 2; ctx.stroke();
+    }
+    ctx.restore();
+  }
+  drawItems(ctx, x0, y0, x1, y1) {
+    ctx.globalCompositeOperation = 'lighter';
+    const t = this.time;
+    for (const it of this.items) {
+      if (it.x < x0 - 20 || it.x > x1 + 20 || it.y < y0 - 20 || it.y > y1 + 20) continue;
+      if (it.kind === 'plankton') {
+        const pulse = 1 + Math.sin(t * 3 + it.phase) * 0.18;
+        const s = it.size * 3.4 * pulse;
+        const fr = ((Math.floor((t * (it.rich ? 1.2 : 0.7) + it.phase) / (TAU / 4) * PLK_FRAMES) % PLK_FRAMES) + PLK_FRAMES) % PLK_FRAMES;
+        ctx.drawImage(planktonSprite(it.h, it.rich, fr), it.x - s, it.y - s, s * 2, s * 2);
+      } else {
+        const fade = it.life - it.age < 3 ? (it.life - it.age) / 3 : 1;
+        const s = it.size * 2.6;
+        ctx.globalAlpha = 0.7 * fade;
+        ctx.drawImage(glowSprite(it.h, 100, 60), it.x - s, it.y - s, s * 2, s * 2);
+      }
+    }
+    ctx.globalCompositeOperation = 'source-over';
+    // scale-orb hex cores
+    for (const it of this.items) {
+      if (it.kind !== 'orb' || it.x < x0 - 20 || it.x > x1 + 20 || it.y < y0 - 20 || it.y > y1 + 20) continue;
+      const fade = it.life - it.age < 3 ? (it.life - it.age) / 3 : 1;
+      ctx.globalAlpha = fade;
+      const s = it.size * 0.75;
+      ctx.beginPath();
+      for (let i = 0; i < 6; i++) { const a = it.rot + i / 6 * TAU; const px = it.x + Math.cos(a) * s, py = it.y + Math.sin(a) * s; if (i) ctx.lineTo(px, py); else ctx.moveTo(px, py); }
+      ctx.closePath();
+      ctx.fillStyle = `hsl(${it.h},85%,72%)`; ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,0.85)'; ctx.lineWidth = 1.2; ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+  }
+  drawBounds(ctx) {
+    ctx.strokeStyle = 'rgba(255,90,90,0.5)'; ctx.lineWidth = 6;
+    ctx.strokeRect(0, 0, WORLD.w, WORLD.h);
+    ctx.fillStyle = 'rgba(0,5,15,0.55)';
+    const B = 3000;
+    ctx.fillRect(-B, -B, WORLD.w + B * 2, B); ctx.fillRect(-B, WORLD.h, WORLD.w + B * 2, B);
+    ctx.fillRect(-B, 0, B, WORLD.h); ctx.fillRect(WORLD.w, 0, B, WORLD.h);
+  }
+  drawLightRays(ctx) {
+    ctx.save(); ctx.globalCompositeOperation = 'lighter';
+    const t = this.time;
+    for (let i = 0; i < 5; i++) {
+      const x = ((i * 0.23 + Math.sin(t * 0.05 + i) * 0.1) % 1) * this.w * 1.4 - this.w * 0.2;
+      const wdt = 80 + i * 30;
+      const g = ctx.createLinearGradient(0, 0, 0, this.h);
+      g.addColorStop(0, `rgba(140,220,255,${0.05 + 0.02 * Math.sin(t * 0.7 + i)})`); g.addColorStop(1, 'rgba(140,220,255,0)');
+      ctx.fillStyle = g;
+      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x + wdt, 0); ctx.lineTo(x + wdt + 260, this.h); ctx.lineTo(x + 200, this.h); ctx.closePath(); ctx.fill();
+    }
+    // drifting motes (parallax)
+    ctx.fillStyle = 'rgba(200,240,255,0.35)';
+    for (const m of this.motes) {
+      const px = ((m.x * this.w - this.cam.x * m.z * 0.3 + t * 6 * m.z) % this.w + this.w) % this.w;
+      const py = ((m.y * this.h - this.cam.y * m.z * 0.3 - t * 10 * m.z) % this.h + this.h) % this.h;
+      ctx.globalAlpha = 0.25 + m.z * 0.4;
+      ctx.fillRect(px, py, m.s, m.s);
+    }
+    ctx.restore();
+  }
+  drawTether(ctx, t) {
+    const f = t.owner, c = Math.cos(f.angle), s = Math.sin(f.angle);
+    const ax = f.x - c * f.R * 1.45, ay = f.y - s * f.R * 1.45;
+    const bx = t.x + Math.cos(t.angle) * t.r * 1.2, by = t.y + Math.sin(t.angle) * t.r * 1.2;
+    const mx = (ax + bx) / 2 + Math.sin(this.time * 4) * 6, my = (ay + by) / 2 + Math.cos(this.time * 4) * 6;
+    ctx.save(); ctx.lineCap = 'round';
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.strokeStyle = 'rgba(90,230,255,0.25)'; ctx.lineWidth = 7;
+    ctx.beginPath(); ctx.moveTo(ax, ay); ctx.quadraticCurveTo(mx, my, bx, by); ctx.stroke();
+    ctx.strokeStyle = 'rgba(190,250,255,0.9)'; ctx.lineWidth = 1.8; ctx.stroke();
+    ctx.restore();
+  }
+  drawTorpedo(ctx, t) {
+    const r = t.r, len = r * 2.5, p = this.player;
+    const bob = t.state === 'IDLE' ? Math.sin(t.bob) * 3 : 0;
+    ctx.save();
+    ctx.translate(t.x, t.y + bob);
+    if (t.state === 'IDLE') {
+      // pulsing ring: green if the player can tow it, red otherwise
+      const can = p && p.alive && p.scales >= t.value;
+      const pr = r * 1.9 + Math.sin(t.bob * 1.6) * 4;
+      ctx.strokeStyle = can ? 'rgba(110,255,170,0.55)' : 'rgba(255,110,100,0.45)';
+      ctx.lineWidth = 2.5; ctx.beginPath(); ctx.arc(0, 0, pr, 0, TAU); ctx.stroke();
+      ctx.globalAlpha = 0.25; ctx.beginPath(); ctx.arc(0, 0, pr + 7, 0, TAU); ctx.stroke(); ctx.globalAlpha = 1;
+    }
+    ctx.rotate(t.angle);
+    if (t.state === 'FIRED') {
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.drawImage(glowSprite(30, 100, 60), -len * 1.1 - r * 2, -r * 2, r * 4, r * 4);
+      ctx.globalCompositeOperation = 'source-over';
+    }
+    // fins
+    ctx.fillStyle = '#7d2a20';
+    ctx.beginPath(); ctx.moveTo(-len / 2 + r * 0.4, 0); ctx.lineTo(-len / 2 - r * 0.35, -r * 0.95); ctx.lineTo(-len / 2 - r * 0.1, 0); ctx.lineTo(-len / 2 - r * 0.35, r * 0.95); ctx.closePath(); ctx.fill();
+    // body capsule
+    const g = ctx.createLinearGradient(0, -r * 0.55, 0, r * 0.55);
+    g.addColorStop(0, '#d9e4ee'); g.addColorStop(0.45, '#8496a8'); g.addColorStop(1, '#3c4b5c');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.moveTo(-len / 2, -r * 0.5); ctx.lineTo(len / 2 - r * 0.5, -r * 0.5);
+    ctx.quadraticCurveTo(len / 2 + r * 0.3, 0, len / 2 - r * 0.5, r * 0.5);
+    ctx.lineTo(-len / 2, r * 0.5); ctx.closePath(); ctx.fill();
+    // warhead
+    ctx.fillStyle = '#ff6a3d';
+    ctx.beginPath(); ctx.moveTo(len / 2 - r * 0.7, -r * 0.5); ctx.lineTo(len / 2 - r * 0.5, -r * 0.5); ctx.quadraticCurveTo(len / 2 + r * 0.3, 0, len / 2 - r * 0.5, r * 0.5); ctx.lineTo(len / 2 - r * 0.7, r * 0.5); ctx.closePath(); ctx.fill();
+    // stripe
+    ctx.fillStyle = '#ffd15c'; ctx.fillRect(-len / 2 + r * 0.5, -r * 0.5, r * 0.25, r);
+    // prop
+    ctx.fillStyle = '#2a3440'; ctx.fillRect(-len / 2 - r * 0.15, -r * 0.3, r * 0.15, r * 0.6);
+    ctx.restore();
+    // number label
+    const fs = Math.max(10, r * 0.95);
+    ctx.font = `900 ${fs}px "Segoe UI",sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.lineWidth = 3.5; ctx.strokeStyle = 'rgba(0,0,0,0.75)';
+    ctx.strokeText(t.value, t.x, t.y + bob); ctx.fillStyle = '#fff'; ctx.fillText(t.value, t.x, t.y + bob);
+  }
+
+  drawFish(ctx, f) {
+    const R = f.R, h = f.hue, tier = f.tier, T = TIERS[tier], time = this.time;
+    ctx.save();
+    ctx.translate(f.x, f.y); ctx.rotate(f.angle);
+    if (f.iframes > 0 && Math.floor(time * 18) % 2 === 0) ctx.globalAlpha = 0.4;
+    const wag = Math.sin(f.swim) * (0.22 + (f.dashing ? 0.12 : 0));
+    // palettes per tier
+    let body, back, fin, belly;
+    if (tier === 0) { body = `hsl(${h},80%,62%)`; back = `hsl(${h},70%,42%)`; fin = `hsl(${h},90%,72%)`; belly = `hsl(${h},70%,82%)`; }
+    else if (tier === 1) { body = `hsl(${h},75%,55%)`; back = `hsl(${h + 15},70%,32%)`; fin = `hsl(${h + 25},90%,60%)`; belly = `hsl(${h},60%,82%)`; }
+    else if (tier === 2) { body = `hsl(${h},40%,48%)`; back = `hsl(${h},45%,24%)`; fin = `hsl(${h},35%,38%)`; belly = `hsl(${h},25%,85%)`; }
+    else { body = `hsl(${h},55%,24%)`; back = `hsl(${h},60%,12%)`; fin = `hsl(${h},50%,20%)`; belly = `hsl(${h},40%,40%)`; }
+    // leviathan aura
+    if (tier === 3) {
+      ctx.globalCompositeOperation = 'lighter';
+      const pa = 0.25 + Math.sin(time * 2 + f.id) * 0.08;
+      const prev = ctx.globalAlpha; ctx.globalAlpha = prev * pa;
+      ctx.drawImage(glowSprite(h + 160, 100, 55), -R * 2.6, -R * 1.8, R * 5.2, R * 3.6);
+      ctx.globalAlpha = prev; ctx.globalCompositeOperation = 'source-over';
+    }
+    // tail
+    ctx.save(); ctx.translate(-1.2 * R, 0); ctx.rotate(wag);
+    ctx.fillStyle = fin;
+    ctx.beginPath();
+    if (tier >= 2) { // crescent tail
+      ctx.moveTo(0, 0); ctx.quadraticCurveTo(-0.4 * R, -0.3 * R, -0.95 * R, -0.95 * R); ctx.quadraticCurveTo(-0.6 * R, 0, -0.95 * R, 0.95 * R); ctx.quadraticCurveTo(-0.4 * R, 0.3 * R, 0, 0);
+    } else {
+      ctx.moveTo(0, 0); ctx.lineTo(-0.85 * R, -0.7 * R); ctx.quadraticCurveTo(-0.55 * R, 0, -0.85 * R, 0.7 * R); ctx.closePath();
+    }
+    ctx.fill();
+    ctx.restore();
+    // pectoral fins
+    const fw = Math.sin(f.swim * 0.5) * 0.15;
+    ctx.fillStyle = fin;
+    ctx.beginPath(); ctx.moveTo(0.35 * R, -0.5 * R); ctx.lineTo(-0.25 * R, (-1.05 - fw) * R); ctx.lineTo(-0.1 * R, -0.45 * R); ctx.closePath(); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(0.35 * R, 0.5 * R); ctx.lineTo(-0.25 * R, (1.05 + fw) * R); ctx.lineTo(-0.1 * R, 0.45 * R); ctx.closePath(); ctx.fill();
+    // marlin sail
+    if (tier === 1) {
+      ctx.fillStyle = `hsla(${h + 25},90%,55%,0.75)`;
+      const sail = f.dashing ? 1.15 : 0.85;
+      ctx.beginPath(); ctx.moveTo(0.75 * R, -0.2 * R); ctx.quadraticCurveTo(0.1 * R, -(0.9 + sail * 0.5) * R, -0.85 * R, -0.25 * R); ctx.closePath(); ctx.fill();
+      ctx.strokeStyle = `hsla(${h + 25},90%,30%,0.6)`; ctx.lineWidth = 1;
+      for (let i = 0; i < 5; i++) { const x = 0.6 * R - i * 0.3 * R; ctx.beginPath(); ctx.moveTo(x, -0.25 * R); ctx.lineTo(x - 0.1 * R, -(0.55 + sail * 0.35) * R + i * 0.06 * R); ctx.stroke(); }
+    }
+    // body
+    const bodyPath = () => {
+      ctx.beginPath();
+      ctx.moveTo(1.25 * R, 0);
+      ctx.bezierCurveTo(1.05 * R, -0.66 * R, -0.55 * R, -0.7 * R, -1.32 * R, -0.08 * R);
+      ctx.lineTo(-1.32 * R, 0.08 * R);
+      ctx.bezierCurveTo(-0.55 * R, 0.7 * R, 1.05 * R, 0.66 * R, 1.25 * R, 0);
+      ctx.closePath();
+    };
+    const bg = ctx.createLinearGradient(0, -0.7 * R, 0, 0.7 * R);
+    bg.addColorStop(0, back); bg.addColorStop(0.5, body); bg.addColorStop(1, belly);
+    bodyPath(); ctx.fillStyle = bg; ctx.fill();
+    ctx.lineWidth = Math.max(1, R * 0.05); ctx.strokeStyle = 'rgba(0,10,25,0.45)'; ctx.stroke();
+    // patterns
+    ctx.save(); bodyPath(); ctx.clip();
+    if (tier === 1) { // vertical bars
+      ctx.fillStyle = `hsla(${h + 200},60%,20%,0.35)`;
+      for (let i = 0; i < 4; i++) ctx.fillRect((0.55 - i * 0.42) * R, -0.8 * R, 0.13 * R, 0.8 * R);
+    }
+    if (tier >= 2) { ctx.fillStyle = 'rgba(0,0,0,0.25)'; ctx.fillRect(-1.4 * R, -0.08 * R, 2.6 * R, 0.16 * R); }
+    // scale shimmer
+    ctx.strokeStyle = 'rgba(255,255,255,0.12)'; ctx.lineWidth = 1;
+    for (let i = 0; i < 5; i++) { ctx.beginPath(); ctx.arc((0.6 - i * 0.38) * R, -0.25 * R, 0.25 * R, -0.6, 0.6); ctx.stroke(); }
+    ctx.restore();
+    // belly weakspot (glowing)
+    const pulse = 0.65 + Math.sin(time * 5 + f.id) * 0.25;
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    const bh = f.iframes > 0 ? 200 : 8;
+    const prevA = ctx.globalAlpha;
+    ctx.globalAlpha = prevA * pulse;
+    ctx.drawImage(glowSprite(bh, 100, 60), -0.6 * R, -0.12 * R, 1.2 * R, 0.84 * R);
+    ctx.globalAlpha = prevA;
+    ctx.restore();
+    ctx.beginPath(); ctx.ellipse(0, 0.32 * R, 0.42 * R, 0.24 * R, 0, 0, TAU);
+    ctx.fillStyle = f.iframes > 0 ? 'rgba(200,230,255,0.5)' : `hsla(${8 + Math.sin(time * 5 + f.id) * 8},100%,62%,${0.55 + pulse * 0.3})`;
+    ctx.fill();
+    ctx.lineWidth = Math.max(1, R * 0.045); ctx.strokeStyle = f.iframes > 0 ? 'rgba(255,255,255,0.6)' : 'rgba(255,220,150,0.8)'; ctx.stroke();
+    // leviathan bioluminescent spots
+    if (tier === 3) {
+      ctx.save(); ctx.globalCompositeOperation = 'lighter';
+      for (let i = 0; i < 6; i++) {
+        const x = (0.8 - i * 0.36) * R, tw = 0.6 + Math.sin(time * 4 + i + f.id) * 0.4;
+        const s = R * 0.22 * tw;
+        ctx.drawImage(glowSprite(h + 160, 100, 60), x - s, -0.42 * R - s, s * 2, s * 2);
+        if (i % 2 === 0) ctx.drawImage(glowSprite(h + 160, 100, 60), x - s, 0.6 * R - s, s * 2, s * 2);
+      }
+      ctx.restore();
+      ctx.strokeStyle = `hsla(${h + 160},100%,70%,0.55)`; ctx.lineWidth = Math.max(1, R * 0.04);
+      ctx.beginPath(); ctx.moveTo(1.0 * R, -0.1 * R); ctx.quadraticCurveTo(0, -0.3 * R, -1.2 * R, -0.05 * R); ctx.stroke();
+    }
+    // spear snout
+    const sn = T.snout * R;
+    const sg = ctx.createLinearGradient(1.1 * R, 0, sn, 0);
+    sg.addColorStop(0, tier === 3 ? `hsl(${h},40%,35%)` : '#c9d6e2'); sg.addColorStop(1, tier === 3 ? `hsl(${h + 160},100%,75%)` : '#ffffff');
+    ctx.fillStyle = sg;
+    const sw = tier === 2 ? 0.17 : 0.13;
+    ctx.beginPath(); ctx.moveTo(1.05 * R, -sw * R); ctx.lineTo(sn, 0); ctx.lineTo(1.05 * R, sw * R); ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = 'rgba(0,20,40,0.35)'; ctx.lineWidth = 1; ctx.stroke();
+    if (tier === 3) { ctx.globalCompositeOperation = 'lighter'; ctx.drawImage(glowSprite(h + 160, 100, 70), sn - R * 0.3, -R * 0.3, R * 0.6, R * 0.6); ctx.globalCompositeOperation = 'source-over'; }
+    // eyes
+    for (const sy of [-1, 1]) {
+      ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(0.78 * R, sy * 0.3 * R, 0.13 * R, 0, TAU); ctx.fill();
+      ctx.fillStyle = tier === 3 ? `hsl(${h + 160},100%,60%)` : '#06121f'; ctx.beginPath(); ctx.arc(0.81 * R, sy * 0.31 * R, 0.075 * R, 0, TAU); ctx.fill();
+    }
+    // hit flash
+    if (f.flash > 0) { bodyPath(); ctx.fillStyle = `rgba(255,255,255,${f.flash * 2.4})`; ctx.fill(); }
+    ctx.restore();
+  }
+
+  drawLabels(ctx) {
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    for (const f of this.fish) {
+      if (!f.alive || !this.onScreen(f.x, f.y, 80)) continue;
+      const [sx, sy] = this.w2s(f.x, f.y);
+      const y = sy - f.R * this.cam.zoom * 1.35 - 14;
+      ctx.font = `700 ${f.isPlayer ? 14 : 12}px "Segoe UI",sans-serif`;
+      ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,10,25,0.75)';
+      const label = `${f.name}  ${f.scales}`;
+      ctx.strokeText(label, sx, y);
+      ctx.fillStyle = f.isPlayer ? '#ffffff' : (this.player && this.player.alive ? (f.scales > this.player.scales ? '#ffb0a0' : f.scales < this.player.scales ? '#b8ffcf' : '#fff2a8') : '#d8f3ff');
+      ctx.fillText(label, sx, y);
+    }
+  }
+  drawTexts(ctx) {
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    for (const t of this.texts) {
+      if (!this.onScreen(t.x, t.y, 100)) continue;
+      const [sx, sy] = this.w2s(t.x, t.y);
+      const a = clamp(t.life / t.max * 1.6, 0, 1);
+      const pop = t.age < 0.12 ? 0.6 + t.age / 0.12 * 0.6 : 1.2 - Math.min(0.2, (t.age - 0.12));
+      ctx.globalAlpha = a;
+      ctx.font = `900 ${Math.round(t.size * pop)}px "Segoe UI",sans-serif`;
+      ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(0,10,25,0.8)'; ctx.strokeText(t.text, sx, sy);
+      ctx.fillStyle = t.color; ctx.fillText(t.text, sx, sy);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  /* ---------- HUD ---------- */
+  roundRect(ctx, x, y, w, h, r) {
+    ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+  }
+  panel(ctx, x, y, w, h) {
+    this.roundRect(ctx, x, y, w, h, 12);
+    ctx.fillStyle = 'rgba(3,20,38,0.62)'; ctx.fill();
+    ctx.strokeStyle = 'rgba(120,220,255,0.18)'; ctx.lineWidth = 1; ctx.stroke();
+  }
+  drawHUD(ctx) {
+    const touch = this.input.touchMode, W = this.w, H = this.h;
+    const small = W < 700;
+    this.drawLeaderboard(ctx, W - (small ? 170 : 216) - 12, 12, small ? 170 : 216, small ? 5 : 8);
+    this.drawKillFeed(ctx, 14, touch ? (small ? 150 : 200) : 14);
+    if (touch) this.drawMinimap(ctx, 12, 12, small ? 120 : 160);
+    else this.drawMinimap(ctx, W - 182, H - 182, 170);
+    const p = this.player;
+    if (this.state === 'playing' && p && p.alive) this.drawBottomBar(ctx, p, touch);
+    // joystick
+    const j = this.input.joy;
+    if (touch && j.active && this.state === 'playing') {
+      ctx.globalAlpha = 0.35; ctx.fillStyle = '#9fe6ff';
+      ctx.beginPath(); ctx.arc(j.bx, j.by, 70, 0, TAU); ctx.fill();
+      ctx.globalAlpha = 0.7; ctx.fillStyle = '#e9fbff';
+      ctx.beginPath(); ctx.arc(j.x, j.y, 30, 0, TAU); ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+    // banner
+    if (this.banner && this.state === 'playing') {
+      const b = this.banner, a = clamp(b.t / 0.5, 0, 1) * clamp((2.6 - b.t) / 0.2, 0, 1);
+      ctx.globalAlpha = a; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      const s = 1 + Math.max(0, (b.t - 2.3)) * 1.2;
+      ctx.font = `900 ${Math.round(Math.min(54, W / 10) * s)}px "Segoe UI",sans-serif`;
+      ctx.lineWidth = 6; ctx.strokeStyle = 'rgba(0,10,25,0.8)';
+      ctx.strokeText(b.text, W / 2, H * 0.24); ctx.fillStyle = `hsl(${b.hue},100%,70%)`; ctx.fillText(b.text, W / 2, H * 0.24);
+      ctx.font = `700 ${Math.min(20, W / 26)}px "Segoe UI",sans-serif`; ctx.lineWidth = 4;
+      ctx.strokeText(b.sub, W / 2, H * 0.24 + 42); ctx.fillStyle = '#e8f7ff'; ctx.fillText(b.sub, W / 2, H * 0.24 + 42);
+      ctx.globalAlpha = 1;
+    }
+  }
+  drawLeaderboard(ctx, x, y, w, n) {
+    const sorted = this.fish.filter(f => f.alive).sort((a, b) => b.scales - a.scales || b.progress - a.progress);
+    const top = sorted.slice(0, n);
+    const p = this.player, pRank = p && p.alive ? sorted.indexOf(p) : -1;
+    const extra = pRank >= n ? 1 : 0;
+    const lh = 21, h = 36 + (top.length + extra) * lh + 6;
+    this.panel(ctx, x, y, w, h);
+    ctx.textBaseline = 'middle'; ctx.textAlign = 'center';
+    ctx.font = '800 13px "Segoe UI",sans-serif'; ctx.fillStyle = '#7fe7ff';
+    ctx.fillText('LEADERBOARD', x + w / 2, y + 18);
+    const row = (f, rank, ry) => {
+      const me = f.isPlayer;
+      if (me) { ctx.fillStyle = 'rgba(127,231,255,0.16)'; ctx.fillRect(x + 4, ry - lh / 2 + 1, w - 8, lh - 2); }
+      ctx.textAlign = 'left'; ctx.font = `${me ? 800 : 600} 13px "Segoe UI",sans-serif`;
+      ctx.fillStyle = rank === 1 ? '#ffd35c' : me ? '#fff' : '#cfe6f2';
+      let name = f.name; if (name.length > 12) name = name.slice(0, 11) + '…';
+      ctx.fillText(`${rank}. ${name}`, x + 12, ry);
+      ctx.textAlign = 'right'; ctx.fillStyle = `hsl(${[190, 160, 40, 290][f.tier]},90%,72%)`;
+      ctx.fillText(f.scales, x + w - 12, ry);
+    };
+    top.forEach((f, i) => row(f, i + 1, y + 36 + i * lh + lh / 2 - 4));
+    if (extra) row(p, pRank + 1, y + 36 + top.length * lh + lh / 2 - 4);
+  }
+  drawKillFeed(ctx, x, y) {
+    ctx.textAlign = 'left'; ctx.textBaseline = 'top'; ctx.font = '600 12.5px "Segoe UI",sans-serif';
+    this.killFeed.forEach((k, i) => {
+      ctx.globalAlpha = clamp(k.t, 0, 1);
+      const tw = ctx.measureText(k.text).width;
+      this.roundRect(ctx, x, y + i * 24, tw + 16, 20, 8);
+      ctx.fillStyle = k.mine ? 'rgba(80,40,10,0.7)' : 'rgba(3,20,38,0.55)'; ctx.fill();
+      ctx.fillStyle = k.mine ? '#ffd35c' : '#cfe6f2'; ctx.fillText(k.text, x + 8, y + i * 24 + 3);
+    });
+    ctx.globalAlpha = 1;
+  }
+  drawMinimap(ctx, x, y, size) {
+    this.panel(ctx, x, y, size, size);
+    const s = (size - 12) / WORLD.w, ox = x + 6, oy = y + 6;
+    ctx.save();
+    this.roundRect(ctx, ox, oy, size - 12, size - 12, 8); ctx.clip();
+    ctx.fillStyle = 'rgba(10,60,100,0.35)'; ctx.fillRect(ox, oy, size - 12, size - 12);
+    const w = this.whirl;
+    ctx.strokeStyle = 'rgba(120,230,255,0.45)'; ctx.lineWidth = 1.2;
+    ctx.beginPath(); ctx.arc(ox + w.x * s, oy + w.y * s, w.r * s, 0, TAU); ctx.stroke();
+    ctx.beginPath(); ctx.arc(ox + w.x * s, oy + w.y * s, w.r * s * 0.5, w.rot, w.rot + 4); ctx.stroke();
+    ctx.fillStyle = '#5b6f86';
+    for (const r of this.rocks) { ctx.beginPath(); ctx.arc(ox + r.x * s, oy + r.y * s, Math.max(2, r.r * s), 0, TAU); ctx.fill(); }
+    // torpedoes the player can tow
+    const p = this.player;
+    for (const t of this.torpedoes) {
+      if (t.state !== 'IDLE') continue;
+      ctx.fillStyle = p && p.alive && p.scales >= t.value ? 'rgba(110,255,170,0.8)' : 'rgba(255,140,110,0.5)';
+      ctx.fillRect(ox + t.x * s - 1, oy + t.y * s - 1, 2.5, 2.5);
+    }
+    // top players
+    const top = this.fish.filter(f => f.alive).sort((a, b) => b.scales - a.scales).slice(0, 5);
+    top.forEach((f, i) => {
+      ctx.fillStyle = i === 0 ? '#ffd35c' : '#ff9d7a';
+      ctx.beginPath(); ctx.arc(ox + f.x * s, oy + f.y * s, i === 0 ? 3.8 : 3, 0, TAU); ctx.fill();
+    });
+    if (p && p.alive) {
+      ctx.fillStyle = '#fff'; ctx.strokeStyle = '#000'; ctx.lineWidth = 1;
+      ctx.save(); ctx.translate(ox + p.x * s, oy + p.y * s); ctx.rotate(p.angle);
+      ctx.beginPath(); ctx.moveTo(6, 0); ctx.lineTo(-4, -4); ctx.lineTo(-4, 4); ctx.closePath(); ctx.fill(); ctx.stroke();
+      ctx.restore();
+      // view rectangle
+      const z = this.cam.zoom;
+      ctx.strokeStyle = 'rgba(255,255,255,0.25)';
+      ctx.strokeRect(ox + (this.cam.x - this.w / 2 / z) * s, oy + (this.cam.y - this.h / 2 / z) * s, this.w / z * s, this.h / z * s);
+    }
+    ctx.restore();
+  }
+  drawBottomBar(ctx, p, touch) {
+    const W = this.w, H = this.h;
+    const bw = Math.min(460, W - (touch ? 24 : 400));
+    const w = Math.max(260, bw), h = 96;
+    const x = (W - w) / 2, y = touch ? 10 : H - h - 14;
+    const tx = touch && W < 700 ? x : x;
+    this.panel(ctx, tx, y, w, h);
+    const tier = p.tier, T = TIERS[tier], next = TIERS[tier + 1];
+    const tierCol = `hsl(${[190, 160, 40, 290][tier]},90%,70%)`;
+    ctx.textBaseline = 'middle';
+    // tier + scales
+    ctx.textAlign = 'left'; ctx.font = '800 13px "Segoe UI",sans-serif'; ctx.fillStyle = tierCol;
+    ctx.fillText(`TIER ${tier + 1} · ${T.name.toUpperCase()}`, tx + 14, y + 16);
+    ctx.textAlign = 'right'; ctx.font = '900 20px "Segoe UI",sans-serif'; ctx.fillStyle = '#fff';
+    ctx.fillText(`${p.scales}`, tx + w - 62, y + 17);
+    ctx.font = '700 11px "Segoe UI",sans-serif'; ctx.fillStyle = '#9fc3d6'; ctx.fillText('SCALES', tx + w - 12, y + 18);
+    // progress to next scale
+    const bx = tx + 14, bwid = w - 28;
+    this.bar(ctx, bx, y + 30, bwid, 10, p.progress / scaleCost(p.scales), '#5cffb0', '#1fae74');
+    // progress to next tier
+    ctx.textAlign = 'left'; ctx.font = '600 11px "Segoe UI",sans-serif'; ctx.fillStyle = '#9fc3d6';
+    ctx.fillText(next ? `Next: ${next.name} at ${next.min} scales` : 'Apex of the abyss', bx, y + 52);
+    if (next) {
+      const prog = (p.scales - T.min) / (next.min - T.min);
+      this.bar(ctx, bx + bwid * 0.55, y + 48, bwid * 0.45, 7, prog, tierCol, tierCol);
+    }
+    // stamina
+    ctx.fillStyle = '#9fc3d6'; ctx.fillText(touch ? 'DASH' : 'DASH (Shift / RMB)', bx, y + 72);
+    const sw = bwid * 0.45;
+    this.bar(ctx, bx, y + 80, sw, 8, p.stamina, p.exhausted ? '#ff7a6a' : '#6fd3ff', p.exhausted ? '#a63a2e' : '#1d7fc4');
+    // torpedo indicator
+    const ix = bx + bwid * 0.52, iw = bwid * 0.48;
+    this.roundRect(ctx, ix, y + 64, iw, 26, 8);
+    if (p.towed) {
+      const pulse = 0.5 + Math.sin(this.time * 6) * 0.2;
+      ctx.fillStyle = `rgba(255,120,60,${0.25 + pulse * 0.3})`; ctx.fill();
+      ctx.strokeStyle = 'rgba(255,190,120,0.8)'; ctx.stroke();
+      ctx.fillStyle = '#fff'; ctx.font = '800 12px "Segoe UI",sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText(`🚀 TORPEDO ${p.towed.value} · ${touch ? 'FIRE' : 'CLICK / SPACE'}`, ix + iw / 2, y + 77);
+    } else {
+      ctx.fillStyle = 'rgba(0,10,20,0.5)'; ctx.fill();
+      ctx.strokeStyle = 'rgba(120,220,255,0.18)'; ctx.stroke();
+      ctx.fillStyle = '#8fb3c6'; ctx.font = '600 11.5px "Segoe UI",sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText(`No torpedo · tow one ≤ ${p.scales}`, ix + iw / 2, y + 77);
+    }
+  }
+  bar(ctx, x, y, w, h, v, c1, c2) {
+    this.roundRect(ctx, x, y, w, h, h / 2); ctx.fillStyle = 'rgba(0,10,20,0.6)'; ctx.fill();
+    v = clamp(v, 0, 1);
+    if (v > 0.01) {
+      this.roundRect(ctx, x, y, Math.max(h, w * v), h, h / 2);
+      const g = ctx.createLinearGradient(x, y, x, y + h); g.addColorStop(0, c1); g.addColorStop(1, c2);
+      ctx.fillStyle = g; ctx.fill();
+    }
+  }
+}
+
+window.game = new Game();
+</script>
+</body>
+</html>
