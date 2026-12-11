@@ -51,8 +51,8 @@
     <div class="tips">
       🐟 Eat <b>plankton</b> to grow. ~10 plankton = <b>+1 Scale</b> (more as you grow). Gold plankton swirl in the whirlpool.<br>
       🗡️ Spear the <b>glowing belly</b> of other fish. Bigger fish: you steal your scales' worth. Smaller fish: they're done.<br>
-      🚀 Swim over a <b>torpedo</b> with value ≤ your scales to tow it. <b>Click / Space</b> fires it.<br>
-      💨 <b>Right-click / Shift</b> to dash. Keep your own belly away from spears.
+      🚀 Swim over a <b>torpedo</b> with value ≤ your scales to tow it. <b>Right-click / Space</b> fires it.<br>
+      💨 <b>Hold left mouse / Shift</b> to boost: it burns your own scales, so eat first. Keep your own belly away from spears.
     </div>
   </div>
 </div>
@@ -109,21 +109,24 @@ function segSegDist2(a, b, c, d) {
    ===================================================================== */
 const WORLD = { w: 6400, h: 6400 };
 const SCALE_PER = 10;              // plankton progress needed for +1 scale (at 0 scales)
+// Boost (slither-style): costs your own mass; you can't boost below BOOST_FLOOR scales
+const BOOST_FLOOR = 2;
+const boostRate = s => 1.6 + s * 0.02;           // scales burned per second while boosting
 const scaleCost = s => Math.round(SCALE_PER * (1 + s / 70)); // bigger fish digest tiny plankton less efficiently
 const PLANKTON_TARGET = 3600;
 const TORPEDO_TARGET = 30;
 const BOT_COUNT = 36;
-const TORPEDO_SPEED = 820;
+const TORPEDO_SPEED = 680;
 const TORPEDO_RANGE = 650;
 const TORPEDO_LIFE = 1.5;
 const TORPEDO_VALUES = [[2, 30], [5, 25], [10, 20], [18, 12], [30, 9], [45, 5], [80, 3]];
 const PLANKTON_HUES = [175, 190, 140, 300, 330, 265, 95, 45];
 
 const TIERS = [
-  { name: 'Minnow Spear',      min: 0,  speed: 268, turn: 6.2, kb: 1.0,  snout: 2.5 },
-  { name: 'Reef Marlin',       min: 10, speed: 245, turn: 4.4, kb: 1.12, snout: 2.75 },
-  { name: 'Ocean Swordfish',   min: 25, speed: 225, turn: 3.1, kb: 1.4,  snout: 3.05 },
-  { name: 'Abyssal Leviathan', min: 50, speed: 205, turn: 2.25, kb: 1.6, snout: 2.6 },
+  { name: 'Minnow Spear',      min: 0,  speed: 175, turn: 5.4, kb: 1.0,  snout: 2.5 },
+  { name: 'Reef Marlin',       min: 10, speed: 160, turn: 3.9, kb: 1.12, snout: 2.75 },
+  { name: 'Ocean Swordfish',   min: 25, speed: 148, turn: 2.8, kb: 1.4,  snout: 3.05 },
+  { name: 'Abyssal Leviathan', min: 50, speed: 136, turn: 2.0, kb: 1.6, snout: 2.6 },
 ];
 const tierOf = s => (s >= 50 ? 3 : s >= 25 ? 2 : s >= 10 ? 1 : 0);
 const SKIN_HUES = [190, 160, 115, 48, 22, 345, 285, 225];
@@ -401,12 +404,12 @@ class Fish {
     this.tier = tierOf(this.scales);
     this.angle = rand(0, TAU); this.vx = 0; this.vy = 0;
     this.R = this.targetR();
-    this.stamina = 1; this.exhausted = false; this.dashing = false;
+    this.dashing = false; this.boostDrop = 0;
     this.iframes = 2.0; this.attackCD = 0; this.flash = 0;
     this.towed = null; this.alive = true; this.swim = rand(0, TAU); this.trailT = 0;
     this.peak = this.scales; this.kills = 0; this.extracted = 0; this.born = game.time;
     this.ctrl = { angle: this.angle, throttle: 1, dash: false, fire: false, aim: this.angle };
-    this.bot = null; this.needTextCD = 0; this.lastSpeed = 0; this.decayAcc = 0;
+    this.bot = null; this.needTextCD = 0; this.lastSpeed = 0; this.decayAcc = 0; this.trail = []; this.boostGlow = 0;
     this.hb = { tip: { x: 0, y: 0 }, base: { x: 0, y: 0 }, mid: { x: 0, y: 0 }, mouth: { x: 0, y: 0 }, belly: { x: 0, y: 0, r: 0 },
       circles: BODY_CIRCLES.map(() => ({ x: 0, y: 0, r: 0 })) };
     this.computeHB();
@@ -417,7 +420,7 @@ class Fish {
     if (this.tier === 3) r *= 1.08;
     return r;
   }
-  get mass() { return this.R * this.R; }
+  get body() { return this.R * this.R; }
   // world-space hitboxes from position, rotation and current visual scale
   computeHB() {
     const R = this.R, c = Math.cos(this.angle), s = Math.sin(this.angle), x = this.x, y = this.y, hb = this.hb;
@@ -442,12 +445,15 @@ class Fish {
     const giant = clamp(1 - (this.scales - 50) / 500, 0.55, 1);
     const maxTurn = T.turn * giant * dt * (this.dashing ? 0.8 : 1);
     this.angle += clamp(d, -maxTurn, maxTurn);
-    // dash & stamina
-    if (this.stamina <= 0.01) this.exhausted = true;
-    if (this.exhausted && this.stamina > 0.3) this.exhausted = false;
-    this.dashing = this.ctrl.dash && !this.exhausted && this.ctrl.throttle > 0.1;
-    if (this.dashing) this.stamina = Math.max(0, this.stamina - 0.45 * dt);
-    else this.stamina = Math.min(1, this.stamina + 0.2 * dt);
+    // boost: only possible with mass above the floor
+    const wasDashing = this.dashing;
+    this.dashing = this.ctrl.dash && this.canBoost() && this.ctrl.throttle > 0.1;
+    if (this.dashing && !wasDashing && g.onScreen(this.x, this.y, 200)) {     // boost kick-off burst
+      const c0 = Math.cos(this.angle), s0 = Math.sin(this.angle);
+      g.emit(this.x - c0 * this.R, this.y - s0 * this.R, 0, 0, 0.45, this.R * 0.6, this.hue, 100, 70, 'ring', 0, this.R * 5);
+      for (let i = 0; i < 12; i++) g.emit(this.x - c0 * this.R * 1.3, this.y - s0 * this.R * 1.3, -c0 * rand(80, 220) + rand(-60, 60), -s0 * rand(80, 220) + rand(-60, 60), rand(0.5, 1), rand(2, 4) * this.R / 16, 195, 70, 85, 'bubble', 1.5, 3);
+    }
+    if (this.dashing) this.burnForBoost(dt);
     let speed = T.speed * (0.85 + giant * 0.15) * this.ctrl.throttle * (this.dashing ? 1.75 : 1);
     if (this.towed) speed *= 1 - 0.32 * clamp(this.towed.value / Math.max(1, this.scales), 0, 1);
     const k = Math.min(1, dt * 3.2);
@@ -473,7 +479,13 @@ class Fish {
       const c = Math.cos(this.angle), s = Math.sin(this.angle);
       const tx = this.x - c * this.R * 1.6, ty = this.y - s * this.R * 1.6;
       g.emit(tx + rand(-3, 3), ty + rand(-3, 3), -c * 30 + rand(-15, 15), -s * 30 + rand(-15, 15), rand(0.6, 1.1), rand(1.5, 3.5) * (this.R / 16), 195, 70, 85, 'bubble', 1.5, 2);
-      if (this.dashing) g.emit(tx, ty, -c * 60, -s * 60, 0.35, this.R * 0.7, this.hue, 90, 60, 'glow', 4, 0);
+      if (this.dashing) {
+        g.emit(tx, ty, -c * 60, -s * 60, 0.4, this.R * 0.8, this.hue, 100, 62, 'glow', 4, 0);
+        if (this.isPlayer) for (let i = 0; i < 2; i++) {        // speed streaks rushing past
+          const a = rand(0, TAU), d = this.R * rand(3, 7);
+          g.emit(this.x + Math.cos(a) * d + c * this.R * 4, this.y + Math.sin(a) * d + s * this.R * 4, -c * 900, -s * 900, 0.18, 1.6, 195, 60, 85, 'spark', 0, 0);
+        }
+      }
     }
     // metabolic decay keeps giants from snowballing forever
     if (this.scales > 80) {
@@ -481,9 +493,39 @@ class Fish {
       this.decayAcc += (ex * 0.003 + ex * ex * 0.00003) * dt;  // soft cap: giants of 200-450 scales, brief spikes above
       if (this.decayAcc >= 1) { const n = Math.floor(this.decayAcc); this.decayAcc -= n; this.loseScales(n); }
     }
+    // glowing boost ribbon (tail positions), fades out after boosting stops
+    const tc = Math.cos(this.angle), ts = Math.sin(this.angle);
+    if (this.dashing) { this.trail.push(this.x - tc * this.R * 1.5, this.y - ts * this.R * 1.5); if (this.trail.length > 64) this.trail.splice(0, 2); }
+    else if (this.trail.length) this.trail.splice(0, 4);
+    this.boostGlow = lerp(this.boostGlow, this.dashing ? 1 : 0, Math.min(1, dt * 8));
     if (this.ctrl.fire) { this.ctrl.fire = false; g.fireTorpedo(this); }
   }
 
+  get mass() { return this.scales + this.progress / scaleCost(this.scales); }
+  canBoost() { return this.mass > BOOST_FLOOR + 0.05; }
+  // how much reserve a fish has for boosting (0..1), used by bots and the HUD
+  get fuel() { return clamp((this.mass - BOOST_FLOOR) / 12, 0, 1); }
+  // boosting burns progress first, then whole scales; part of it is left behind as a trail of food
+  burnForBoost(dt) {
+    const units = boostRate(this.scales) * scaleCost(this.scales) * dt;   // in plankton-progress units
+    this.boostDrop += units;
+    this.progress -= units;
+    while (this.progress < 0 && this.scales > BOOST_FLOOR) {
+      this.scales -= 1; this.checkTier();
+      this.progress += scaleCost(this.scales);
+      if (this.towed && this.towed.value > this.scales) this.game.detachTorpedo(this, true);
+    }
+    if (this.progress < 0) this.progress = 0;
+    // ~60% of the burnt mass drops behind as plankton others can eat
+    const g = this.game, c = Math.cos(this.angle), s = Math.sin(this.angle);
+    while (this.boostDrop >= 1.6) {
+      this.boostDrop -= 1.6;
+      const p = new Plankton(this.x - c * this.R * 1.6 + rand(-4, 4), this.y - s * this.R * 1.6 + rand(-4, 4), false);
+      p.value = 1; p.h = this.hue; p.size = 4.6;
+      p.vx = -c * 60 + rand(-25, 25); p.vy = -s * 60 + rand(-25, 25);
+      g.items.push(p);
+    }
+  }
   addProgress(v) {
     this.progress += v;
     let c; while (this.progress >= (c = scaleCost(this.scales))) { this.progress -= c; this.gainScales(1); }
@@ -592,7 +634,7 @@ class BotController {
       const nx = -t.vy / sp, ny = t.vx / sp, side = (dx * nx + dy * ny);
       if (Math.abs(side) < f.R * 2 + t.r + 24) {
         const sg = side >= 0 ? 1 : -1;
-        this.setGoal(f.x + nx * sg * 320, f.y + ny * sg * 320); this.dash = f.stamina > 0.12; return;
+        this.setGoal(f.x + nx * sg * 320, f.y + ny * sg * 320); this.dash = f.fuel > 0.12; return;
       }
     }
     // 2) fire if an enemy is lined up in front
@@ -613,12 +655,12 @@ class BotController {
       const side = angDiff(runFrom.angle, Math.atan2(-ay, -ax)) > 0 ? 1 : -1;
       const a = Math.atan2(ay, ax) + side * 0.5;
       this.setGoal(f.x + Math.cos(a) * 400, f.y + Math.sin(a) * 400);
-      this.dash = d < 280 && f.stamina > 0.15;
+      this.dash = d < 280 && f.fuel > 0.15;
       return;
     }
     if (this.retreatT > 0 && this.fleeFrom && this.fleeFrom.alive) {
       const ax = f.x - this.fleeFrom.x, ay = f.y - this.fleeFrom.y, d = Math.hypot(ax, ay) || 1;
-      this.setGoal(f.x + ax / d * 400, f.y + ay / d * 400); this.dash = f.stamina > 0.2; return;
+      this.setGoal(f.x + ax / d * 400, f.y + ay / d * 400); this.dash = f.fuel > 0.2; return;
     }
     // 4) big fish turns its spear to face a belly-striker
     if (bellyThreat) { this.setGoal(bellyThreat.x, bellyThreat.y); this.dash = false; return; }
@@ -642,7 +684,7 @@ class BotController {
       const b = belly.hb.belly;
       const d = Math.hypot(b.x - f.x, b.y - f.y);
       this.setGoal(b.x + belly.vx * 0.2, b.y + belly.vy * 0.2);
-      this.dash = d < 240 + f.R * 2 && f.stamina > 0.25;
+      this.dash = d < 240 + f.R * 2 && f.fuel > 0.25;
       return;
     }
     // 7) big fish: hunt smaller fish (aim at their belly)
@@ -651,7 +693,7 @@ class BotController {
       const d = Math.hypot(b.x - f.x, b.y - f.y);
       if (d < 650) {
         this.setGoal(b.x + prey.vx * 0.25, b.y + prey.vy * 0.25);
-        this.dash = d < 230 + f.R * 2 && f.stamina > 0.3;
+        this.dash = d < 230 + f.R * 2 && f.fuel > 0.3;
         return;
       }
     }
@@ -697,10 +739,10 @@ class Input {
     cv.addEventListener('mousemove', e => { this.mx = e.clientX; this.my = e.clientY; });
     cv.addEventListener('mousedown', e => {
       this.mx = e.clientX; this.my = e.clientY;
-      if (e.button === 0) this.firePressed = true;
-      if (e.button === 2) this.dashMouse = true;
+      if (e.button === 0) this.dashMouse = true;      // hold left mouse to boost (slither-style)
+      if (e.button === 2) this.firePressed = true;    // right click fires the towed torpedo
     });
-    window.addEventListener('mouseup', e => { if (e.button === 2) this.dashMouse = false; });
+    window.addEventListener('mouseup', e => { if (e.button === 0) this.dashMouse = false; });
     cv.addEventListener('contextmenu', e => e.preventDefault());
     window.addEventListener('keydown', e => {
       if (document.activeElement && document.activeElement.tagName === 'INPUT') {
@@ -890,8 +932,8 @@ class Game {
     const d = Math.sqrt(d2) || 1, f = 1 - d / w.r;
     const nx = dx / d, ny = dy / d;
     // tangential swirl + gentle inward pull
-    o.vx += (-ny * 150 - nx * 70) * f * dt * strength;
-    o.vy += (nx * 150 - ny * 70) * f * dt * strength;
+    o.vx += (-ny * 105 - nx * 50) * f * dt * strength;
+    o.vy += (nx * 105 - ny * 50) * f * dt * strength;
   }
   playerGain(n) {
     const p = this.player; if (!p) return;
@@ -970,7 +1012,7 @@ class Game {
     t.state = 'FIRED'; t.owner = f; t.angle = a; t.life = 0; t.travelled = 0;
     t.x = f.x + c * f.R * 1.2; t.y = f.y + s * f.R * 1.2;
     t.vx = c * TORPEDO_SPEED + f.vx * 0.3; t.vy = s * TORPEDO_SPEED + f.vy * 0.3;
-    f.vx -= c * 90; f.vy -= s * 90;
+    f.vx -= c * 70; f.vy -= s * 70;
     for (let i = 0; i < 12; i++) this.emit(t.x, t.y, c * rand(100, 300) + rand(-80, 80), s * rand(100, 300) + rand(-80, 80), 0.35, rand(5, 10), 35, 100, 65, 'glow', 4);
     this.emit(t.x, t.y, 0, 0, 0.3, 6, 40, 100, 75, 'ring', 0, 160);
     if (f.isPlayer) this.shake(4);
@@ -993,7 +1035,7 @@ class Game {
     const loss = Math.min(t.value, target.scales);
     target.flash = 0.25;
     const sp = Math.hypot(t.vx, t.vy) || 1;
-    target.vx += t.vx / sp * 420; target.vy += t.vy / sp * 420;
+    target.vx += t.vx / sp * 320; target.vy += t.vy / sp * 320;
     this.text(target.x, target.y - target.R * 2, `-${t.value}`, '#ff6a5a', 22 + Math.min(14, t.value * 0.4), 1.2);
     if (owner && (owner.isPlayer || target.isPlayer)) this.hitStop = Math.max(this.hitStop, 0.07);
     if (target.scales - t.value <= 0) {
@@ -1030,7 +1072,7 @@ class Game {
   knock(A, B, base, hx, hy) {
     let dx = B.x - A.x, dy = B.y - A.y, d = Math.hypot(dx, dy);
     if (d < 0.001) { dx = Math.cos(A.angle); dy = Math.sin(A.angle); d = 1; }
-    const nx = dx / d, ny = dy / d, mA = A.mass, mB = B.mass, tot = mA + mB;
+    const nx = dx / d, ny = dy / d, mA = A.body, mB = B.body, tot = mA + mB;
     const iB = base * (2 * mA / tot) * TIERS[A.tier].kb, iA = base * (2 * mB / tot) * TIERS[B.tier].kb;
     B.vx += nx * iB; B.vy += ny * iB; A.vx -= nx * iA; A.vy -= ny * iA;
     if (hx !== undefined && this.onScreen(hx, hy, 50)) {
@@ -1051,13 +1093,13 @@ class Game {
     // spear vs armored body / tail
     for (const c of hb.circles) {
       if (segPointDist2(ha.mid.x, ha.mid.y, ha.tip.x, ha.tip.y, c.x, c.y) < c.r * c.r) {
-        A.attackCD = 0.22; this.knock(A, B, 330, ha.tip.x, ha.tip.y); return;
+        A.attackCD = 0.22; this.knock(A, B, 250, ha.tip.x, ha.tip.y); return;
       }
     }
     // spear vs spear
     if (segSegDist2(ha.base, ha.tip, hb.base, hb.tip) < 9) {
       A.attackCD = 0.22; B.attackCD = Math.max(B.attackCD, 0.22);
-      this.knock(A, B, 300, ha.tip.x, ha.tip.y);
+      this.knock(A, B, 230, ha.tip.x, ha.tip.y);
     }
   }
   bellyStrike(A, B) {
@@ -1071,7 +1113,7 @@ class Game {
     }
     this.emit(bel.x, bel.y, 0, 0, 0.4, 6, 0, 100, 70, 'ring', 0, 200);
     if (sA === sB || sA <= 0) {
-      this.knock(A, B, 700, bel.x, bel.y);
+      this.knock(A, B, 520, bel.x, bel.y);
       B.attackCD = Math.max(B.attackCD, 0.3);
       if (involvesPlayer) { this.text(bel.x, bel.y - 20, sA <= 0 ? 'Too small!' : 'CLASH!', '#bfe6ff', 20, 0.9); this.shake(6); }
       return;
@@ -1088,9 +1130,9 @@ class Game {
       this.dropOrbs(bel.x, bel.y, loss, B.hue);
       A.extracted += loss;
       B.iframes = 1.0;
-      B.vx += Math.cos(B.angle) * 380; B.vy += Math.sin(B.angle) * 380;   // escape boost
+      B.vx += Math.cos(B.angle) * 290; B.vy += Math.sin(B.angle) * 290;   // escape boost
       const dx = A.x - B.x, dy = A.y - B.y, d = Math.hypot(dx, dy) || 1;
-      A.vx += dx / d * 260; A.vy += dy / d * 260;
+      A.vx += dx / d * 200; A.vy += dy / d * 200;
       if (A.isPlayer) this.text(A.x, A.y - A.R * 2.6, 'BELLY STRIKE!', '#ffb35c', 22, 1.1);
     } else {
       // bigger spears smaller: instant kill
@@ -1114,7 +1156,7 @@ class Game {
         // soft body separation
         const dx = B.x - A.x, dy = B.y - A.y, d = Math.hypot(dx, dy) || 0.01, min = (A.R + B.R) * 0.72;
         if (d < min) {
-          const push = (min - d), mA = A.mass, mB = B.mass, tot = mA + mB;
+          const push = (min - d), mA = A.body, mB = B.body, tot = mA + mB;
           A.x -= dx / d * push * (mB / tot); A.y -= dy / d * push * (mB / tot);
           B.x += dx / d * push * (mA / tot); B.y += dy / d * push * (mA / tot);
         }
@@ -1308,6 +1350,7 @@ class Game {
       cam.y = lerp(cam.y, target.y, Math.min(1, dt * (this.state === 'playing' ? 6 : 1.5)));
       zt = base / (1 + (target.R - 12) * 0.012);
       if (this.state === 'menu') zt *= 0.8;
+      zt *= 1 - 0.07 * (target.boostGlow || 0);
     }
     cam.zoom = lerp(cam.zoom, zt, Math.min(1, dt * 1.8));
     cam.shake *= Math.exp(-dt * 9);
@@ -1359,6 +1402,7 @@ class Game {
       ctx.beginPath(); ctx.moveTo(p.x + c * p.R * 1.2, p.y + s * p.R * 1.2); ctx.lineTo(p.x + c * (p.R * 1.2 + TORPEDO_RANGE), p.y + s * (p.R * 1.2 + TORPEDO_RANGE)); ctx.stroke();
       ctx.restore();
     }
+    this.drawBoostTrails(ctx);
     for (const f of this.fish) if (f.alive && this.onScreen(f.x, f.y, f.R * 4)) this.drawFish(ctx, f);
     for (const t of this.torpedoes) if (t.state === 'FIRED' && this.onScreen(t.x, t.y, 80)) this.drawTorpedo(ctx, t);
     // particles (additive)
@@ -1373,6 +1417,20 @@ class Game {
     this.drawLabels(ctx);
     this.drawTexts(ctx);
     this.drawHUD(ctx);
+  }
+  drawBoostTrails(ctx) {
+    ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    for (const f of this.fish) {
+      const tr = f.trail, n = tr.length / 2;
+      if (n < 2 || !f.alive || !this.onScreen(f.x, f.y, 600)) continue;
+      for (let i = 1; i < n; i++) {
+        const k = i / n;                                  // 0 = oldest, 1 = newest
+        ctx.strokeStyle = `hsla(${f.hue},100%,${60 + k * 20}%,${0.5 * k})`;
+        ctx.lineWidth = f.R * (0.25 + k * 0.9);
+        ctx.beginPath(); ctx.moveTo(tr[i * 2 - 2], tr[i * 2 - 1]); ctx.lineTo(tr[i * 2], tr[i * 2 + 1]); ctx.stroke();
+      }
+    }
+    ctx.restore();
   }
   drawSeafloor(ctx, x0, y0, x1, y1) {
     // dotted sand grid
@@ -1549,6 +1607,13 @@ class Game {
     else if (tier === 1) { body = `hsl(${h},75%,55%)`; back = `hsl(${h + 15},70%,32%)`; fin = `hsl(${h + 25},90%,60%)`; belly = `hsl(${h},60%,82%)`; }
     else if (tier === 2) { body = `hsl(${h},40%,48%)`; back = `hsl(${h},45%,24%)`; fin = `hsl(${h},35%,38%)`; belly = `hsl(${h},25%,85%)`; }
     else { body = `hsl(${h},55%,24%)`; back = `hsl(${h},60%,12%)`; fin = `hsl(${h},50%,20%)`; belly = `hsl(${h},40%,40%)`; }
+    // boost aura
+    if (f.boostGlow > 0.02) {
+      ctx.globalCompositeOperation = 'lighter';
+      const prev = ctx.globalAlpha; ctx.globalAlpha = prev * f.boostGlow * 0.55;
+      ctx.drawImage(glowSprite(h, 100, 60), -R * 2.4, -R * 1.4, R * 4.4, R * 2.8);
+      ctx.globalAlpha = prev; ctx.globalCompositeOperation = 'source-over';
+    }
     // leviathan aura
     if (tier === 3) {
       ctx.globalCompositeOperation = 'lighter';
@@ -1817,10 +1882,12 @@ class Game {
       const prog = (p.scales - T.min) / (next.min - T.min);
       this.bar(ctx, bx + bwid * 0.55, y + 48, bwid * 0.45, 7, prog, tierCol, tierCol);
     }
-    // stamina
-    ctx.fillStyle = '#9fc3d6'; ctx.fillText(touch ? 'DASH' : 'DASH (Shift / RMB)', bx, y + 72);
+    // boost reserve: boosting burns your own scales
+    const can = p.canBoost();
+    ctx.fillStyle = can ? (p.dashing ? '#ffb36b' : '#9fc3d6') : '#ff8a7a';
+    ctx.fillText(!can ? 'BOOST · eat more first' : p.dashing ? `BOOSTING −${boostRate(p.scales).toFixed(1)} scales/s` : (touch ? 'BOOST · costs scales' : 'BOOST: hold click · costs scales'), bx, y + 72);
     const sw = bwid * 0.45;
-    this.bar(ctx, bx, y + 80, sw, 8, p.stamina, p.exhausted ? '#ff7a6a' : '#6fd3ff', p.exhausted ? '#a63a2e' : '#1d7fc4');
+    this.bar(ctx, bx, y + 80, sw, 8, p.fuel, p.dashing ? '#ffc27a' : can ? '#6fd3ff' : '#ff7a6a', p.dashing ? '#d66a1e' : can ? '#1d7fc4' : '#a63a2e');
     // torpedo indicator
     const ix = bx + bwid * 0.52, iw = bwid * 0.48;
     this.roundRect(ctx, ix, y + 64, iw, 26, 8);
@@ -1829,7 +1896,7 @@ class Game {
       ctx.fillStyle = `rgba(255,120,60,${0.25 + pulse * 0.3})`; ctx.fill();
       ctx.strokeStyle = 'rgba(255,190,120,0.8)'; ctx.stroke();
       ctx.fillStyle = '#fff'; ctx.font = '800 12px "Segoe UI",sans-serif'; ctx.textAlign = 'center';
-      ctx.fillText(`🚀 TORPEDO ${p.towed.value} · ${touch ? 'FIRE' : 'CLICK / SPACE'}`, ix + iw / 2, y + 77);
+      ctx.fillText(`🚀 TORPEDO ${p.towed.value} · ${touch ? 'FIRE' : 'RMB / SPACE'}`, ix + iw / 2, y + 77);
     } else {
       ctx.fillStyle = 'rgba(0,10,20,0.5)'; ctx.fill();
       ctx.strokeStyle = 'rgba(120,220,255,0.18)'; ctx.stroke();

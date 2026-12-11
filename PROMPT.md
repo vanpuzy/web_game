@@ -45,11 +45,12 @@ You are a spear-nosed fish in a glowing night ocean full of other fish. The ocea
 
 | Scales | Tier | Speed | Turn (rad/s) | Knockback | Snout length (×R) | Look |
 |---|---|---|---|---|---|---|
-| 0–9 | 1 · Minnow Spear | 268 | 6.2 | 1.0 | 2.5 | Bright, small, forked tail |
-| 10–24 | 2 · Reef Marlin | 245 | 4.4 | 1.12 | 2.75 | Sail fin (opens wider while dashing), dark vertical bars |
-| 25–49 | 3 · Ocean Swordfish | 225 | 3.1 | 1.4 | 3.05 | Steel-toned body, crescent tail, long flat bill |
-| 50+ | 4 · Abyssal Leviathan | 205 | 2.25 | 1.6 | 2.6 | Dark body, bioluminescent aura and spots, glowing spear tip |
+| 0–9 | 1 · Minnow Spear | 175 | 5.4 | 1.0 | 2.5 | Bright, small, forked tail |
+| 10–24 | 2 · Reef Marlin | 160 | 3.9 | 1.12 | 2.75 | Sail fin (opens wider while dashing), dark vertical bars |
+| 25–49 | 3 · Ocean Swordfish | 148 | 2.8 | 1.4 | 3.05 | Steel-toned body, crescent tail, long flat bill |
+| 50+ | 4 · Abyssal Leviathan | 136 | 2.0 | 1.6 | 2.6 | Dark body, bioluminescent aura and spots, glowing spear tip |
 
+- **Pace:** unhurried, like slither.io. Speeds are in px/s, and velocity eases toward the target at a rate of 3.2/s. Knockback impulses: about 250 for a body hit, 520 for a clash, a 290 escape boost after a belly hit, and a 320 push from a torpedo hit.
 - **Giants are slower.** Let `giant = clamp(1 − (scales − 50)/500, 0.55, 1)`. Multiply turn rate by `giant` and speed by `0.85 + 0.15 × giant`.
 - Every fish has:
   - A swimming tail wag and fluttering pectoral fins.
@@ -91,7 +92,7 @@ Kills add an entry to the kill feed and give the killer credit for kills and sca
   - Towing slows the fish by `0.32 × min(1, value/scales)`.
   - A towed torpedo never detonates on contact.
   - If the fish's scales fall below the torpedo's value, the torpedo slips off.
-- **FIRED:** Left click, Space or the FIRE button launches it from the fish's head at 820 px/s, toward the mouse for the player or along the heading for bots. Add an exhaust trail and a small recoil.
+- **FIRED:** Right-click, Space or the FIRE button launches it from the fish's head at 680 px/s, toward the mouse for the player or along the heading for bots. Add an exhaust trail and a small recoil.
   - It explodes on hitting any fish except its shooter, on hitting a rock or the arena edge, or after 650 px or 1.5 s.
   - A direct hit removes **exactly `value` scales** (dropped as orbs). The target dies at 0 or below, and gets 0.8 s of i-frames. A target that already has i-frames shows "BLOCKED".
   - Explosions show shockwave rings, sparks, bubbles and screen shake, but do no area damage.
@@ -100,9 +101,19 @@ Kills add an entry to the kill feed and give the killer credit for kills and sca
 ## Controls
 
 - **Mouse:** the fish turns toward the cursor at its tier's turn rate. Speed depends on cursor distance, with a minimum of 18%.
-- **Dash:** hold right-click or Shift for ×1.75 speed.
-  - Stamina drains at 0.45/s and regenerates at 0.2/s.
-  - Running out locks dash until stamina is back to 30%.
+- **Boost:** **hold the left mouse button** (slither.io-style) or Shift for ×1.75 speed. **There is no stamina bar: boosting burns your own mass.**
+  - Boosting burns `1.6 + scales×0.02` scales per second: progress first, then whole scales. This can drop you a tier, and you lose a towed torpedo if your scales fall below its value.
+  - You can only boost while `scales + progress/cost > 2`, so a fresh fish has to eat before it has anything to boost with.
+  - About 60% of the burnt mass falls behind as a trail of plankton in the fish's color (value 1 each, one per 1.6 progress burnt), which other fish can chase and eat.
+  - The HUD's BOOST bar shows the reserve as `clamp((mass − 2)/12, 0, 1)` and the text says "eat more first", "costs scales", or "BOOSTING −X scales/s". Bots use the same reserve value to decide when they can afford to boost.
+  - Boost effects:
+    - A glowing, tapering ribbon trail in the fish's color (about 32 tail points, drawn additively; it fades once boosting stops).
+    - A colored aura around the body.
+    - A ring and bubble burst when boosting starts.
+    - Speed streaks rushing past the player.
+    - The camera pulls back about 7%.
+    - The Tier 2 sail fin opens wider.
+- **Fire:** right-click or Space.
 - **Touch:**
   - Touching anywhere creates a floating virtual joystick.
   - Round FIRE and DASH buttons sit at the bottom-right.
@@ -143,7 +154,7 @@ Steering always looks ahead to avoid rocks and is pushed away from the arena wal
     - Tier name and scale count.
     - Progress bar to the next scale and bar toward the next tier.
     - Stamina bar.
-    - Torpedo indicator, either "TORPEDO 18 · CLICK / SPACE" or "No torpedo · tow one ≤ N".
+    - Torpedo indicator, either "TORPEDO 18 · RMB / SPACE" or "No torpedo · tow one ≤ N".
   - Bottom-right: minimap with bounds, rocks, whirlpool, idle torpedoes (green or red), the top 5 fish, the player arrow and the view rectangle.
   - Top-left: kill feed.
 - **Name labels** above each fish showing name and scales, colored by threat to the player: red for bigger, green for smaller, yellow for equal.
