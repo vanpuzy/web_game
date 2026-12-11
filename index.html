@@ -35,6 +35,8 @@
   .tbtn{position:fixed;border-radius:50%;display:flex;align-items:center;justify-content:center;font-weight:900;color:#fff;pointer-events:auto;border:2px solid rgba(255,255,255,.35);text-shadow:0 1px 3px rgba(0,0,0,.6);touch-action:none}
   #btnFire{right:22px;bottom:30px;width:92px;height:92px;font-size:15px;background:radial-gradient(circle at 40% 35%,rgba(255,150,90,.85),rgba(200,60,30,.7))}
   #btnDash{right:128px;bottom:24px;width:72px;height:72px;font-size:13px;background:radial-gradient(circle at 40% 35%,rgba(110,220,255,.85),rgba(20,110,200,.7))}
+  #muteBtn{position:fixed;left:12px;bottom:12px;z-index:20;width:40px;height:40px;border-radius:50%;border:1px solid rgba(120,220,255,.3);background:rgba(0,20,40,.55);color:#fff;font-size:18px;cursor:pointer;padding:0;line-height:1}
+  #muteBtn:hover{background:rgba(20,70,110,.7)}
   .tbtn.on{filter:brightness(1.4);transform:scale(.94)}
 </style>
 </head>
@@ -52,7 +54,8 @@
       🐟 Eat <b>plankton</b> to grow. ~10 plankton = <b>+1 Scale</b> (more as you grow). Gold plankton swirl in the whirlpool.<br>
       🗡️ Spear the <b>glowing belly</b> of other fish. Bigger fish: you steal your scales' worth. Smaller fish: they're done.<br>
       🚀 Swim over a <b>torpedo</b> with value ≤ your scales to tow it. <b>Right-click / Space</b> fires it.<br>
-      💨 <b>Hold left mouse / Shift</b> to boost: it burns your own scales, so eat first. Keep your own belly away from spears.
+      💨 <b>Hold left mouse / Shift</b> to boost: it burns your own scales, so eat first. Keep your own belly away from spears.<br>
+      🔊 <b>M</b> toggles sound.
     </div>
   </div>
 </div>
@@ -70,6 +73,8 @@
     <button class="btn alt" id="menuBtn">Change name / skin</button>
   </div>
 </div>
+
+<button id="muteBtn" title="Sound on/off (M)">🔊</button>
 
 <div id="touchUI">
   <div class="tbtn" id="btnDash">DASH</div>
@@ -491,6 +496,7 @@ class Fish {
     // boost: only possible with mass above the floor
     const wasDashing = this.dashing;
     this.dashing = this.ctrl.dash && this.canBoost() && this.ctrl.throttle > 0.1;
+    if (this.dashing && !wasDashing && this.isPlayer) g.sound.play('boostStart');
     if (this.dashing && !wasDashing && g.onScreen(this.x, this.y, 200)) {     // boost kick-off burst
       const c0 = Math.cos(this.angle), s0 = Math.sin(this.angle);
       g.emit(this.x - c0 * this.R * 1.3, this.y - s0 * this.R * 1.3, 0, 0, 0.5, this.R * 0.5, 195, 50, 90, 'ring', 0, this.R * 3.5);
@@ -799,6 +805,7 @@ class Input {
       }
       if (e.code === 'Space') { this.firePressed = true; e.preventDefault(); }
       if (e.key === 'Shift') this.dashKey = true;
+      if (e.code === 'KeyM') game.sound.toggleMute();
       if (e.code === 'Enter' && game.state !== 'playing') game.start();
     });
     window.addEventListener('keyup', e => { if (e.key === 'Shift') this.dashKey = false; });
@@ -833,6 +840,233 @@ class Input {
 }
 
 /* =====================================================================
+   Sound: everything is synthesized with the Web Audio API (no audio files)
+   ===================================================================== */
+class SoundFX {
+  constructor(game) {
+    this.g = game; this.ctx = null; this.last = {}; this.voices = 0;
+    this.muted = false;
+    try { this.muted = localStorage.getItem('spearfish_mute') === '1'; } catch (e) { /* ignore */ }
+    // browsers only allow audio after a user gesture
+    const unlock = () => this.unlock();
+    for (const ev of ['pointerdown', 'keydown', 'touchstart']) addEventListener(ev, unlock, { capture: true });
+  }
+  unlock() {
+    if (!this.ctx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      try { this.ctx = new AC(); this.build(); } catch (e) { this.ctx = null; return; }
+    }
+    if (this.ctx.state === 'suspended') this.ctx.resume();
+  }
+  build() {
+    const c = this.ctx, now = c.currentTime;
+    this.master = c.createGain(); this.master.gain.value = this.muted ? 0 : 0.85;
+    const comp = c.createDynamicsCompressor();
+    comp.threshold.value = -16; comp.knee.value = 12; comp.ratio.value = 5; comp.attack.value = 0.004; comp.release.value = 0.2;
+    this.master.connect(comp); comp.connect(c.destination);
+    this.sfx = c.createGain(); this.sfx.gain.value = 0.9; this.sfx.connect(this.master);
+    // shared white-noise buffer
+    const len = c.sampleRate * 2, buf = c.createBuffer(1, len, c.sampleRate), d = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+    this.noiseBuf = buf;
+    // --- ambience: deep ocean rumble + soft drone pad ---
+    this.amb = c.createGain(); this.amb.gain.value = 0; this.amb.connect(this.master);
+    const rumble = this.noiseSrc(true), rlp = c.createBiquadFilter(), rg = c.createGain();
+    rlp.type = 'lowpass'; rlp.frequency.value = 320; rlp.Q.value = 0.4; rg.gain.value = 0.32;
+    const lfo = c.createOscillator(), lfoG = c.createGain();
+    lfo.frequency.value = 0.07; lfoG.gain.value = 160; lfo.connect(lfoG); lfoG.connect(rlp.frequency); lfo.start();
+    rumble.connect(rlp); rlp.connect(rg); rg.connect(this.amb); rumble.start();
+    const padF = c.createBiquadFilter(), padG = c.createGain();
+    padF.type = 'lowpass'; padF.frequency.value = 520; padG.gain.value = 0.045;
+    padF.connect(padG); padG.connect(this.amb);
+    const trem = c.createOscillator(), tremG = c.createGain();
+    trem.frequency.value = 0.11; tremG.gain.value = 0.02; trem.connect(tremG); tremG.connect(padG.gain); trem.start();
+    for (const [f, type] of [[55, 'sine'], [55.35, 'sine'], [82.5, 'triangle'], [110.4, 'sine'], [164.8, 'sine']]) {
+      const o = c.createOscillator(), og = c.createGain();
+      o.type = type; o.frequency.value = f; og.gain.value = f > 100 ? 0.35 : 1;
+      o.connect(og); og.connect(padF); o.start();
+    }
+    this.amb.gain.setTargetAtTime(0.55, now, 1.2);
+    // --- whirlpool swirl: band-passed noise that swells as the camera nears the vortex ---
+    const wn = this.noiseSrc(true);
+    this.whirlF = c.createBiquadFilter(); this.whirlF.type = 'bandpass'; this.whirlF.frequency.value = 420; this.whirlF.Q.value = 1.2;
+    this.whirlG = c.createGain(); this.whirlG.gain.value = 0;
+    wn.connect(this.whirlF); this.whirlF.connect(this.whirlG); this.whirlG.connect(this.master); wn.start();
+    // --- boost: continuous churning water while the player boosts ---
+    const bn = this.noiseSrc(true);
+    this.boostF = c.createBiquadFilter(); this.boostF.type = 'bandpass'; this.boostF.frequency.value = 700; this.boostF.Q.value = 0.9;
+    this.boostG = c.createGain(); this.boostG.gain.value = 0;
+    bn.connect(this.boostF); this.boostF.connect(this.boostG); this.boostG.connect(this.sfx); bn.start();
+    // --- tow: low hum while a torpedo is in tow ---
+    this.towO = c.createOscillator(); this.towO.type = 'sawtooth'; this.towO.frequency.value = 62;
+    const towF = c.createBiquadFilter(); towF.type = 'lowpass'; towF.frequency.value = 180;
+    this.towG = c.createGain(); this.towG.gain.value = 0;
+    this.towO.connect(towF); towF.connect(this.towG); this.towG.connect(this.sfx); this.towO.start();
+  }
+  noiseSrc(loop) { const s = this.ctx.createBufferSource(); s.buffer = this.noiseBuf; s.loop = !!loop; if (loop) s.loopStart = Math.random(); return s; }
+  get on() { return this.ctx && this.ctx.state === 'running' && !this.muted; }
+  toggleMute() {
+    this.unlock();
+    this.muted = !this.muted;
+    try { localStorage.setItem('spearfish_mute', this.muted ? '1' : '0'); } catch (e) { /* ignore */ }
+    if (this.master) this.master.gain.setTargetAtTime(this.muted ? 0 : 0.85, this.ctx.currentTime, 0.05);
+    const b = document.getElementById('muteBtn'); if (b) b.textContent = this.muted ? '🔇' : '🔊';
+  }
+  // volume/pan for a world-space event, or null when it's too far from the camera to hear
+  spatial(x, y) {
+    if (x === undefined) return { v: 1, p: 0 };
+    const g = this.g, cam = g.cam, z = cam.zoom;
+    const sx = (x - cam.x) * z, sy = (y - cam.y) * z;
+    const d = Math.hypot(sx, sy) / (Math.max(g.w, g.h) * 0.5);   // 1 ≈ screen edge
+    const v = clamp(1.2 - d * 0.7, 0, 1);
+    return v < 0.03 ? null : { v, p: clamp(sx / (g.w * 0.5), -1, 1) * 0.65 };
+  }
+  ready(name, gap) {
+    const t = this.ctx.currentTime;
+    if (this.last[name] !== undefined && t - this.last[name] < gap) return false;
+    this.last[name] = t; return true;
+  }
+  out(vol, pan, t0, dur) {
+    const c = this.ctx, g = c.createGain();
+    g.gain.value = vol;
+    let node = g;
+    if (pan && c.createStereoPanner) { const p = c.createStereoPanner(); p.pan.value = pan; g.connect(p); node = p; }
+    node.connect(this.sfx);
+    this.voices++; setTimeout(() => { this.voices--; }, (t0 - c.currentTime + dur) * 1000 + 50);
+    return g;
+  }
+  // an oscillator blip with an exponential pitch glide and a fast-attack envelope
+  tone(f0, f1, dur, vol, o = {}) {
+    const c = this.ctx, t0 = c.currentTime + (o.delay || 0);
+    const osc = c.createOscillator(), env = c.createGain();
+    osc.type = o.type || 'sine';
+    osc.frequency.setValueAtTime(f0, t0);
+    if (f1 !== f0) osc.frequency.exponentialRampToValueAtTime(Math.max(1, f1), t0 + dur);
+    env.gain.setValueAtTime(0.0001, t0);
+    env.gain.exponentialRampToValueAtTime(1, t0 + (o.attack || 0.005));
+    env.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    let src = osc;
+    if (o.lp) { const f = c.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = o.lp; osc.connect(f); src = f; }
+    src.connect(env); env.connect(this.out(vol, o.pan, t0, dur));
+    osc.start(t0); osc.stop(t0 + dur + 0.02);
+  }
+  // a filtered noise burst; the filter sweeps from f0 to f1
+  noise(dur, vol, f0, f1, o = {}) {
+    const c = this.ctx, t0 = c.currentTime + (o.delay || 0);
+    const src = this.noiseSrc(false), f = c.createBiquadFilter(), env = c.createGain();
+    f.type = o.type || 'bandpass'; f.Q.value = o.q || 1;
+    f.frequency.setValueAtTime(f0, t0); f.frequency.exponentialRampToValueAtTime(Math.max(20, f1), t0 + dur);
+    env.gain.setValueAtTime(0.0001, t0);
+    env.gain.exponentialRampToValueAtTime(1, t0 + (o.attack || 0.004));
+    env.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    src.connect(f); f.connect(env); env.connect(this.out(vol, o.pan, t0, dur));
+    src.start(t0, Math.random() * Math.max(0, 1.95 - dur)); src.stop(t0 + dur + 0.02);
+  }
+
+  // play a named effect at a world position (or unpositioned for UI / player feedback)
+  play(name, x, y, k = 1) {
+    if (!this.on || this.voices > 48) return;
+    const sp = this.spatial(x, y); if (!sp) return;
+    const v = sp.v, p = sp.p, R = (a, b) => a + Math.random() * (b - a);
+    switch (name) {
+      case 'eat':        // soft bubbly gulp
+        if (!this.ready(name, 0.045)) return;
+        this.tone(R(520, 720) * k, R(900, 1200) * k, 0.07, 0.07, { type: 'sine', pan: p }); break;
+      case 'orb':        // glassy sparkle
+        if (!this.ready(name, 0.05)) return;
+        this.tone(R(1500, 1900), R(2300, 2700), 0.12, 0.05, { type: 'triangle', pan: p });
+        this.tone(R(2800, 3200), 3000, 0.08, 0.025, { type: 'sine', pan: p, delay: 0.03 }); break;
+      case 'scale': {    // chime that climbs while the "+N Scales" combo keeps going
+        if (!this.ready(name, 0.07)) return;
+        const f = 660 * Math.pow(2, Math.min(k, 14) / 12);
+        this.tone(f, f, 0.32, 0.09, { type: 'triangle' });
+        this.tone(f * 2, f * 2, 0.22, 0.03, { type: 'sine', delay: 0.01 }); break;
+      }
+      case 'boostStart': // water whoosh
+        this.noise(0.45, 0.22, 300, 2400, { q: 0.7, attack: 0.03 });
+        this.tone(140, 70, 0.25, 0.12, { type: 'sine' }); break;
+      case 'hook':       // metallic clink + rope snap
+        this.tone(1250, 1180, 0.18, 0.09 * v, { type: 'square', lp: 3000, pan: p });
+        this.tone(1870, 1800, 0.14, 0.05 * v, { type: 'triangle', pan: p, delay: 0.035 });
+        this.noise(0.06, 0.08 * v, 3000, 1500, { pan: p, q: 2 }); break;
+      case 'need':       // dull "nope" bonk
+        if (!this.ready(name, 0.5)) return;
+        this.tone(190, 120, 0.18, 0.12, { type: 'square', lp: 700 }); break;
+      case 'slip':
+        this.tone(700, 260, 0.3, 0.09, { type: 'triangle' }); break;
+      case 'fire':       // launch thump + rushing propellant
+        if (!this.ready(name + (x | 0), 0.05)) return;
+        this.tone(170, 55, 0.22, 0.28 * v, { type: 'sine', pan: p });
+        this.noise(0.55, 0.22 * v, 2500, 500, { q: 0.8, pan: p, attack: 0.01 }); break;
+      case 'explode': {  // boom, bigger torpedoes boom deeper and longer
+        if (!this.ready('explode', 0.03)) return;
+        const big = clamp(k, 0.6, 3);
+        this.tone(110 / Math.sqrt(big), 28, 0.5 + big * 0.25, 0.5 * v, { type: 'sine', pan: p, attack: 0.004 });
+        this.noise(0.6 + big * 0.3, 0.42 * v, 1600, 90, { type: 'lowpass', q: 0.6, pan: p });
+        this.noise(0.9 + big * 0.3, 0.1 * v, 900, 300, { q: 0.5, pan: p, delay: 0.08, attack: 0.08 }); break;   // bubbling tail
+      }
+      case 'blocked':
+        this.tone(900, 900, 0.2, 0.08 * v, { type: 'triangle', pan: p });
+        this.tone(1350, 1350, 0.2, 0.05 * v, { type: 'triangle', pan: p }); break;
+      case 'belly':      // a wet stab and a pained squeal
+        if (!this.ready(name, 0.06)) return;
+        this.noise(0.14, 0.3 * v * k, 2600, 700, { q: 1.4, pan: p });
+        this.tone(520, 210, 0.2, 0.16 * v * k, { type: 'sawtooth', lp: 1800, pan: p }); break;
+      case 'clash':      // two spears ringing off each other
+        if (!this.ready(name, 0.08)) return;
+        this.tone(1980, 1940, 0.4, 0.07 * v * k, { type: 'triangle', pan: p });
+        this.tone(2630, 2600, 0.32, 0.05 * v * k, { type: 'sine', pan: p });
+        this.noise(0.05, 0.12 * v * k, 5000, 3000, { q: 1, pan: p }); break;
+      case 'knock':      // dull body bump
+        if (!this.ready(name, 0.09)) return;
+        this.tone(240, 110, 0.09, 0.12 * v * k, { type: 'sine', pan: p });
+        this.noise(0.05, 0.05 * v * k, 1400, 600, { q: 1, pan: p }); break;
+      case 'kill':       // crunchy burst of a fish going pop
+        if (!this.ready(name, 0.05)) return;
+        this.noise(0.35, 0.3 * v * k, 1800, 200, { q: 0.9, pan: p });
+        this.tone(330, 80, 0.3, 0.18 * v * k, { type: 'triangle', pan: p }); break;
+      case 'eliminate':  // victory arpeggio for the player's kills
+        [523, 659, 784, 1047].forEach((f, i) => this.tone(f, f, 0.28, 0.08, { type: 'triangle', delay: i * 0.06 })); break;
+      case 'evolve':
+        [392, 494, 587, 784, 988].forEach((f, i) => this.tone(f, f, 0.4, 0.08, { type: 'triangle', delay: i * 0.07 }));
+        this.noise(0.8, 0.06, 800, 4000, { q: 0.6, attack: 0.2 }); break;
+      case 'devolve':
+        [587, 494, 392, 294].forEach((f, i) => this.tone(f, f * 0.97, 0.35, 0.08, { type: 'triangle', delay: i * 0.09 })); break;
+      case 'death':      // the player is gone: low sinking wail
+        this.tone(440, 70, 1.4, 0.22, { type: 'sawtooth', lp: 900 });
+        this.tone(220, 40, 1.6, 0.2, { type: 'sine' });
+        this.noise(1.4, 0.12, 1200, 120, { type: 'lowpass', q: 0.5, attack: 0.05 }); break;
+      case 'start':      // dive splash
+        this.noise(0.7, 0.25, 4000, 250, { type: 'lowpass', q: 0.6 });
+        [262, 392, 523].forEach((f, i) => this.tone(f, f, 0.35, 0.06, { type: 'triangle', delay: 0.1 + i * 0.07 })); break;
+      case 'rock':
+        if (!this.ready(name, 0.3)) return;
+        this.tone(130, 70, 0.15, 0.18, { type: 'sine' });
+        this.noise(0.08, 0.1, 900, 300, { q: 1 }); break;
+      case 'ui':
+        this.tone(880, 1320, 0.07, 0.06, { type: 'triangle' }); break;
+    }
+  }
+  // per-frame: continuous loops (boost churn, tow hum, whirlpool swirl)
+  tick() {
+    if (!this.ctx || !this.master) return;
+    const g = this.g, t = this.ctx.currentTime, p = g.player;
+    const alive = g.state === 'playing' && p && p.alive;
+    const boosting = alive && p.dashing;
+    this.boostG.gain.setTargetAtTime(boosting ? 0.16 : 0, t, boosting ? 0.04 : 0.12);
+    if (boosting) this.boostF.frequency.setTargetAtTime(600 + Math.sin(g.time * 9) * 180 + Math.min(400, p.lastSpeed), t, 0.05);
+    const towing = alive && p.towed;
+    this.towG.gain.setTargetAtTime(towing ? 0.05 : 0, t, 0.15);
+    if (towing) this.towO.frequency.setTargetAtTime(48 + Math.min(80, p.towed.value) * 0.5 + Math.sin(g.time * 3) * 2, t, 0.1);
+    const w = g.whirl, d = Math.hypot(g.cam.x - w.x, g.cam.y - w.y);
+    const wv = clamp(1 - (d - w.r * 0.3) / (w.r * 1.4), 0, 1);
+    this.whirlG.gain.setTargetAtTime(wv * 0.09, t, 0.3);
+    this.whirlF.frequency.setTargetAtTime(380 + Math.sin(g.time * 0.9) * 140, t, 0.2);
+  }
+}
+
+/* =====================================================================
    Game
    ===================================================================== */
 class Game {
@@ -852,6 +1086,7 @@ class Game {
     this.selectedHue = SKIN_HUES[0];
     this.motes = Array.from({ length: 70 }, () => ({ x: Math.random(), y: Math.random(), z: rand(0.2, 1), s: rand(0.6, 2) }));
     this.input = new Input(this);
+    this.sound = new SoundFX(this);
     this.buildWorld();
     this.setupUI();
     this.last = performance.now();
@@ -871,17 +1106,22 @@ class Game {
       d.className = 'sw' + (i === 0 ? ' sel' : '');
       d.style.background = `radial-gradient(circle at 35% 35%, hsl(${h},90%,75%), hsl(${h},80%,45%))`;
       d.style.color = `hsl(${h},90%,60%)`;
-      d.onclick = () => { this.selectedHue = h; sk.querySelectorAll('.sw').forEach(x => x.classList.remove('sel')); d.classList.add('sel'); };
+      d.onclick = () => { this.sound.play('ui'); this.selectedHue = h; sk.querySelectorAll('.sw').forEach(x => x.classList.remove('sel')); d.classList.add('sel'); };
       sk.appendChild(d);
     });
     const ni = document.getElementById('nameInput');
     try { ni.value = localStorage.getItem('spearfish_name') || ''; } catch (e) { /* ignore */ }
     document.getElementById('playBtn').onclick = () => this.start();
+    const mb = document.getElementById('muteBtn');
+    mb.textContent = this.sound.muted ? '🔇' : '🔊';
+    mb.addEventListener('pointerdown', e => e.stopPropagation());
+    mb.onclick = e => { e.stopPropagation(); this.sound.toggleMute(); this.sound.play('ui'); };
     document.getElementById('againBtn').onclick = () => this.start();
     document.getElementById('menuBtn').onclick = () => {
       document.getElementById('death').classList.add('hidden');
       document.getElementById('menu').classList.remove('hidden');
       this.state = 'menu';
+      this.sound.play('ui');
     };
     if (this.input.touchMode) this.showTouchUI(false);
   }
@@ -956,6 +1196,7 @@ class Game {
     this.input.firePressed = false;
     this.cam.x = f.x; this.cam.y = f.y;
     this.showBanner('DIVE IN!', 'Spear bellies, tow torpedoes, grow huge', 195);
+    this.sound.unlock(); this.sound.play('start');
     this.showTouchUI(this.input.touchMode);
   }
 
@@ -994,6 +1235,7 @@ class Game {
       const t = new FloatText(p.x, p.y - p.R * 1.8, `+${n} Scale${n > 1 ? 's' : ''}`, '#7dffb0', 19, 1.1);
       t.amount = n; this.texts.push(t); this.gainText = t;
     }
+    this.sound.play('scale', undefined, undefined, this.gainText.amount);
   }
   onTierChange(f, up) {
     for (let i = 0; i < 30; i++) {
@@ -1002,6 +1244,7 @@ class Game {
     }
     this.emit(f.x, f.y, 0, 0, 0.7, f.R, up ? 50 : 0, 100, 70, 'ring', 0, 260);
     if (f.isPlayer) {
+      this.sound.play(up ? 'evolve' : 'devolve');
       this.showBanner(up ? 'EVOLVED!' : 'DE-EVOLVED', `Tier ${f.tier + 1} · ${TIERS[f.tier].name}`, up ? 48 : 5);
       this.shake(up ? 6 : 10);
     }
@@ -1054,11 +1297,13 @@ class Game {
     }
     this.emit(victim.x, victim.y, 0, 0, 0.6, victim.R * 0.5, victim.hue, 100, 75, 'ring', 0, 320);
     this.shake(14, victim.x, victim.y);
+    this.sound.play('kill', victim.x, victim.y, clamp(0.6 + victim.R / 60, 0.6, 1.6));
     const kname = killer ? killer.name : 'the deep';
     this.killFeed.unshift({ text: `${kname} ${how} ${victim.name}`, t: 5, mine: (killer && killer.isPlayer) || victim.isPlayer });
     if (this.killFeed.length > 5) this.killFeed.pop();
-    if (killer && killer.isPlayer) { this.text(victim.x, victim.y - 30, 'ELIMINATED!', '#ffd35c', 26, 1.4); this.hitStop = Math.max(this.hitStop, 0.09); }
+    if (killer && killer.isPlayer) { this.text(victim.x, victim.y - 30, 'ELIMINATED!', '#ffd35c', 26, 1.4); this.sound.play('eliminate'); this.hitStop = Math.max(this.hitStop, 0.09); }
     if (victim.isPlayer) {
+      this.sound.play('death');
       this.deathTimer = 1.3; this.spectate = killer && killer.alive ? killer : null;
       this.deathBy = killer ? `${how} by ${killer.name} (${killer.scales} scales)` : '';
       this.hitStop = Math.max(this.hitStop, 0.12);
@@ -1070,7 +1315,7 @@ class Game {
   detachTorpedo(f, notify) {
     const t = f.towed; if (!t) return;
     t.state = 'IDLE'; t.owner = null; f.towed = null; t.bumpCD = 1;
-    if (notify && f.isPlayer) this.text(t.x, t.y - 20, 'Torpedo slipped!', '#ff9f80', 16, 1.2);
+    if (notify && f.isPlayer) { this.text(t.x, t.y - 20, 'Torpedo slipped!', '#ff9f80', 16, 1.2); this.sound.play('slip'); }
   }
   fireTorpedo(f) {
     const t = f.towed;
@@ -1085,6 +1330,7 @@ class Game {
     for (let i = 0; i < 12; i++) this.emit(t.x, t.y, c * rand(100, 300) + rand(-80, 80), s * rand(100, 300) + rand(-80, 80), 0.35, rand(5, 10), 35, 100, 65, 'glow', 4);
     this.emit(t.x, t.y, 0, 0, 0.3, 6, 40, 100, 75, 'ring', 0, 160);
     if (f.isPlayer) this.shake(4);
+    this.sound.play('fire', t.x, t.y);
   }
   explode(t, target) {
     t.dead = true;
@@ -1098,8 +1344,9 @@ class Game {
     this.emit(t.x, t.y, 0, 0, 0.8, 10, 190, 100, 80, 'ring', 0, 240 * big);
     this.emit(t.x, t.y, 0, 0, 0.25, 60 * big, 40, 100, 80, 'glow', 0, 120);
     this.shake(10 + t.value * 0.4, t.x, t.y);
+    this.sound.play('explode', t.x, t.y, big);
     if (!target) return;
-    if (target.iframes > 0) { this.text(target.x, target.y - target.R * 2, 'BLOCKED', '#cfe9ff', 16, 0.9); return; }
+    if (target.iframes > 0) { this.text(target.x, target.y - target.R * 2, 'BLOCKED', '#cfe9ff', 16, 0.9); this.sound.play('blocked', target.x, target.y); return; }
     const owner = t.owner;
     const loss = Math.min(t.value, target.scales);
     target.flash = 0.25;
@@ -1162,19 +1409,22 @@ class Game {
     // spear vs armored body / tail
     for (const c of hb.circles) {
       if (segPointDist2(ha.mid.x, ha.mid.y, ha.tip.x, ha.tip.y, c.x, c.y) < c.r * c.r) {
-        A.attackCD = 0.22; this.knock(A, B, 250, ha.tip.x, ha.tip.y); return;
+        A.attackCD = 0.22; this.knock(A, B, 250, ha.tip.x, ha.tip.y); this.sound.play('knock', ha.tip.x, ha.tip.y, A.isPlayer || B.isPlayer ? 1.3 : 0.7); return;
       }
     }
     // spear vs spear
     if (segSegDist2(ha.base, ha.tip, hb.base, hb.tip) < 9) {
       A.attackCD = 0.22; B.attackCD = Math.max(B.attackCD, 0.22);
       this.knock(A, B, 230, ha.tip.x, ha.tip.y);
+      this.sound.play('clash', ha.tip.x, ha.tip.y, A.isPlayer || B.isPlayer ? 0.9 : 0.5);
     }
   }
   bellyStrike(A, B) {
     const sA = A.scales, sB = B.scales, bel = B.hb.belly;
     A.attackCD = 0.5;
     const involvesPlayer = A.isPlayer || B.isPlayer;
+    if (sA === sB || sA <= 0) this.sound.play('clash', bel.x, bel.y, involvesPlayer ? 1.4 : 0.6);
+    else if (sA < sB) this.sound.play('belly', bel.x, bel.y, involvesPlayer ? 1.3 : 0.6);
     // impact juice
     for (let i = 0; i < 18; i++) {
       const a = rand(0, TAU), sp = rand(150, 420);
@@ -1242,7 +1492,7 @@ class Game {
           const d = Math.hypot(dx, dy) || 1, nx = dx / d, ny = dy / d;
           f.x = r.x + nx * m; f.y = r.y + ny * m;
           const vn = f.vx * nx + f.vy * ny;
-          if (vn < 0) { f.vx -= 1.6 * vn * nx; f.vy -= 1.6 * vn * ny; }
+          if (vn < 0) { if (f.isPlayer && vn < -60) this.sound.play('rock'); f.vx -= 1.6 * vn * nx; f.vy -= 1.6 * vn * ny; }
         }
         // spear tip poking a rock: bounce
         const t = f.hb.tip;
@@ -1292,9 +1542,10 @@ class Game {
             f.gainScales(it.value);
             if (f.towed === null && f.isPlayer) { /* nothing */ }
             if (this.onScreen(it.x, it.y, 20)) this.emit(it.x, it.y, 0, 0, 0.3, it.size * 2, it.h, 100, 70, 'glow', 0, 0);
+            if (f.isPlayer) this.sound.play('orb');
           } else {
             f.addProgress(it.value);
-            if (f.isPlayer) { this.emit(it.x, it.y, 0, 0, 0.3, it.size * 3, it.h, 100, 70, 'glow', 0, 0); this.emit(it.x, it.y, 0, 0, 0.3, it.size, it.h, 100, 80, 'ring', 0, 60); }
+            if (f.isPlayer) { this.sound.play('eat', undefined, undefined, it.value >= 3 ? 1.25 : it.value === 2 ? 0.85 : 1); this.emit(it.x, it.y, 0, 0, 0.3, it.size * 3, it.h, 100, 70, 'glow', 0, 0); this.emit(it.x, it.y, 0, 0, 0.3, it.size, it.h, 100, 80, 'ring', 0, 60); }
           }
         } else if (d2 < magR * magR && ((it.kind !== 'orb' && !it.spill) || (it.age > 0.45 && (it.from !== f || it.age > 2)))) {
           const d = Math.sqrt(d2) || 1, pull = (1 - d / magR) * 520 * dt;
@@ -1323,6 +1574,7 @@ class Game {
           if (!f.towed && t.value <= f.scales && t.bumpCD <= 0) {
             t.state = 'TOWED'; t.owner = f; f.towed = t;
             this.emit(t.x, t.y, 0, 0, 0.5, t.r, 180, 100, 70, 'ring', 0, 120);
+            if (f.isPlayer) this.sound.play('hook', t.x, t.y);
             if (f.isPlayer) this.text(t.x, t.y - t.r - 10, `Torpedo ${t.value} hooked!`, '#7fe7ff', 17, 1.2);
             break;
           } else {
@@ -1330,6 +1582,7 @@ class Game {
             t.vx += dx / d * 140; t.vy += dy / d * 140;
             if (f.isPlayer && !f.towed && f.needTextCD <= 0) {
               this.text(t.x, t.y - t.r - 12, `Need ${t.value} Scales`, '#ff9d7a', 16, 1.1);
+              this.sound.play('need');
               f.needTextCD = 1.2;
             }
           }
@@ -1435,6 +1688,7 @@ class Game {
     if (this.hitStop > 0) { this.hitStop -= dt; }
     else this.update(dt);
     this.updateCamera(dt);
+    this.sound.tick();
     this.render();
     requestAnimationFrame(t => this.loop(t));
   }
