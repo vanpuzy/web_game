@@ -38,6 +38,13 @@ You are a spear-nosed fish in a glowing night ocean full of other fish. The ocea
 - **Size:** `R = 12 + 3.2 × (scales + progress/cost)^0.62`, multiplied by 1.08 at Tier 4. That gives R≈12 at 0 scales, ≈48 at 50, ≈122 at 300, and 160+ at 500. The drawn size lerps smoothly toward the target, both when growing and shrinking.
 - **Scale orbs:** scales knocked off a fish burst out as collectible **fish scales** in that fish's color, worth +1 each.
   - Each one is drawn as a real cycloid scale from a cached sprite: a rounded free edge, growth-ring arcs, radial ridges, an iridescent gradient, a highlight and a white rim.
+  - **Spill like slither.io:** dropped scales burst outward fast (`120–340 + 2.2R` px/s), so a bigger fish spills wider.
+    - From a belly strike, they spray out of the wounded side, in a cone around the belly normal.
+    - From a torpedo hit, they spray along the torpedo's direction.
+    - On death, they are scattered along the whole body length.
+    - Up to 160 orbs (one per scale) before values are merged, so the number of orbs you see matches the loss.
+    - **Every spill also throws out plankton in the fish's color**, proportional to the loss: 1 pellet per scale lost on a belly strike or torpedo hit (the spill always matches the loss), and `max(4, 1.5×lost + progress/2)` pellets on death (cap 160). This makes a big fish's death look like a feast. Spilled pellets follow the same delays as spilled scales: nobody can eat them for 0.55 s, and the fish that lost them can't for 2 s.
+    - Nobody can eat a scale for its first 0.55 s, and the fish that lost it can't re-eat it for 2 s. In testing, 11 of 15 spilled scales were still there for other fish after 3 s. Before this, the attacker and the big fish's huge magnet swallowed them all within 1.5 s.
   - Scales tumble slowly and flip like sequins (vertical scale `0.22 + 0.78×|cos(3.2t)|`), with a white glint when facing the viewer. If there are more than 90, spread the value across 90 orbs.
   - Orbs fly outward, slow down, and can't be eaten for their first 0.35 s.
   - They fade out after 40 s.
@@ -76,7 +83,7 @@ Compute hitboxes in world space every frame from position, angle and current R. 
 For each nearby pair, found with a spatial hash, check both directions:
 
 1. **A's spear hits B's belly.** Skip this check if B has i-frames. A gets a 0.5 s attack cooldown.
-   - `A.scales < B.scales`: B loses **exactly A.scales**, dropped as orbs. B gets 1.0 s of i-frames and a forward escape boost, and A bounces back. If B reaches 0 or below, B dies.
+   - `A.scales < B.scales`: B loses **`max(A.scales, round(12% × B.scales))`**, so a small fish nibbling a giant still takes a real bite. Everything lost is dropped as scale orbs plus matching plankton. B gets 1.0 s of i-frames and a forward escape boost, and A bounces back. If B reaches 0 or below, B dies.
    - `A.scales > B.scales`: **B dies instantly**, and all its scales burst out as orbs.
    - Equal scales, or A has 0 scales: both fish get a heavy knockback ("CLASH!") and nobody dies.
 2. **A's spear hits B's armored body, or the spears cross:** no damage. Elastic knockback split by mass (mass = R²) and multiplied by the attacker's tier knockback, so bigger fish push smaller ones farther. Add sparks and a ripple ring, and a 0.22 s cooldown.
@@ -104,8 +111,8 @@ Kills add an entry to the kill feed and give the killer credit for kills and sca
 ## Controls
 
 - **Mouse:** the fish turns toward the cursor at its tier's turn rate. Speed depends on cursor distance, with a minimum of 18%.
-- **Boost:** **hold the left mouse button** (slither.io-style) or Shift for ×1.75 speed. **There is no stamina bar: boosting burns your own mass.**
-  - Boosting burns `1.6 + scales×0.02` scales per second: progress first, then whole scales. This can drop you a tier, and you lose a towed torpedo if your scales fall below its value.
+- **Boost:** **hold the left mouse button** (slither.io-style) or Shift for **×2.1 speed**. Boosting kicks in almost instantly: velocity eases toward the target at 7/s instead of 3.2/s. **There is no stamina bar: boosting burns your own mass.**
+  - Boosting burns `0.8 + scales×0.01` scales per second (about 0.7 per second at 20 scales): progress first, then whole scales. This can drop you a tier, and you lose a towed torpedo if your scales fall below its value.
   - You can only boost while `scales + progress/cost > 2`, so a fresh fish has to eat before it has anything to boost with.
   - About 60% of the burnt mass falls behind as a trail of plankton in the fish's color (value 1 each, one per 1.6 progress burnt), which other fish can chase and eat.
   - The HUD's BOOST bar shows the reserve as `clamp((mass − 2)/12, 0, 1)` and the text says "eat more first", "costs scales", or "BOOSTING −X scales/s". Bots use the same reserve value to decide when they can afford to boost.

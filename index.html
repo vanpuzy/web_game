@@ -110,8 +110,10 @@ function segSegDist2(a, b, c, d) {
 const WORLD = { w: 6400, h: 6400 };
 const SCALE_PER = 10;              // plankton progress needed for +1 scale (at 0 scales)
 // Boost (slither-style): costs your own mass; you can't boost below BOOST_FLOOR scales
+const NIBBLE_PCT = 0.12;                         // belly nibble on a bigger fish removes max(attacker scales, 12% of victim)
 const BOOST_FLOOR = 2;
-const boostRate = s => 1.6 + s * 0.02;           // scales burned per second while boosting
+const BOOST_MULT = 2.1;                          // boost speed multiplier
+const boostRate = s => 0.8 + s * 0.01;           // scales burned per second while boosting
 const scaleCost = s => Math.round(SCALE_PER * (1 + s / 70)); // bigger fish digest tiny plankton less efficiently
 const PLANKTON_TARGET = 3600;
 const TORPEDO_TARGET = 30;
@@ -304,6 +306,7 @@ class Plankton {
     this.h = rich ? rand(38, 55) : pick(PLANKTON_HUES) + rand(-8, 8);
     this.size = rich ? rand(7, 8.5) : big ? rand(6, 7.5) : rand(3.8, 5.2);
     this.phase = rand(0, TAU);
+    this.age = 99; this.spill = false; this.from = null;
     this.vx = 0; this.vy = 0;
   }
 }
@@ -494,9 +497,9 @@ class Fish {
       for (let i = 0; i < 18; i++) g.emit(this.x - c0 * this.R * 1.3, this.y - s0 * this.R * 1.3, -c0 * rand(80, 220) + rand(-60, 60), -s0 * rand(80, 220) + rand(-60, 60), rand(0.5, 1), rand(2, 4) * this.R / 16, 195, 70, 85, 'bubble', 1.5, 3);
     }
     if (this.dashing) this.burnForBoost(dt);
-    let speed = T.speed * (0.85 + giant * 0.15) * this.ctrl.throttle * (this.dashing ? 1.75 : 1);
+    let speed = T.speed * (0.85 + giant * 0.15) * this.ctrl.throttle * (this.dashing ? BOOST_MULT : 1);
     if (this.towed) speed *= 1 - 0.32 * clamp(this.towed.value / Math.max(1, this.scales), 0, 1);
-    const k = Math.min(1, dt * 3.2);
+    const k = Math.min(1, dt * (this.dashing ? 7 : 3.2));   // boost kicks in almost instantly
     this.vx += (Math.cos(this.angle) * speed - this.vx) * k;
     this.vy += (Math.sin(this.angle) * speed - this.vy) * k;
     g.applyCurrent(this, dt, 1);
@@ -1003,25 +1006,44 @@ class Game {
       this.shake(up ? 6 : 10);
     }
   }
-  dropOrbs(x, y, count, hue) {
-    if (count <= 0) return;
-    const n = Math.min(count, 90);
-    const base = Math.floor(count / n); let rem = count - base * n;
-    for (let i = 0; i < n; i++) {
-      const v = base + (rem > 0 ? 1 : 0); if (rem > 0) rem--;
-      this.items.push(new ScaleOrb(x + rand(-8, 8), y + rand(-8, 8), v, hue));
+  // Spill scales as food for everyone (slither-style). opts:
+  //   from  - the fish that lost them (it can't re-eat its own scales for 2 s)
+  //   dir   - burst direction (radians); omitted = all around
+  //   cone  - half-width of the burst cone
+  //   R     - size of the fish they came from: bigger fish spill wider
+  //   along - {x, y, a, len}: spread spawn points along a body axis (used on death)
+  //   flesh - extra plankton pellets in the fish's colour (count), so the spill looks as big as the loss
+  dropOrbs(x, y, count, hue, opts = {}) {
+    const R = opts.R || 16;
+    const launch = (o, speedK) => {
+      let px = x + rand(-8, 8), py = y + rand(-8, 8);
+      if (opts.along) { const L = opts.along, k = rand(-0.5, 0.5) * L.len; px = L.x + Math.cos(L.a) * k + rand(-R, R) * 0.5; py = L.y + Math.sin(L.a) * k + rand(-R, R) * 0.5; }
+      const a = opts.dir === undefined ? rand(0, TAU) : opts.dir + rand(-1, 1) * (opts.cone || 0.9);
+      const sp = (rand(120, 340) + R * 2.2) * speedK;
+      o.x = px; o.y = py; o.vx = Math.cos(a) * sp; o.vy = Math.sin(a) * sp;
+      o.from = opts.from || null;
+      this.items.push(o);
+    };
+    if (count > 0) {
+      const n = Math.min(count, 160);                 // one orb per scale up to 160, then merged
+      const base = Math.floor(count / n); let rem = count - base * n;
+      for (let i = 0; i < n; i++) {
+        const v = base + (rem > 0 ? 1 : 0); if (rem > 0) rem--;
+        launch(new ScaleOrb(x, y, v, hue), 1);
+      }
+    }
+    const nf = Math.min(160, Math.round(opts.flesh || 0));
+    for (let i = 0; i < nf; i++) {
+      const p = new Plankton(x, y, false);
+      p.value = 1; p.h = hue + rand(-15, 15); p.size = rand(4.5, 6.5); p.spill = true; p.age = 0;
+      launch(p, rand(0.5, 1.05));
     }
   }
   kill(victim, killer, how) {
     if (!victim.alive) return;
     const lost = victim.scales;
     victim.alive = false;
-    this.dropOrbs(victim.x, victim.y, lost, victim.hue);
-    // leftover progress / body bits become plankton
-    for (let i = 0; i < 4 + Math.floor(victim.progress / 2); i++) {
-      const p = new Plankton(victim.x + rand(-victim.R, victim.R), victim.y + rand(-victim.R, victim.R), false);
-      this.items.push(p);
-    }
+    this.dropOrbs(victim.x, victim.y, lost, victim.hue, { R: victim.R, flesh: Math.max(4, lost * 1.5 + victim.progress / 2), along: { x: victim.x, y: victim.y, a: victim.angle, len: victim.R * (TIERS[victim.tier].snout + 1.3) } });
     victim.scales = 0;
     if (victim.towed) this.detachTorpedo(victim, false);
     if (killer && killer !== victim) { killer.kills++; killer.extracted += lost; }
@@ -1090,7 +1112,7 @@ class Game {
       return;
     }
     target.loseScales(t.value);
-    this.dropOrbs(target.x, target.y, loss, target.hue);
+    this.dropOrbs(t.x, t.y, loss, target.hue, { from: target, R: target.R, dir: Math.atan2(t.vy, t.vx), cone: 1.3, flesh: loss });
     target.iframes = 0.8;
     if (owner) owner.extracted += loss;
   }
@@ -1167,14 +1189,16 @@ class Game {
     }
     if (sA < sB) {
       // smaller spears bigger: extract exactly A.scales from B
-      const loss = Math.min(sB, sA);
+      const loss = Math.min(sB, Math.max(sA, Math.round(sB * NIBBLE_PCT)));   // a nibble takes at least NIBBLE_PCT of a big fish
       B.flash = 0.3;
       this.text(B.x, B.y - B.R * 2, `-${loss}`, '#ff6a5a', 22 + Math.min(16, loss * 0.5), 1.2);
       if (involvesPlayer) { this.hitStop = Math.max(this.hitStop, 0.08); this.shake(9); }
       if (A.bot) A.bot.onStrike(B);
       if (sB - loss <= 0) { this.kill(B, A, 'speared'); return; }
       B.loseScales(loss);
-      this.dropOrbs(bel.x, bel.y, loss, B.hue);
+      // scales spill out of the wounded side (belly normal), wider for bigger fish
+      const bn = B.bellyNormal();
+      this.dropOrbs(bel.x + bn.x * bel.r, bel.y + bn.y * bel.r, loss, B.hue, { from: B, R: B.R, dir: Math.atan2(bn.y, bn.x), cone: 1.1, flesh: loss });
       A.extracted += loss;
       B.iframes = 1.0;
       B.vx += Math.cos(B.angle) * 290; B.vy += Math.sin(B.angle) * 290;   // escape boost
@@ -1247,6 +1271,7 @@ class Game {
           const d = Math.sqrt(d2) || 1, f = 1 - d / w.r;
           it.x += (-dy / d) * 55 * f * dt; it.y += (dx / d) * 55 * f * dt;
         }
+        if (it.spill) it.age += dt;
         if (it.vx || it.vy) { const k = Math.exp(-3 * dt); it.vx *= k; it.vy *= k; it.x += it.vx * dt; it.y += it.vy * dt; }
       }
     }
@@ -1261,7 +1286,7 @@ class Game {
         if (it.dead) continue;
         const dx = m.x - it.x, dy = m.y - it.y, d2 = dx * dx + dy * dy;
         if (d2 < (eatR + it.size) ** 2) {
-          if (it.kind === 'orb' && it.age < 0.35) continue; // let the burst spread a little first
+          if ((it.kind === 'orb' || it.spill) && (it.age < 0.55 || (it.from === f && it.age < 2))) continue; // let the spill spread; victim can't re-swallow it at once
           it.dead = true;
           if (it.kind === 'orb') {
             f.gainScales(it.value);
@@ -1271,7 +1296,7 @@ class Game {
             f.addProgress(it.value);
             if (f.isPlayer) { this.emit(it.x, it.y, 0, 0, 0.3, it.size * 3, it.h, 100, 70, 'glow', 0, 0); this.emit(it.x, it.y, 0, 0, 0.3, it.size, it.h, 100, 80, 'ring', 0, 60); }
           }
-        } else if (d2 < magR * magR && (it.kind !== 'orb' || it.age > 0.25)) {
+        } else if (d2 < magR * magR && ((it.kind !== 'orb' && !it.spill) || (it.age > 0.45 && (it.from !== f || it.age > 2)))) {
           const d = Math.sqrt(d2) || 1, pull = (1 - d / magR) * 520 * dt;
           it.x += dx / d * pull; it.y += dy / d * pull;
         }
