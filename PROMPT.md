@@ -28,7 +28,7 @@ You are a spear-nosed fish in a glowing night ocean full of other fish. The ocea
 
 ## Food & growth
 
-- **Plankton:** keep about 3600 alive, refilling up to 25 per frame.
+- **Plankton:** keep about 1800 alive (slither.io-style: fewer, chunkier pellets; values below are ×2 so total food is unchanged), refilling up to 25 per frame. Spills and death drops use at most 48 pellets/orbs each, merging values above that.
   - Many hues: cyan, teal, green, pink, magenta, violet, lime, gold.
   - Values: most are worth 1, 18% are bigger and worth 2, and 28% of spawns are **gold rich plankton worth 3**, placed inside the whirlpool.
   - Look: a glowing dot with a bright core and 4 small rotating tendrils, pulsing gently. **Pre-render it as sprites** (hue rounded to 10, 8 rotation frames) so each plankton costs a single `drawImage`. Per-plankton path drawing was too slow.
@@ -54,13 +54,13 @@ You are a spear-nosed fish in a glowing night ocean full of other fish. The ocea
 
 | Scales | Tier | Speed | Turn (rad/s) | Knockback | Snout length (×R) | Look |
 |---|---|---|---|---|---|---|
-| 0–9 | 1 · Minnow Spear | 175 | 5.4 | 1.0 | 2.5 | Bright, small, forked tail |
-| 10–24 | 2 · Reef Marlin | 160 | 3.9 | 1.12 | 2.75 | Sail fin (opens wider while dashing), dark vertical bars |
-| 25–49 | 3 · Ocean Swordfish | 148 | 2.8 | 1.4 | 3.05 | Steel-toned body, crescent tail, long flat bill |
-| 50+ | 4 · Abyssal Leviathan | 136 | 2.0 | 1.6 | 2.6 | Dark body, bioluminescent aura and spots, glowing spear tip |
+| 0–9 | 1 · Minnow Spear | 175 | 7.0 | 1.0 | 2.5 | Bright, small, forked tail |
+| 10–24 | 2 · Reef Marlin | 160 | 5.6 | 1.12 | 2.75 | Sail fin (opens wider while dashing), dark vertical bars |
+| 25–49 | 3 · Ocean Swordfish | 148 | 4.6 | 1.4 | 3.05 | Steel-toned body, crescent tail, long flat bill |
+| 50+ | 4 · Abyssal Leviathan | 136 | 3.8 | 1.6 | 2.6 | Dark body, bioluminescent aura and spots, glowing spear tip |
 
 - **Pace:** unhurried, like slither.io. Speeds are in px/s, and velocity eases toward the target at a rate of 3.2/s. Knockback impulses: about 250 for a body hit, 520 for a clash, a 290 escape boost after a belly hit, and a 320 push from a torpedo hit.
-- **Giants are slower.** Let `giant = clamp(1 − (scales − 50)/500, 0.55, 1)`. Multiply turn rate by `giant` and speed by `0.85 + 0.15 × giant`.
+- **Bigger is faster.** Let `giant = clamp(1 − (scales − 50)/500, 0.55, 1)`. Turn rate × `max(0.7, giant)` (× 0.9 while boosting). Cruise speed × `(0.85 + 0.15 × giant) × min(2.5, 1 + (R−12)×0.008)`, boost × `2.1 × min(3.5, 1 + (R−12)×0.012)`, so big fish out-swim small ones and a boosting giant crosses the screen as fast as a boosting minnow.
 - Every fish has:
   - A swimming tail wag and fluttering pectoral fins.
   - A body texture of overlapping scale arcs (free edge toward the tail, with a dark line plus a light offset line; skipped when the fish is tiny on screen), and an iridescent sheen band sweeping along the body.
@@ -75,8 +75,8 @@ Compute hitboxes in world space every frame from position, angle and current R. 
 
 | Part | Local geometry |
 |---|---|
-| Spear | Base `(1.1R, 0)` to tip `(snout×R, 0)`. Only the **front 55%** (mid point to tip) strikes. |
-| **Belly weakspot** | Circle at `(0, +0.3R)`, radius `0.42R`, on one side of the body |
+| Spear | Base `(1.1R, 0)` to tip `(snout×R, 0)`. Only the **sharp point** (last 12% of the spear) can wound a belly; the front 55% (mid point to tip) knocks back on armored body. |
+| **Belly weakspot** | The drawn belly patch: ellipse at `(0, +0.32R)`, radii `0.42R × 0.24R` (+10% leniency), on one side of the body. Only counts when the spear points **into the belly side** (dot(spear dir, belly normal) < −0.25): a stab through the back, head or tail never wounds, and a spear tip is never allowed to sink into a body (it is pushed back out). |
 | Armored body | Circles `(0.75, 0, 0.55)`, `(0, 0, 0.72)`, `(−0.8, 0, 0.5)`, `(−1.35, 0, 0.32)`, in units of R |
 | Mouth | `(1.0R, 0)` |
 
@@ -87,14 +87,14 @@ For each nearby pair, found with a spatial hash, check both directions:
    - `A.scales > B.scales`: **B dies instantly**, and all its scales burst out as orbs.
    - Equal scales, or A has 0 scales: both fish get a heavy knockback ("CLASH!") and nobody dies.
 2. **A's spear hits B's armored body, or the spears cross:** no damage. Elastic knockback split by mass (mass = R²) and multiplied by the attacker's tier knockback, so bigger fish push smaller ones farther. Add sparks and a ripple ring, and a 0.22 s cooldown.
-3. Overlapping body centers are pushed apart softly.
+3. **Fish are solid.** Body circles vs body circles, and each fish's whole spear (base → tip) vs the other's body circles, are pushed apart by mass with the approaching velocity removed: nothing swims through a body or a spear shaft. The only exception is a spear point that is stabbing into the belly patch from the belly side (so belly strikes stay possible).
 
 Kills add an entry to the kill feed and give the killer credit for kills and scales extracted. A dead fish also drops a little plankton.
 
 ## Torpedoes
 
 - Keep about **30 idle torpedoes** on the map, spawning one every 2.2 s away from rocks.
-  - Values and spawn weights: 2 (30), 5 (25), 10 (20), 18 (12), 30 (9), 45 (5), 80 (3).
+  - Values and spawn weights: 5 (30), 10 (25), 15 (20), 20 (15), 25 (10). Kept small on purpose: a torpedo trims a big fish so its spilled scales feed the small fish, instead of one-shotting almost anything.
   - Look: a metallic capsule with a red warhead, a yellow stripe and fins. Its size scales with value, and the number is printed on it.
 - **IDLE:** bobs gently inside a pulsing ring: **green if the player can tow it, red if not**. It never explodes.
 - **TOWED:** a fish with no torpedo that touches one with `value ≤ scales` hooks it to its tail with a glowing rope tether.
@@ -112,10 +112,10 @@ Kills add an entry to the kill feed and give the killer credit for kills and sca
 
 - **Mouse:** the fish turns toward the cursor at its tier's turn rate. Speed depends on cursor distance, with a minimum of 18%.
 - **Boost:** **hold the left mouse button** (slither.io-style) or Shift for **×2.1 speed**. Boosting kicks in almost instantly: velocity eases toward the target at 7/s instead of 3.2/s. **There is no stamina bar: boosting burns your own mass.**
-  - Boosting burns `0.8 + scales×0.01` scales per second (about 0.7 per second at 20 scales): progress first, then whole scales. This can drop you a tier, and you lose a towed torpedo if your scales fall below its value.
+  - No time limit: boost lasts as long as you hold it. It burns `2 + R×0.04` plankton-progress points per second (≈2.8/s small, ≈7.3/s at 300 scales), always well below what a fish eats while foraging, so it costs food rather than draining scales fast: progress first, then whole scales. This can drop you a tier, and you lose a towed torpedo if your scales fall below its value.
   - You can only boost while `scales + progress/cost > 2`, so a fresh fish has to eat before it has anything to boost with.
-  - About 60% of the burnt mass falls behind as a trail of plankton in the fish's color (value 1 each, one per 1.6 progress burnt), which other fish can chase and eat.
-  - The HUD's BOOST bar shows the reserve as `clamp((mass − 2)/12, 0, 1)` and the text says "eat more first", "costs scales", or "BOOSTING −X scales/s". Bots use the same reserve value to decide when they can afford to boost.
+  - All of the burnt plankton trickles out behind the tail as ordinary small pellets in the fish's color (value 2 each, ≈1–2 per second), which other fish can chase and eat. The booster can't re-eat its own trail for 2 s.
+  - The HUD shows a BOOST panel above the minimap (status + "−X plankton/s" + current scale progress) and the bottom bar's reserve `clamp((mass − 2)/12, 0, 1)`. Bots use the same reserve value to decide when they can afford to boost.
   - Boost effects should look like real water, not neon:
     - **V-shaped Kelvin wake:** record the tail path every 0.03 s while boosting and keep 1.1 s of it. Draw two pale arms offset sideways by `0.35R + age × (70 + 0.6R)`, so the older a point is, the wider the V. Fade alpha and width with age, and use butt line caps (round caps show dots where segments overlap).
     - Add a soft band of churned water along the center line for 0.6 s.
@@ -175,7 +175,7 @@ Steering always looks ahead to avoid rocks and is pushed away from the arena wal
   - Bubble trails, plus extra glow while dashing.
   - Additive-blended particles, capped at about 1500.
 - **Camera:** smooth follow, zooming out as you grow: `zoom = base / (1 + (R − 12) × 0.012)`, where `base = clamp(min(w, h)/820, 0.55, 1.35)`.
-- **Spawn:** the player starts with **3 scales** (so a value-2 torpedo is usable immediately) and 2 s of spawn protection.
+- **Spawn:** the player starts with **3 scales** (eat a little to reach 5 and tow the smallest torpedo) and 2 s of spawn protection.
 - **Death screen:**
   - Appears about 1.3 s after death, while the camera follows the killer.
   - Title: "YOU WERE SPEARED" or "YOU WERE TORPEDOED", plus the killer's name.
