@@ -168,6 +168,7 @@ const TORPEDO_TARGET = 60;          // idle torpedoes on the whole map (~0.4x th
 // Room capacity like other .io games: at most MAX_FISH fish (players + bots) in one arena.
 // Bots fill every free slot and a dead bot is replaced, but the room never goes above the cap.
 const MAX_FISH = 80;
+const DUMB_BOT_CHANCE = 0.2;                // ~1 bot in 5 is a slow, short-sighted "easy" bot
 const BOT_COUNT = MAX_FISH - 1;                  // one slot kept for the player
 const TORPEDO_SPEED = 680;
 const TORPEDO_RANGE = 650;
@@ -693,7 +694,12 @@ class BotController {
   constructor(fish, game) {
     this.f = fish; this.g = game; fish.bot = this;
     this.t = rand(0, 0.3); this.goalX = fish.x; this.goalY = fish.y; this.dash = false;
-    this.aggro = rand(0.45, 1.1); this.reaction = rand(0.12, 0.26); this.aimErr = rand(0.0, 0.12);
+    // a few bots are "dumb" (easy prey for the player): slow to react, short-sighted, timid,
+    // bad aim, never dodge torpedoes or guard their belly, and don't sprint away
+    this.dumb = Math.random() < DUMB_BOT_CHANCE;
+    if (this.dumb) { this.aggro = rand(0.15, 0.4); this.reaction = rand(0.5, 0.9); this.aimErr = rand(0.3, 0.5); }
+    else { this.aggro = rand(0.45, 1.1); this.reaction = rand(0.12, 0.26); this.aimErr = rand(0.0, 0.12); }
+    this.sight = this.dumb ? 360 : 760;   // how far it notices other fish
     this.wanderA = rand(0, TAU); this.retreatT = 0; this.fleeFrom = null; this.near = []; this.items = [];
     this.mode = 'forage';
   }
@@ -735,12 +741,13 @@ class BotController {
   }
   think() {
     const f = this.f, g = this.g;
-    const near = g.fishGrid.query(f.x, f.y, 760, this.near);
+    const dumb = this.dumb, sight = this.sight;
+    const near = g.fishGrid.query(f.x, f.y, sight, this.near);
     let threat = null, threatD = 1e9, prey = null, preyS = 0, belly = null, bellyS = 0, bellyThreat = null, shooter = null;
     for (const o of near) {
       if (o === f || !o.alive) continue;
       const dx = o.x - f.x, dy = o.y - f.y, d = Math.hypot(dx, dy) || 1;
-      if (d > 760) continue;
+      if (d > sight) continue;
       const ox = Math.cos(o.angle), oy = Math.sin(o.angle);
       const oFacing = (-dx * ox - dy * oy) / d; // how much o points at me
       // bigger fish hunting me
@@ -772,8 +779,8 @@ class BotController {
       }
     }
     this.dash = false;
-    // 1) dodge incoming torpedoes
-    for (const t of g.torpedoes) {
+    // 1) dodge incoming torpedoes (dumb bots don't)
+    if (!dumb) for (const t of g.torpedoes) {
       if (t.state !== 'FIRED' || t.owner === f) continue;
       const dx = f.x - t.x, dy = f.y - t.y; if (dx * dx + dy * dy > 480 * 480) continue;
       const sp = Math.hypot(t.vx, t.vy) || 1;
@@ -802,15 +809,15 @@ class BotController {
       const side = angDiff(runFrom.angle, Math.atan2(-ay, -ax)) > 0 ? 1 : -1;
       const a = Math.atan2(ay, ax) + side * 0.5;
       this.setGoal(f.x + Math.cos(a) * 400, f.y + Math.sin(a) * 400);
-      this.dash = d < 280 && f.fuel > 0.15;
+      this.dash = !dumb && d < 280 && f.fuel > 0.15;
       return;
     }
     if (this.retreatT > 0 && this.fleeFrom && this.fleeFrom.alive) {
       const ax = f.x - this.fleeFrom.x, ay = f.y - this.fleeFrom.y, d = Math.hypot(ax, ay) || 1;
-      this.setGoal(f.x + ax / d * 400, f.y + ay / d * 400); this.dash = f.fuel > 0.2; return;
+      this.setGoal(f.x + ax / d * 400, f.y + ay / d * 400); this.dash = !dumb && f.fuel > 0.2; return;
     }
-    // 4) big fish turns its spear to face a belly-striker
-    if (bellyThreat) { this.setGoal(bellyThreat.x, bellyThreat.y); this.dash = false; return; }
+    // 4) big fish turns its spear to face a belly-striker (dumb bots leave their belly open)
+    if (bellyThreat && !dumb) { this.setGoal(bellyThreat.x, bellyThreat.y); this.dash = false; return; }
     // 5) torpedo in tow: line up on the most valuable target in range
     if (f.towed) {
       let best = null, bs = 0;

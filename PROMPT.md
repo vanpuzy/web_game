@@ -134,6 +134,7 @@ Kills add an entry to the kill feed and give the killer credit for kills and sca
 - Starting sizes: 40% at 0–9, 28% at 10–24, 15% at 25–49, 7% at 50–110, and **10% giants at 160–340**.
 - A dead bot respawns after 2–4.5 s, away from the player and from big fish. Respawn sizes: 55% at 0–8, 27% at 10–24, 13% at 25–60, and 5% giants at 150–280.
 - Each bot gets a fun name, a skin color and its own aggression and reaction time.
+- **Dumb bots (`DUMB_BOT_CHANCE = 0.2`, rolled at each spawn):** easy prey for the player. Aggression 0.15–0.4, reaction 0.5–0.9 s, aim error 0.3–0.5, sight 360 px instead of 760. They never dodge torpedoes, never turn to guard their belly and never boost to flee. In a 3-min sim they died about 1.4× as often and killed about 4× less than normal bots.
 
 Each bot re-plans every 0.12–0.26 s, taking the first behavior that applies:
 
