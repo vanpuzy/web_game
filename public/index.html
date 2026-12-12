@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Spearfish.io: Scale & Torpedo</title>
+<meta name="claude:search" content="A top-down .io-style arena game where you play a spear-nosed fish in a glowing ocean. Eat plankton to grow and level up without limit (pick one of four body styles), spear the glowing belly weak spot of rival fish, and tow numbered torpedoes to fire at enemies. Online multiplayer: a Node.js server runs the game and every player shares the same ocean. Features a slither.io-style 14000 px arena with up to 80 fish per room, a whirlpool, coral rocks, a leaderboard, minimap and touch controls.">
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#021422;font-family:"Segoe UI",system-ui,-apple-system,Roboto,sans-serif;color:#e8f7ff;user-select:none;-webkit-user-select:none;touch-action:none;-webkit-tap-highlight-color:transparent}
+  canvas{display:block;position:fixed;inset:0;width:100%;height:100%;cursor:crosshair}
+  .overlay{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;z-index:10;background:radial-gradient(ellipse at center,rgba(2,24,48,.15),rgba(1,8,20,.7));transition:opacity .35s}
+  .overlay.hidden{opacity:0;pointer-events:none}
+  .panel{max-height:96vh;overflow-y:auto;box-sizing:border-box;width:min(580px,95vw);padding:28px 28px 22px;border-radius:22px;background:linear-gradient(160deg,rgba(10,50,80,.78),rgba(4,20,40,.86));border:1px solid rgba(120,220,255,.25);box-shadow:0 20px 60px rgba(0,0,0,.5),inset 0 0 40px rgba(60,200,255,.07);backdrop-filter:blur(6px);text-align:center}
+  h1{margin:0;font-size:clamp(34px,8vw,50px);letter-spacing:1px;font-weight:900;background:linear-gradient(180deg,#bff6ff,#3fd0ff 55%,#1a7fd0);-webkit-background-clip:text;background-clip:text;color:transparent;filter:drop-shadow(0 0 14px rgba(70,200,255,.45))}
+  h1 span{font-size:.55em;opacity:.85}
+  .sub{margin:2px 0 18px;font-weight:700;letter-spacing:4px;font-size:13px;color:#ffb36b;text-transform:uppercase}
+  input{width:100%;box-sizing:border-box;padding:12px 14px;border-radius:12px;border:1px solid rgba(120,220,255,.3);background:rgba(0,15,30,.6);color:#fff;font-size:17px;text-align:center;outline:none}
+  input:focus{border-color:#5fe0ff;box-shadow:0 0 0 3px rgba(80,210,255,.2)}
+  .skins{display:flex;justify-content:center;gap:9px;margin:14px 0 18px;flex-wrap:wrap}
+  .sw{width:30px;height:30px;border-radius:50%;cursor:pointer;border:3px solid transparent;box-shadow:0 0 10px rgba(0,0,0,.4);transition:transform .12s}
+  .sw:hover{transform:scale(1.12)}
+  .stlabel{margin:-4px 0 6px;font-size:12px;font-weight:700;letter-spacing:2px;color:#7fc9e6;text-transform:uppercase}
+  .styles{display:grid;grid-template-columns:repeat(7,1fr);gap:5px;margin:0 0 16px}
+  @media (max-width:560px){.styles{grid-template-columns:repeat(5,1fr)}}
+  .stc{padding:2px 1px 4px;border-radius:10px;font-size:10.5px;white-space:nowrap;overflow:hidden;font-weight:700;cursor:pointer;color:#bfefff;background:rgba(120,220,255,.08);border:1px solid rgba(120,220,255,.2);transition:transform .1s}
+  .stc:hover{transform:translateY(-2px);background:rgba(120,220,255,.16)}
+  .stc canvas{display:block;position:static;inset:auto;width:100%;height:38px;cursor:pointer;pointer-events:none}
+  .stc.sel{background:rgba(120,220,255,.3);color:#fff;border-color:#bff6ff;box-shadow:0 0 12px rgba(120,230,255,.35)}
+  .sw.sel{border-color:#fff;transform:scale(1.18);box-shadow:0 0 16px currentColor}
+  .btn{width:100%;padding:15px;border:none;border-radius:14px;font-size:22px;font-weight:900;letter-spacing:2px;color:#03223a;cursor:pointer;background:linear-gradient(180deg,#8cf5ff,#29c4ff);box-shadow:0 6px 0 #1179b0,0 10px 30px rgba(40,190,255,.45);transition:transform .08s}
+  .btn:active{transform:translateY(4px);box-shadow:0 2px 0 #1179b0}
+  .btn.alt{margin-top:10px;font-size:14px;padding:10px;background:rgba(120,220,255,.12);color:#bfefff;box-shadow:none;border:1px solid rgba(120,220,255,.25)}
+  .tips{margin-top:16px;font-size:12.5px;line-height:1.65;color:#9fcbe0;text-align:left}
+  .tips b{color:#ffd28a}
+  .stats{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;margin:16px 0 18px}
+  .stat{background:rgba(0,20,40,.55);border:1px solid rgba(120,220,255,.18);border-radius:12px;padding:10px 4px}
+  .stat .v{font-size:26px;font-weight:900;color:#7fe7ff}
+  .stat .l{font-size:11px;color:#9fc3d6;text-transform:uppercase;letter-spacing:1px}
+  #deathTitle{font-size:30px;font-weight:900;color:#ff8a7a;margin:0}
+  #deathBy{color:#cfe6f2;margin-top:4px;font-size:14px}
+  #touchUI{position:fixed;right:0;bottom:0;z-index:5;display:none;pointer-events:none}
+  .tbtn{position:fixed;border-radius:50%;display:flex;align-items:center;justify-content:center;font-weight:900;color:#fff;pointer-events:auto;border:2px solid rgba(255,255,255,.35);text-shadow:0 1px 3px rgba(0,0,0,.6);touch-action:none}
+  #btnFire{right:22px;bottom:30px;width:92px;height:92px;font-size:15px;background:radial-gradient(circle at 40% 35%,rgba(255,150,90,.85),rgba(200,60,30,.7))}
+  #btnDash{right:128px;bottom:24px;width:72px;height:72px;font-size:13px;background:radial-gradient(circle at 40% 35%,rgba(110,220,255,.85),rgba(20,110,200,.7))}
+  .tbtn.on{filter:brightness(1.4);transform:scale(.94)}
+  #muteBtn{position:fixed;left:12px;bottom:12px;z-index:20;width:40px;height:40px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:19px;cursor:pointer;user-select:none;-webkit-user-select:none;touch-action:none;
+    background:rgba(3,20,38,.62);border:1px solid rgba(120,220,255,.25);opacity:.75}
+  #muteBtn:hover{opacity:1}
+  .tbtn{flex-direction:column;line-height:1.1;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;transition:opacity .15s,filter .15s}
+  .tbtn small{font-size:10px;font-weight:700;opacity:.9;margin-top:2px;white-space:nowrap}
+  .tbtn.off{opacity:.42;filter:grayscale(.75)}
+  .tbtn.off.on{filter:grayscale(.75) brightness(1.2)}
+  #btnDash::before{content:'';position:absolute;inset:-7px;border-radius:50%;pointer-events:none;
+    background:conic-gradient(#7fe3ff var(--fuel,0deg),rgba(255,255,255,.12) 0);
+    -webkit-mask:radial-gradient(closest-side,transparent calc(100% - 5px),#000 calc(100% - 4px));
+    mask:radial-gradient(closest-side,transparent calc(100% - 5px),#000 calc(100% - 4px))}
+  #btnDash.on::before{background:conic-gradient(#ffb36b var(--fuel,0deg),rgba(255,255,255,.12) 0)}
+  #net{position:fixed;left:50%;top:12px;transform:translateX(-50%);z-index:30;display:none;padding:8px 16px;border-radius:12px;font-size:13px;font-weight:700;
+    background:rgba(60,20,10,.85);border:1px solid rgba(255,150,120,.45);color:#ffd9c9}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div id="menu" class="overlay">
+  <div class="panel">
+    <h1>Spearfish<span>.io</span></h1>
+    <div class="sub">Scale &amp; Torpedo</div>
+    <input id="nameInput" maxlength="16" placeholder="Enter your name" autocomplete="off">
+    <div class="skins" id="skins"></div>
+    <div class="stlabel">Choose your fish</div>
+    <div class="styles" id="styles"></div>
+    <button class="btn" id="playBtn">PLAY</button>
+    <div class="tips">
+      🐟 Eat <b>plankton</b> to grow. ~5 plankton = <b>+1 Scale</b> (more as you grow). Gold plankton swirl in the whirlpool.<br>
+      🗡️ Spear the <b>glowing belly</b> of other fish. Bigger fish: you steal your scales' worth. Smaller fish: they're done.<br>
+      🚀 Swim over a <b>torpedo</b> with value ≤ your scales to tow it. <b>Right-click / Space</b> fires it.<br>
+      💨 <b>Hold left mouse / Shift</b> to boost: it burns your own scales, so eat first. Keep your own belly away from spears.
+    </div>
+  </div>
+</div>
+
+<div id="death" class="overlay hidden">
+  <div class="panel">
+    <p id="deathTitle">YOU WERE SPEARED</p>
+    <div id="deathBy"></div>
+    <div class="stats">
+      <div class="stat"><div class="v" id="stPeak">0</div><div class="l">Peak Scales</div></div>
+      <div class="stat"><div class="v" id="stKills">0</div><div class="l">Fish Eliminated</div></div>
+      <div class="stat"><div class="v" id="stExtract">0</div><div class="l">Scales Extracted</div></div>
+    </div>
+    <button class="btn" id="againBtn">PLAY AGAIN</button>
+    <button class="btn alt" id="menuBtn">Change name / skin</button>
+  </div>
+</div>
+
+<div id="net"></div>
+<div id="muteBtn" role="button" aria-label="Toggle sound">🔊</div>
+<div id="touchUI">
+  <div class="tbtn" id="btnDash">BOOST</div>
+  <div class="tbtn" id="btnFire">FIRE</div>
+</div>
+
+
+<script type="module" src="client.js"></script>
+</body>
+</html>
