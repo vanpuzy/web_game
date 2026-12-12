@@ -1,0 +1,289 @@
+// One game room = one worker thread (so every room gets its own CPU core).
+// It runs the authoritative 60 Hz simulation and builds each client's snapshot; the main thread
+// (server/index.js) owns the sockets and only forwards bytes.
+//
+// main -> worker   ['join', cid] · ['msg', cid, obj] · ['leave', cid] · ['slow', cid, bool]
+// worker -> main   { t: 'out', l: [cid, data, cid, data, ...] }   data = JSON string or ArrayBuffer (transferred)
+//                  { t: 'award', cid, peak, kills, secs, name, style, how, by }   a life ended (death or disconnect): stars + history
+//                  { t: 'stats', ... }                             once a second
+import { parentPort, workerData } from 'node:worker_threads';
+import { performance } from 'node:perf_hooks';
+import {
+  World, WORLD, STYLES, TAU, clamp, sanitizeName,
+  NET, MSG_SNAP, FISH_BYTES, TORP_BYTES, ADD_BYTES, MOVE_BYTES, GONE_BYTES, SNAP_HEADER,
+  qAng16, qAng8, qHue, qPos, qStamina,
+} from '../public/shared.js';
+
+const STEP = 1 / NET.TICK_HZ;
+const ROOM_ID = workerData.id;
+
+/* ---------------- outbox: everything for the main thread, flushed once per loop ---------------- */
+let out = [], transfer = [];
+function sendRaw(c, str) { out.push(c.id, str); }
+function send(c, obj) { out.push(c.id, JSON.stringify(obj)); }
+function sendBin(c, buf) { out.push(c.id, buf); transfer.push(buf); }
+function flush() {
+  if (!out.length) return;
+  parentPort.postMessage({ t: 'out', l: out }, transfer);
+  out = []; transfer = [];
+}
+
+class Room {
+  constructor(id) {
+    this.id = id;
+    this.world = new World();
+    this.clients = new Map();          // cid -> client state
+    this.tick = 0;
+    this.stepMs = 0; this.snapMs = 0; this.ticks = 0;
+    this.welcome = JSON.stringify({
+      t: 'welcome', room: this.id, world: WORLD, whirl: { x: this.world.whirl.x, y: this.world.whirl.y, r: this.world.whirl.r },
+      rocks: this.world.rocks.map(r => [Math.round(r.x), Math.round(r.y), Math.round(r.r), r.seed]), tick: NET.TICK_HZ, snapEvery: NET.SNAP_EVERY,
+    });
+  }
+  addClient(cid) {
+    const c = {
+      id: cid, fish: null, lastFishId: 0, spectate: null, attract: null, joinedOnce: false, slow: false,
+      hw: 1400, hh: 800, camX: undefined, camY: undefined,
+      cells: new Map(), mark: 0, parts: [], names: new Map(), stamp: 0, tmpFish: [],
+    };
+    this.clients.set(cid, c);
+    sendRaw(c, this.welcome);
+  }
+  // a life is over (killed, or left while alive): the main thread turns it into stars for the account
+  award(c, f, how, by) {
+    parentPort.postMessage({ t: 'award', cid: c.id, peak: f.peak, kills: f.kills, secs: Math.max(0, this.world.time - f.born), name: f.name, style: f.style, how, by });
+  }
+  removeClient(cid) {
+    const c = this.clients.get(cid); if (!c) return;
+    if (c.fish && c.fish.alive) { this.award(c, c.fish, 'left', ''); this.world.removeHuman(c.fish); }
+    if (c.fish) c.fish.client = null;
+    this.clients.delete(cid);
+  }
+  // the fish a client's camera follows: its own, its killer while spectating, otherwise (menu) one of the biggest
+  focus(c) {
+    const w = this.world;
+    if (c.fish && c.fish.alive) return c.fish;
+    if (c.spectate && c.spectate.alive) return c.spectate;
+    if (!c.joinedOnce) {
+      if (!c.attract || !c.attract.alive || Math.random() < 0.0005) {
+        const big = w.fish.filter(f => f.alive).sort((a, b) => b.scales - a.scales);
+        c.attract = big[Math.floor(Math.random() * Math.min(4, big.length))] || null;
+      }
+      return c.attract;
+    }
+    return null;
+  }
+  step() {
+    const t0 = performance.now(), w = this.world;
+    w.update(STEP);
+    this.tick++; this.ticks++;
+    // humans that died this tick: death screen + spectate the killer
+    for (const d of w.deaths) {
+      const c = d.fish.client; if (!c) continue;
+      this.award(c, d.fish, d.how, d.killer ? d.killer.name : '');
+      c.fish = null; c.spectate = d.killer && d.killer.alive ? d.killer : null;
+      c.camX = d.fish.x; c.camY = d.fish.y;
+      send(c, { t: 'died', how: d.how, by: d.killer ? d.killer.name : '', bys: d.killer ? d.killer.scales : 0,
+        peak: d.fish.peak, kills: d.fish.kills, ext: d.fish.extracted, k: d.killer ? d.killer.id : 0 });
+    }
+    w.deaths.length = 0;
+    const t1 = performance.now();
+    if (this.tick % NET.SNAP_EVERY === 0) {
+      // all JSON for one client this frame goes out as a single message (fewer socket writes): see snapshot()
+      const kf = w.feed.length ? JSON.stringify({ t: 'kf', l: w.feed }) : null; w.feed.length = 0;
+      const lb = this.tick % 30 === 0 ? this.leaderboard() : null;
+      for (const c of this.clients.values()) {
+        const parts = c.parts; parts.length = 0;
+        if (kf) parts.push(kf);
+        if (lb) parts.push(JSON.stringify({ ...lb, me: c.fish && c.fish.alive ? lb._rank.get(c.fish) || 0 : 0, _rank: undefined }));
+        this.snapshot(c, parts);
+      }
+      w.events.length = 0;
+    }
+    const t2 = performance.now();
+    this.stepMs += (t1 - t0); this.snapMs += (t2 - t1);
+  }
+  leaderboard() {
+    const w = this.world;
+    const sorted = w.fish.filter(f => f.alive).sort((a, b) => b.scales - a.scales || b.progress - a.progress);
+    const _rank = new Map(); sorted.forEach((f, i) => _rank.set(f, i + 1));
+    return {
+      t: 'lb', n: sorted.length, h: w.humanCount(), _rank,
+      top: sorted.slice(0, 10).map(f => [f.id, f.name, f.scales, f.level, f.isPlayer ? 1 : 0]),
+      mm: {
+        f: sorted.slice(0, 5).map(f => [Math.round(f.x), Math.round(f.y)]),
+        t: w.torpedoes.filter(t => t.state === 'IDLE').map(t => [Math.round(t.x / 10), Math.round(t.y / 10), t.value]),
+      },
+    };
+  }
+  // build one client's view of the world (binary), preceded by one JSON message holding its
+  // kill feed / leaderboard (parts), new fish names and visible events; several are batched as {t:'b', l:[...]}
+  snapshot(c, parts) {
+    if (c.slow) return;                 // its socket is backed up: skip this frame, deltas stay consistent
+    const w = this.world, me = c.fish && c.fish.alive ? c.fish : null;
+    const foc = this.focus(c);
+    if (foc) { c.camX = foc.x; c.camY = foc.y; }
+    const cx = c.camX ?? WORLD.w / 2, cy = c.camY ?? WORLD.h / 2;
+    const hw = clamp(c.hw || 1400, 300, 3600), hh = clamp(c.hh || 800, 300, 2400);
+    // fish in view (its glow / spear reach ~4R past the centre)
+    const fishList = [];
+    w.fishGrid.query(cx, cy, Math.max(hw, hh) + w.maxR * 4 + 50, c.tmpFish);
+    for (const f of c.tmpFish) if (f.alive && Math.abs(f.x - cx) < hw + f.R * 4 && Math.abs(f.y - cy) < hh + f.R * 4) fishList.push(f);
+    if (me && !fishList.includes(me)) fishList.push(me);
+    // names of fish this client hasn't seen yet
+    const names = [];
+    for (const f of fishList) if (c.names.get(f.id) !== f) { c.names.set(f.id, f); names.push([f.id, f.name, f.isPlayer ? 1 : 0]); }
+    if (names.length) parts.push(JSON.stringify({ t: 'names', l: names }));
+    // torpedoes in view
+    const torps = [];
+    for (const t of w.torpedoes) if (!t.dead && Math.abs(t.x - cx) < hw + 200 && Math.abs(t.y - cy) < hh + 200) torps.push(t);
+    // items: delta against what this client already has, one grid cell at a time.
+    // A cell whose change counter (itemGrid.ver) matches what the client last saw is skipped without
+    // touching its items, so the mostly resting food costs ~nothing per snapshot.
+    const stamp = ++c.stamp, adds = [], moves = [], gone = [];
+    const g = w.itemGrid, ix = hw + 60, iy = hh + 60;
+    const x0 = Math.max(0, Math.floor((cx - ix) * g.inv)), x1 = Math.min(g.cols - 1, Math.floor((cx + ix) * g.inv));
+    const y0 = Math.max(0, Math.floor((cy - iy) * g.inv)), y1 = Math.min(g.rows - 1, Math.floor((cy + iy) * g.inv));
+    for (let gx = x0; gx <= x1; gx++) for (let gy = y0; gy <= y1; gy++) {
+      const ci = gx * g.rows + gy, ver = g.ver[ci];
+      let cs = c.cells.get(ci);
+      if (cs) { cs.s = stamp; if (cs.ver === ver) continue; }
+      else { cs = { ver: -1, s: stamp, ids: new Map() }; c.cells.set(ci, cs); }
+      const mark = ++c.mark; let full = true;
+      for (const it of g.cells[ci]) {
+        const k = cs.ids.get(it.id);
+        if (!k) {
+          if (adds.length < NET.MAX_ADDS) { adds.push(it); cs.ids.set(it.id, { x: it.x, y: it.y, m: mark }); } else full = false;
+        } else {
+          k.m = mark;
+          if (Math.abs(it.x - k.x) > NET.ITEM_MOVE_EPS || Math.abs(it.y - k.y) > NET.ITEM_MOVE_EPS) { moves.push(it); k.x = it.x; k.y = it.y; }
+        }
+      }
+      for (const [id, k] of cs.ids) if (k.m !== mark) { gone.push(id); cs.ids.delete(id); }
+      cs.ver = full ? ver : -1;          // too many new items this frame: look at this cell again next time
+    }
+    for (const [ci, cs] of c.cells) if (cs.s !== stamp) { for (const id of cs.ids.keys()) gone.push(id); c.cells.delete(ci); }
+    // an item that crossed into another cell shows up as gone (old cell) + add (new cell): send it as a move instead
+    if (gone.length && adds.length) {
+      const goneSet = new Set(gone);
+      for (let i = adds.length - 1; i >= 0; i--) if (goneSet.has(adds[i].id)) { goneSet.delete(adds[i].id); moves.push(adds[i]); adds.splice(i, 1); }
+      if (goneSet.size !== gone.length) { gone.length = 0; for (const id of goneSet) gone.push(id); }
+    }
+    // encode
+    const size = SNAP_HEADER + 2 + fishList.length * FISH_BYTES + 2 + torps.length * TORP_BYTES +
+      2 + adds.length * ADD_BYTES + 2 + moves.length * MOVE_BYTES + 2 + gone.length * GONE_BYTES;
+    const buf = new ArrayBuffer(size), v = new DataView(buf);
+    let o = 0;
+    v.setUint8(o, MSG_SNAP); o += 1;
+    v.setFloat64(o, w.time, true); o += 8;
+    v.setUint16(o, me ? me.id : 0, true); o += 2;
+    v.setFloat32(o, cx, true); o += 4; v.setFloat32(o, cy, true); o += 4;
+    v.setUint32(o, me ? me.scales : 0, true); o += 4;
+    v.setFloat32(o, me ? me.progress : 0, true); o += 4;
+    v.setUint8(o, me && me.towed ? me.towed.value : 0); o += 1;
+    v.setUint8(o, me ? qStamina(me) : 127); o += 1;
+    v.setUint16(o, fishList.length, true); o += 2;
+    for (const f of fishList) {
+      v.setUint16(o, f.id, true); v.setUint16(o + 2, qPos(f.x), true); v.setUint16(o + 4, qPos(f.y), true);
+      v.setUint16(o + 6, qAng16(f.angle), true); v.setUint16(o + 8, Math.min(65535, Math.round(f.R * NET.RQ)), true);
+      v.setUint16(o + 10, Math.min(65535, f.scales), true);
+      v.setUint8(o + 12, qHue(f.hue)); v.setUint8(o + 13, f.style);
+      v.setUint8(o + 14, (f.dashing ? 1 : 0) | (f.iframes > 0 ? 2 : 0) | (f.isPlayer ? 4 : 0));
+      v.setUint8(o + 15, clamp(Math.round(f.flash / 0.3 * 255), 0, 255));
+      o += FISH_BYTES;
+    }
+    v.setUint16(o, torps.length, true); o += 2;
+    for (const t of torps) {
+      v.setUint16(o, t.id, true); v.setUint16(o + 2, qPos(t.x), true); v.setUint16(o + 4, qPos(t.y), true);
+      v.setUint8(o + 6, qAng8(t.angle)); v.setUint8(o + 7, t.state === 'IDLE' ? 0 : t.state === 'TOWED' ? 1 : 2);
+      v.setUint8(o + 8, t.value); v.setUint16(o + 9, t.owner ? t.owner.id : 0, true);
+      o += TORP_BYTES;
+    }
+    v.setUint16(o, adds.length, true); o += 2;
+    for (const it of adds) {
+      v.setUint32(o, it.id, true); v.setUint16(o + 4, qPos(it.x), true); v.setUint16(o + 6, qPos(it.y), true);
+      const orb = it.kind === 'orb';
+      v.setUint8(o + 8, orb ? 2 : it.rich ? 1 : it.ttl ? 3 : 0);
+      v.setUint8(o + 9, qHue(it.h)); v.setUint8(o + 10, clamp(Math.round(it.size * 10), 0, 255));
+      v.setUint8(o + 11, clamp(Math.ceil(orb ? it.life - it.age : it.ttl || 0), 0, 255));
+      o += ADD_BYTES;
+    }
+    v.setUint16(o, moves.length, true); o += 2;
+    for (const it of moves) { v.setUint32(o, it.id, true); v.setUint16(o + 4, qPos(it.x), true); v.setUint16(o + 6, qPos(it.y), true); o += MOVE_BYTES; }
+    v.setUint16(o, gone.length, true); o += 2;
+    for (const id of gone) { v.setUint32(o, id, true); o += GONE_BYTES; }
+    // events this client can see (or that are addressed to it)
+    const myId = c.lastFishId, ex = hw + 400, ey = hh + 400, evs = [];
+    for (const e of w.events) {
+      if (e.to !== undefined) { if (e.to === myId) evs.push(e); }
+      else if (Math.abs(e.x - cx) < ex && Math.abs(e.y - cy) < ey) evs.push(e);
+    }
+    if (evs.length) parts.push(JSON.stringify({ t: 'ev', e: evs }));
+    if (parts.length) sendRaw(c, parts.length === 1 ? parts[0] : '{"t":"b","l":[' + parts.join(',') + ']}');
+    sendBin(c, buf);
+  }
+  // a parsed JSON message from one client (already size- and rate-limited by the main thread)
+  onMessage(c, m) {
+    const w = this.world;
+    const num = (v, def) => (typeof v === 'number' && Number.isFinite(v) ? v : def);
+    switch (m.t) {
+      case 'join': {
+        if (c.fish && c.fish.alive) return;
+        const name = sanitizeName(m.name);
+        const hue = clamp(num(m.hue, 190), 0, 360), style = clamp(Math.floor(num(m.style, 0)), 0, STYLES.length - 1);
+        const f = w.addHuman(name, hue, style);
+        f.client = c; c.fish = f; c.lastFishId = f.id; c.spectate = null; c.joinedOnce = true;
+        c.camX = f.x; c.camY = f.y;
+        send(c, { t: 'joined', id: f.id });
+        break;
+      }
+      case 'in': {
+        c.hw = clamp(num(m.hw, c.hw), 300, 3600); c.hh = clamp(num(m.hh, c.hh), 300, 2400);
+        const f = c.fish; if (!f || !f.alive) return;
+        f.ctrl.angle = num(m.a, f.ctrl.angle) % TAU;
+        f.ctrl.throttle = clamp(num(m.th, 1), 0, 1);
+        f.ctrl.dash = !!m.d;
+        f.ctrl.aim = num(m.aim, f.ctrl.angle) % TAU;
+        if (m.f) f.ctrl.fire = true;
+        break;
+      }
+      case 'view': c.hw = clamp(num(m.hw, c.hw), 300, 3600); c.hh = clamp(num(m.hh, c.hh), 300, 2400); break;
+      case 'ping': send(c, { t: 'pong', c: num(m.c, 0) }); break;
+    }
+  }
+  stats() {
+    const ticks = Math.max(1, this.ticks), s = {
+      t: 'stats', clients: this.clients.size, players: this.world.humanCount(), fish: this.world.fish.length,
+      items: this.world.itemCount, sim: +(this.stepMs / ticks).toFixed(2), send: +(this.snapMs / ticks).toFixed(2),
+    };
+    this.stepMs = this.snapMs = 0; this.ticks = 0;
+    return s;
+  }
+}
+
+const room = new Room(ROOM_ID);
+
+parentPort.on('message', msg => {
+  const [type, cid] = msg;
+  if (type === 'join') room.addClient(cid);
+  else if (type === 'leave') room.removeClient(cid);
+  else {
+    const c = room.clients.get(cid); if (!c) return;
+    if (type === 'msg') room.onMessage(c, msg[2]);
+    else if (type === 'slow') c.slow = msg[2];
+  }
+  if (type === 'join') flush();          // welcome right away
+});
+
+/* ---------------- fixed 60 Hz steps ---------------- */
+let last = performance.now(), acc = 0, statT = performance.now();
+setInterval(() => {
+  const now = performance.now();
+  acc += (now - last) / 1000; last = now;
+  let n = 0;
+  while (acc >= STEP && n < 4) { acc -= STEP; n++; room.step(); }
+  if (n === 4 && acc > STEP) acc = 0;              // overloaded: drop time rather than spiral
+  flush();
+  if (now - statT > 1000) { statT = now; parentPort.postMessage(room.stats()); }
+}, 4);
+parentPort.postMessage(room.stats());

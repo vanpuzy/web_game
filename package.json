@@ -1,10 +1,10 @@
 {
   "name": "spearfish-io",
   "version": "1.0.0",
-  "description": "Spearfish.io: Scale & Torpedo - online multiplayer",
+  "description": "Spearfish.io: Scale & Torpedo - online multiplayer (Node.js server + browser client)",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
-    "start": "node server/index.js"
+    "start": "node --env-file-if-exists=.env server/index.js",
+    "dev": "node --env-file-if-exists=.env --watch server/index.js"
   },
   "repository": {
     "type": "git",
@@ -21,5 +21,8 @@
   "private": true,
   "dependencies": {
     "ws": "^8.23.2"
+  },
+  "engines": {
+    "node": ">=22.13"
   }
 }

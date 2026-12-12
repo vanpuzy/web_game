@@ -1,0 +1,243 @@
+// Spearfish.io game server: serves the client (public/) and routes players to game rooms.
+// Every room runs in its own worker thread (server/room.js), so a machine with N cores can run ~N busy rooms;
+// this main thread only owns the HTTP / WebSocket sockets and forwards bytes.
+//   npm install && npm start          ->  http://localhost:3000
+// Env: PORT (default 3000), MAX_PLAYERS_PER_ROOM (default 150), MAX_ROOMS (default: CPU cores), LOG_EVERY (seconds, default 30),
+//      DATA_DIR (game.db, default ./data), ADMIN_TOKEN (enables POST /admin/grant; unset = disabled),
+//      PUBLIC_URL + FACEBOOK_APP_ID/SECRET and/or TIKTOK_CLIENT_KEY/SECRET (social login, see server/social.js)
+import http from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { performance } from 'node:perf_hooks';
+import { Worker } from 'node:worker_threads';
+import crypto from 'node:crypto';
+import { WebSocketServer } from 'ws';
+import { STYLES, SPECIES_PRICE, starsForRun, sanitizeName } from '../public/shared.js';
+import * as accounts from './accounts.js';
+import * as social from './social.js';
+
+const PORT = +process.env.PORT || 3000;
+const MAX_PLAYERS_PER_ROOM = +process.env.MAX_PLAYERS_PER_ROOM || 150;   // connected clients per room (fish cap stays MAX_FISH)
+const CORES = (os.availableParallelism ? os.availableParallelism() : os.cpus().length) || 1;
+const MAX_ROOMS = +process.env.MAX_ROOMS || CORES;                       // one busy room needs about one core
+const LOG_EVERY = +process.env.LOG_EVERY || 30;
+const ADMIN_TOKEN = process.env.ADMIN_TOKEN || '';
+const SLOW_BYTES = 512 * 1024;                                            // a socket with this much unsent data skips snapshots
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const PUBLIC = path.join(HERE, '..', 'public');
+
+/* ---------------- static files ---------------- */
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
+  '.png': 'image/png', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.json': 'application/json', '.webmanifest': 'application/manifest+json' };
+const server = http.createServer((req, res) => {
+  const url = new URL(req.url, 'http://x');
+  if (url.pathname === '/health') {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, cores: CORES, rooms: rooms.map(r => ({ id: r.id, clients: r.clients.size, players: r.stats.players || 0, fish: r.stats.fish || 0, sim: r.stats.sim, send: r.stats.send })) }));
+    return;
+  }
+  if (url.pathname === '/favicon.ico') { res.writeHead(204); res.end(); return; }
+  if (url.pathname === '/admin/grant') { adminGrant(req, res); return; }
+  const cb = url.pathname.match(/^\/auth\/(facebook|tiktok)\/callback$/);
+  if (cb) { social.handleCallback(cb[1], url, res, accounts); return; }
+  const sh = url.pathname.match(/^\/s\/([A-Za-z0-9_-]{4,20})$/);
+  if (sh) { sharePage(sh[1], req, res); return; }
+  let p; try { p = decodeURIComponent(url.pathname); } catch { res.writeHead(400); res.end(); return; }   // malformed %-escape
+  if (p === '/') p = '/index.html';
+  const file = path.normalize(path.join(PUBLIC, p));
+  if (!file.startsWith(PUBLIC + path.sep)) { res.writeHead(403); res.end(); return; }   // no path traversal
+  fs.readFile(file, (err, data) => {
+    if (err) { res.writeHead(404, { 'content-type': 'text/plain' }); res.end('not found'); return; }
+    res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream', 'cache-control': 'no-cache' });
+    res.end(data);
+  });
+});
+
+/* ---------------- admin: give stars / species (manual sales now, a payment webhook later) ----------------
+   curl -X POST http://localhost:3000/admin/grant -H "Authorization: Bearer $ADMIN_TOKEN" \
+        -H "content-type: application/json" -d '{"id":"A1B2C3D4E5","stars":1000,"species":"Dragon"}'      */
+function adminGrant(req, res) {
+  const reply = (code, obj) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj)); };
+  const auth = String(req.headers.authorization || '').replace(/^Bearer /, '');
+  const ok = ADMIN_TOKEN && auth.length === ADMIN_TOKEN.length && crypto.timingSafeEqual(Buffer.from(auth), Buffer.from(ADMIN_TOKEN));
+  if (!ok) { reply(ADMIN_TOKEN ? 401 : 404, { ok: false }); return; }
+  if (req.method !== 'POST') { reply(405, { ok: false }); return; }
+  let body = '';
+  req.on('data', d => { body += d; if (body.length > 4096) req.destroy(); });
+  req.on('end', () => {
+    let m; try { m = JSON.parse(body); } catch { reply(400, { ok: false, err: 'bad json' }); return; }
+    const a = accounts.findById(m.id); if (!a) { reply(404, { ok: false, err: 'no such player id' }); return; }
+    let style;
+    if (m.species !== undefined) {
+      style = typeof m.species === 'number' ? m.species : STYLES.findIndex(n => n.toLowerCase() === String(m.species).toLowerCase());
+      if (!(style >= 0)) { reply(400, { ok: false, err: 'unknown species', species: STYLES }); return; }
+    }
+    const err = accounts.grant(a, { stars: Number(m.stars) || 0, style });
+    if (err) { reply(400, { ok: false, err }); return; }
+    pushProfile(a);
+    console.log(`admin: granted ${m.stars || 0} stars${style !== undefined ? ' + ' + STYLES[style] : ''} to ${a.id}`);
+    reply(200, { ok: true, id: a.id, stars: a.stars, owned: [...a.owned].map(i => STYLES[i]) });
+  });
+}
+/* ---------------- share page: /s/<rid> shows one run, with Open Graph tags for Facebook / Messenger / Zalo previews ---------------- */
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+function sharePage(rid, req, res) {
+  const r = accounts.getRun(rid);
+  if (!r) { res.writeHead(302, { location: '/' }); res.end(); return; }
+  const who = r.name || r.acct_name || 'A Spearfish', mins = Math.floor(r.secs / 60), secs = r.secs % 60;
+  const title = `${who} reached ${r.peak} scales in Spearfish.io`;
+  const desc = `${STYLES[r.style] || 'Fish'} · ${r.kills} fish eliminated · survived ${mins}m ${secs}s. Can you beat it?`;
+  const base = process.env.PUBLIC_URL ? process.env.PUBLIC_URL.replace(/\/+$/, '') : `http://${req.headers.host}`;
+  res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=300' });
+  res.end(`<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${esc(title)}</title>
+<meta property="og:type" content="website"><meta property="og:site_name" content="Spearfish.io">
+<meta property="og:title" content="${esc(title)}"><meta property="og:description" content="${esc(desc)}">
+<meta property="og:url" content="${esc(base + '/s/' + rid)}"><meta name="twitter:card" content="summary">
+<style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#021422;color:#e8f7ff;font-family:"Segoe UI",system-ui,sans-serif;text-align:center}
+.c{padding:32px 28px;border-radius:22px;background:linear-gradient(160deg,#0a3250,#041428);border:1px solid rgba(120,220,255,.25);max-width:420px}
+h1{margin:0 0 4px;font-size:30px;color:#5fd6ff}.n{font-size:56px;font-weight:900;color:#ffd76a;margin:10px 0 0}.l{color:#9fc3d6;font-size:13px;letter-spacing:2px;text-transform:uppercase}
+p{color:#cfe6f2}a{display:inline-block;margin-top:14px;padding:14px 30px;border-radius:14px;background:linear-gradient(180deg,#8cf5ff,#29c4ff);color:#03223a;font-weight:900;font-size:20px;text-decoration:none}</style>
+</head><body><div class="c"><h1>Spearfish.io</h1><p>${esc(who)}</p><div class="n">${r.peak}</div><div class="l">peak scales</div>
+<p>${esc(desc)}</p><a href="/">PLAY NOW</a></div></body></html>`);
+}
+
+// send the latest stars / owned list / history to every open connection of this account
+function pushProfile(a, extra) {
+  const msg = JSON.stringify({ ...accounts.profile(a), providers: social.enabledProviders(), ...extra });
+  for (const c of clients.values()) if (c.acct === a && c.ws.readyState === 1) c.ws.send(msg);
+}
+
+/* ---------------- rooms (one worker thread each) ---------------- */
+const rooms = [];
+const clients = new Map();          // cid -> { id, ws, room, acct, slow, bytes, msgs, msgWindow }
+const lastAcct = new Map();         // cid -> account, kept a little after a socket closes (its final award arrives later)
+let roomSeq = 0, clientSeq = 0;
+function openRoom() {
+  const r = { id: ++roomSeq, clients: new Set(), emptySince: performance.now(), stats: {}, bytes: 0, closing: false };
+  r.worker = new Worker(new URL('./room.js', import.meta.url), { workerData: { id: r.id } });
+  r.worker.on('message', m => {
+    if (m.t === 'out') {
+      const l = m.l;
+      for (let i = 0; i < l.length; i += 2) {
+        const c = clients.get(l[i]); if (!c || c.ws.readyState !== 1) continue;
+        const data = l[i + 1];
+        c.ws.send(data); const n = typeof data === 'string' ? data.length : data.byteLength; c.bytes += n; r.bytes += n;
+      }
+      // tell the room which sockets are backed up, so it skips their snapshots (keeps the item deltas consistent)
+      for (const cid of r.clients) {
+        const c = clients.get(cid); if (!c) continue;
+        const slow = c.ws.bufferedAmount > SLOW_BYTES;
+        if (slow !== c.slow) { c.slow = slow; r.worker.postMessage(['slow', cid, slow]); }
+      }
+    } else if (m.t === 'stats') r.stats = m;
+    else if (m.t === 'award') {
+      let a = lastAcct.get(m.cid); if (!a) return;
+      while (a.merged) a = a.merged;
+      const n = accounts.addStars(a, starsForRun(m));
+      const rid = accounts.recordRun(a, { ...m, stars: n });
+      pushProfile(a, { gained: n, rid });
+    }
+  });
+  r.worker.on('error', err => {
+    console.error(`room ${r.id} crashed:`, err);
+    closeRoom(r, 1011, 'room crashed');
+  });
+  r.worker.on('exit', () => { if (!r.closing) closeRoom(r, 1011, 'room stopped'); });
+  rooms.push(r);
+  console.log(`room ${r.id} opened (${rooms.length} rooms, ${CORES} cores)`);
+  return r;
+}
+function closeRoom(r, code, reason) {
+  if (r.closing) return;
+  r.closing = true;
+  for (const cid of r.clients) { const c = clients.get(cid); if (c) c.ws.close(code, reason); }
+  const i = rooms.indexOf(r); if (i >= 0) rooms.splice(i, 1);
+  r.worker.terminate();
+  if (!rooms.length) openRoom();                   // always keep one room warm
+}
+// the fullest room that still has space (players meet each other), else a new one if the machine has cores left
+function pickRoom() {
+  let best = null;
+  for (const r of rooms) if (!r.closing && r.clients.size < MAX_PLAYERS_PER_ROOM && (!best || r.clients.size > best.clients.size)) best = r;
+  if (!best && rooms.length < MAX_ROOMS) best = openRoom();
+  return best;
+}
+
+/* ---------------- connections ---------------- */
+const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 2048, perMessageDeflate: false });
+wss.on('connection', (ws, req) => {
+  const room = pickRoom();
+  if (!room) { ws.close(1013, 'server full'); return; }
+  const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim() || (req.socket.encrypted ? 'https' : 'http');
+  const origin = /^[\w.:\[\]-]+$/.test(req.headers.host || '') ? `${proto === 'https' ? 'https' : 'http'}://${req.headers.host}` : null;
+  const c = { id: ++clientSeq, ws, room, origin, acct: null, slow: false, bytes: 0, msgs: 0, msgWindow: performance.now() };
+  clients.set(c.id, c); room.clients.add(c.id);
+  ws.binaryType = 'arraybuffer';
+  room.worker.postMessage(['join', c.id]);
+  ws.on('message', (data, isBinary) => {
+    // flood protection: more than 120 messages a second closes the connection
+    const now = performance.now();
+    if (now - c.msgWindow > 1000) { c.msgWindow = now; c.msgs = 0; }
+    if (++c.msgs > 120) { ws.close(1008, 'too many messages'); return; }
+    if (isBinary) return;
+    let m; try { m = JSON.parse(data.toString()); } catch { return; }
+    if (!m || typeof m !== 'object' || Array.isArray(m) || typeof m.t !== 'string') return;
+    // account messages are handled here; game messages go to the room
+    if (m.t === 'hello') {
+      if (c.acct) return;
+      c.acct = accounts.getOrCreate(m.token); lastAcct.set(c.id, c.acct);
+      ws.send(JSON.stringify({ ...accounts.profile(c.acct), providers: social.enabledProviders() }));
+      return;
+    }
+    while (c.acct && c.acct.merged) { c.acct = c.acct.merged; lastAcct.set(c.id, c.acct); }   // logged in from another tab
+    if (m.t === 'login') {
+      const url = social.loginUrl(String(m.provider), c.acct && c.acct.token, c.origin);
+      ws.send(JSON.stringify({ t: 'loginUrl', provider: m.provider, url }));
+      return;
+    }
+    if (m.t === 'buy') {
+      const style = Number(m.style), err = accounts.buy(c.acct, style);
+      ws.send(JSON.stringify({ t: 'shop', ok: !err, style, err, price: SPECIES_PRICE[style] }));
+      if (!err) pushProfile(c.acct);
+      return;
+    }
+    if (m.t === 'join') {
+      if (!accounts.owns(c.acct, Math.floor(Number(m.style)))) m.style = 0;   // locked species: play a Normal fish
+      accounts.setName(c.acct, sanitizeName(m.name));
+    }
+    room.worker.postMessage(['msg', c.id, m]);
+  });
+  ws.on('close', () => {
+    clients.delete(c.id);
+    setTimeout(() => lastAcct.delete(c.id), 15000);
+    if (room.clients.delete(c.id) && !room.closing) room.worker.postMessage(['leave', c.id]);
+    if (!room.clients.size) room.emptySince = performance.now();
+  });
+  ws.on('error', () => {});
+});
+
+/* ---------------- housekeeping ---------------- */
+let logT = performance.now();
+setInterval(() => {
+  const now = performance.now();
+  // close extra rooms that have been empty for a minute (always keep one warm)
+  for (const r of [...rooms]) if (rooms.length > 1 && !r.clients.size && now - r.emptySince > 60000) { console.log(`room ${r.id} closed`); closeRoom(r); }
+  if (now - logT > LOG_EVERY * 1000) {
+    const secs = (now - logT) / 1000; logT = now;
+    for (const r of rooms) {
+      const s = r.stats, kb = r.bytes / 1024 / secs; r.bytes = 0;
+      console.log(`room ${r.id}: ${r.clients.size} clients, ${s.players ?? 0} playing, ${s.fish ?? 0} fish, ${s.items ?? 0} items | ` +
+        `sim ${s.sim ?? 0} ms/tick, send ${s.send ?? 0} ms/tick | out ${kb.toFixed(1)} KB/s`);
+    }
+  }
+}, 1000);
+
+// save accounts before exiting
+for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { accounts.flush(); process.exit(0); });
+process.on('exit', () => accounts.flush());
+
+openRoom();
+server.listen(PORT, () => console.log(`Spearfish.io server on http://localhost:${PORT}  (ws path /ws, up to ${MAX_ROOMS} rooms x ${MAX_PLAYERS_PER_ROOM} players)`));

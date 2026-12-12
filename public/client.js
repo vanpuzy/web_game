@@ -2,7 +2,7 @@
 
 import * as SH from './shared.js';
 const {
-  ITEM_ID, TAU, rand, randi, clamp, lerp, pick, angDiff, dist2, segPointDist2, segSegDist2, WORLD, AREA_K, SCALE_PER, NIBBLE_PCT, BOOST_FLOOR, BOOST_MULT, boostBurn, boostSizeK, swimSizeK, scaleCost, PLANKTON_TARGET, RICH_CHANCE, FOOD_MULT, DROP_PIECES, DROP_TTL_BOOST, DROP_HARD, DROP_CAP, QUALITY, TORPEDO_TARGET, MAX_FISH, GENIUS_BOT_CHANCE, DUMB_BOT_CHANCE, BOT_COUNT, TORPEDO_SPEED, TORPEDO_RANGE, TORPEDO_LIFE, TORPEDO_VALUES, PLANKTON_HUES, STYLES, TAILS, PALETTES, SNOUT, levelOf, levelMin, levelHue, BASE_SPEED, fishTurn, fishKB, compact, SKIN_HUES, BOT_NAMES, SpatialHash, Plankton, ScaleOrb, Rock, Torpedo, BODY_CIRCLES, makeHB, computeHB, fishRadius, torpedoRadius, Fish, BotController, World, NET, MSG_SNAP, FISH_BYTES, TORP_BYTES, ADD_BYTES, MOVE_BYTES, GONE_BYTES, SNAP_HEADER, qAng16, dqAng16, qAng8, dqAng8, qHue, dqHue, qPos, sanitizeName,
+  ITEM_ID, TAU, rand, randi, clamp, lerp, pick, angDiff, dist2, segPointDist2, segSegDist2, WORLD, AREA_K, SCALE_PER, NIBBLE_PCT, SPECIES_PRICE, SPECIES_TIER, FREE_SPECIES, BOOST_FLOOR, BOOST_MULT, BOOST_TIME, BOOST_RECHARGE, BOOST_RESUME, boostBurn, boostSizeK, swimSizeK, scaleCost, PLANKTON_TARGET, RICH_CHANCE, FOOD_MULT, DROP_PIECES, DROP_TTL_BOOST, DROP_HARD, DROP_CAP, QUALITY, TORPEDO_TARGET, MAX_FISH, GENIUS_BOT_CHANCE, DUMB_BOT_CHANCE, BOT_COUNT, TORPEDO_SPEED, TORPEDO_RANGE, TORPEDO_LIFE, TORPEDO_VALUES, PLANKTON_HUES, STYLES, TAILS, PALETTES, SNOUT, levelOf, levelMin, levelHue, BASE_SPEED, fishTurn, fishKB, compact, SKIN_HUES, BOT_NAMES, SpatialHash, Plankton, ScaleOrb, Rock, Torpedo, BODY_CIRCLES, makeHB, computeHB, fishRadius, torpedoRadius, Fish, BotController, World, NET, MSG_SNAP, FISH_BYTES, TORP_BYTES, ADD_BYTES, MOVE_BYTES, GONE_BYTES, SNAP_HEADER, qAng16, dqAng16, qAng8, dqAng8, qHue, dqHue, qPos, sanitizeName,
 } = SH;
 
 /* =====================================================================
@@ -455,13 +455,15 @@ class CFish {
   constructor(id) {
     this.id = id; this.buf = []; this.name = '…'; this.human = false; this.isPlayer = false; this.alive = true;
     this.x = 0; this.y = 0; this.angle = 0; this.R = 12; this.hue = 190; this.style = 0; this.scales = 0; this.level = 1;
-    this.progress = 0; this.towed = null; this.dashing = false; this.iframes = 0; this.flash = 0;
+    this.progress = 0; this.towed = null; this.dashing = false; this.iframes = 0; this.flash = 0; this.stamina = 1; this.boostLock = false;
     this.swim = Math.random() * TAU; this.boostGlow = 0; this.trail = []; this.wake = []; this.trailT = 0; this.ghostT = 0; this.wakeT = 0;
     this.lastSpeed = 0; this.px = null; this.py = null; this.wasDashing = false;
   }
   get mass() { return this.scales + this.progress / scaleCost(this.scales); }
-  canBoost() { return this.mass > BOOST_FLOOR + 0.05; }
-  get fuel() { return clamp((this.mass - BOOST_FLOOR) / 12, 0, 1); }
+  get massOK() { return this.mass > BOOST_FLOOR + 0.05; }
+  canBoost() { return this.massOK && !this.boostLock && this.stamina > 0; }
+  // boost bar: the smaller of mass reserve and boost stamina (stamina 0..1 from the server, max BOOST_TIME s per boost)
+  get fuel() { return this.boostLock ? this.stamina : Math.min(clamp((this.mass - BOOST_FLOOR) / 12, 0, 1), this.stamina); }
 }
 const TORP_STATES = ['IDLE', 'TOWED', 'FIRED'];
 // interpolate a snapshot buffer [{t, x, y, a, ...}] at render time rt
@@ -478,6 +480,90 @@ function sampleBuf(buf, rt, out) {
 }
 // seeded RNG so every client draws the same coral rock from the server's seed
 function mulberry32(a) { return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+
+/* =====================================================================
+   Death replay: keeps the last few seconds of play as a small video
+   Two recorders run 4 s apart and each restarts every 8 s, so at any moment one
+   of them holds 4-8 s of the latest footage. On death we keep that one.
+   ===================================================================== */
+const REC_SEG = 8000, REC_W = 960, REC_FPS = 30;
+class ReplayRecorder {
+  static supported() {
+    return typeof MediaRecorder !== 'undefined' && typeof HTMLCanvasElement !== 'undefined' && !!HTMLCanvasElement.prototype.captureStream;
+  }
+  static mime() {
+    for (const m of ['video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm']) {
+      try { if (MediaRecorder.isTypeSupported(m)) return m; } catch (e) { /* ignore */ }
+    }
+    return '';
+  }
+  constructor() {
+    this.cv = document.createElement('canvas'); this.cx = this.cv.getContext('2d');
+    this.mime = ReplayRecorder.mime(); this.recs = []; this.on = false; this.lastFrame = 0;
+  }
+  start(src) {
+    this.stop();
+    const k = Math.min(1, REC_W / Math.max(1, src.width));
+    this.cv.width = Math.max(2, Math.round(src.width * k / 2) * 2); this.cv.height = Math.max(2, Math.round(src.height * k / 2) * 2);
+    this.on = true; this.frame(src, performance.now(), true);
+    try {
+      this.stream = this.cv.captureStream(REC_FPS);
+      this.recs = [this.seg(), null];
+    } catch (e) { this.on = false; return; }
+    this.stagger = setTimeout(() => { if (this.on) this.recs[1] = this.seg(); }, REC_SEG / 2);
+  }
+  seg() {
+    const opt = { videoBitsPerSecond: 2500000 }; if (this.mime) opt.mimeType = this.mime;
+    const r = { mr: new MediaRecorder(this.stream, opt), chunks: [], t0: performance.now(), keep: null };
+    r.mr.ondataavailable = e => { if (e.data && e.data.size) r.chunks.push(e.data); };
+    r.mr.onstop = () => { if (r.keep) r.keep(r.chunks.length ? new Blob(r.chunks, { type: r.mr.mimeType || this.mime || 'video/webm' }) : null); };
+    r.mr.start();
+    r.timer = setTimeout(() => this.roll(r), REC_SEG);
+    return r;
+  }
+  roll(r) {
+    if (!this.on) return;
+    try { r.mr.stop(); } catch (e) { /* ignore */ }
+    const i = this.recs.indexOf(r); if (i >= 0) this.recs[i] = this.seg();
+  }
+  // copy the game canvas (throttled to REC_FPS) and stamp the watermark
+  frame(src, now, force) {
+    if (!this.on || (!force && now - this.lastFrame < 1000 / REC_FPS - 2)) return;
+    this.lastFrame = now;
+    const c = this.cx, w = this.cv.width, h = this.cv.height;
+    c.drawImage(src, 0, 0, w, h);
+    c.font = `900 ${Math.round(h * 0.035)}px "Segoe UI",system-ui,sans-serif`;
+    c.textAlign = 'right'; c.textBaseline = 'bottom';
+    c.fillStyle = 'rgba(0,0,0,.45)'; c.fillText('Spearfish.io', w - 10, h - 8);
+    c.fillStyle = 'rgba(140,240,255,.9)'; c.fillText('Spearfish.io', w - 12, h - 10);
+  }
+  // stop and hand back the longest recent segment (resolves null if there is none)
+  finish() {
+    if (!this.on) return Promise.resolve(null);
+    const live = this.recs.filter(Boolean).sort((a, b) => a.t0 - b.t0), best = live[0];
+    this.on = false; clearTimeout(this.stagger); this.recs = [];
+    return new Promise(res => {
+      if (!best) { res(null); return; }
+      for (const r of live) {
+        clearTimeout(r.timer);
+        if (r === best) r.keep = res;
+        try { r.mr.stop(); } catch (e) { if (r === best) res(null); }
+      }
+      this.endStream();
+    });
+  }
+  stop() {
+    this.on = false; clearTimeout(this.stagger);
+    for (const r of this.recs) if (r) { clearTimeout(r.timer); try { r.mr.stop(); } catch (e) { /* ignore */ } }
+    this.recs = []; this.endStream();
+  }
+  endStream() {
+    const s = this.stream; this.stream = null;
+    if (s) setTimeout(() => s.getTracks().forEach(t => t.stop()), 1000);   // let the recorders flush first
+  }
+}
+const PROVIDER_NAME = { facebook: 'Facebook', tiktok: 'TikTok' };
+const escHTML = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
 /* =====================================================================
    Client game: networking, interpolation, effects, rendering, HUD
@@ -505,6 +591,9 @@ class Game {
     this.motes = Array.from({ length: 70 }, () => ({ x: Math.random(), y: Math.random(), z: rand(0.2, 1), s: rand(0.6, 2) }));
     this.sound = new Sound();
     this.input = new Input(this);
+    this.rec = ReplayRecorder.supported() ? new ReplayRecorder() : null;
+    try { this.recOn = !!this.rec && localStorage.getItem('spearfish_rec') !== '0'; } catch (e) { this.recOn = !!this.rec; }
+    this.readLoginReturn();
     this.setupUI();
     this.connect();
     this.last = performance.now();
@@ -517,7 +606,11 @@ class Game {
     const ws = this.ws = new WebSocket(`${proto}//${location.host}/ws`);
     ws.binaryType = 'arraybuffer';
     this.setNet('Connecting…');
-    ws.onopen = () => { this.retry = 0; this.setNet(''); this.pingTimer = setInterval(() => this.sendJSON({ t: 'ping', c: performance.now() }), 2000); };
+    ws.onopen = () => {
+      this.retry = 0; this.setNet('');
+      // our account (stars + unlocked species) is kept by the server; this browser only remembers the secret token
+      let token = null; try { token = localStorage.getItem('spearfish_token'); } catch (e) { /* ignore */ }
+      this.sendJSON({ t: 'hello', token }); this.pingTimer = setInterval(() => this.sendJSON({ t: 'ping', c: performance.now() }), 2000); };
     ws.onmessage = e => { if (typeof e.data === 'string') this.onJSON(JSON.parse(e.data)); else this.onSnapshot(e.data); };
     ws.onclose = () => {
       clearInterval(this.pingTimer);
@@ -535,6 +628,7 @@ class Game {
     this.player = null; this.myId = 0; this.toff = undefined;
   }
   onJSON(m) {
+    if (m.t === 'b') { for (const x of m.l) this.onJSON(x); return; }   // several messages batched into one
     switch (m.t) {
       case 'welcome':
         this.roomId = m.room; this.whirl.x = m.whirl.x; this.whirl.y = m.whirl.y; this.whirl.r = m.whirl.r;
@@ -543,6 +637,8 @@ class Game {
       case 'joined':
         this.myId = m.id; this.state = 'playing'; this.deathTimer = -1; this.death = null;
         this.input.firePressed = false;
+        this.setReplay(null); this.lastRid = null; this.updateShareUI();
+        if (this.rec && this.recOn) this.rec.start(this.canvas);
         this.showBanner('DIVE IN!', 'Spear bellies, tow torpedoes, grow huge', 195);
         this.showTouchUI(this.input.touchMode);
         break;
@@ -559,8 +655,34 @@ class Game {
         this.death = m; this.deathTimer = 1.3; this.state = 'dying';
         this.myId = 0; this.player = null;
         this.buzz(90); this.showTouchUI(false);
+        if (this.rec && this.rec.on) {   // keep filming ~1 s of the death itself, then keep the clip
+          const rec = this.rec;
+          setTimeout(() => {
+            if (this.state !== 'dying' && this.state !== 'dead') return;
+            rec.finish().then(b => { if (this.state === 'dead' || this.state === 'dying') this.setReplay(b); });
+          }, 1000);
+        }
         break;
       case 'pong': this.ping = Math.round(performance.now() - m.c); break;
+      case 'profile':
+        try { localStorage.setItem('spearfish_token', m.token); } catch (e) { /* ignore */ }
+        this.profile = {
+          id: m.id, stars: m.stars, owned: new Set(m.owned), name: m.name, links: m.links || {}, providers: m.providers || [],
+          best: m.best, games: m.games || 0, kills: m.kills || 0, runs: m.runs || [],
+        };
+        if (m.gained !== undefined) { this.lastGain = m.gained; this.updateDeathStars(); }
+        if (m.rid) { this.lastRid = m.rid; this.updateShareUI(); }
+        this.updateShopUI(); this.updateAcctUI();
+        if (this.loginNote) { this.shopMsg(...this.loginNote); this.loginNote = null; }
+        break;
+      case 'loginUrl':
+        if (m.url) location.href = m.url;
+        else this.shopMsg(`${PROVIDER_NAME[m.provider] || 'That'} login is not set up on this server yet (needs FACEBOOK_APP_ID / SECRET, see README)`, false);
+        break;
+      case 'shop':
+        if (m.ok) { this.sfx('evolve'); this.shopMsg(`${STYLES[m.style]} unlocked!`, true); }
+        else this.shopMsg(m.err === 'not-enough-stars' ? `Not enough ★ for ${STYLES[m.style]}` : 'Could not unlock', false);
+        break;
     }
   }
   onSnapshot(buf) {
@@ -571,7 +693,7 @@ class Game {
     if (this.toff === undefined || off < this.toff) this.toff = off; else this.toff += (off - this.toff) * 0.02;   // track the fastest delivery
     const myId = v.getUint16(o, true); o += 2;
     const camX = v.getFloat32(o, true); o += 4; const camY = v.getFloat32(o, true); o += 4;
-    const myScales = v.getUint32(o, true); o += 4; const myProg = v.getFloat32(o, true); o += 4; const myTow = v.getUint8(o); o += 1;
+    const myScales = v.getUint32(o, true); o += 4; const myProg = v.getFloat32(o, true); o += 4; const myTow = v.getUint8(o); o += 1; const mySta = v.getUint8(o); o += 1;
     this.camTarget = { x: camX, y: camY };
     if (myId && this.state === 'playing') this.myId = myId;
     // fish
@@ -600,7 +722,7 @@ class Game {
       this.fish = this.fish.filter(f => { if (seen.has(f.id)) return true; this.fishMap.delete(f.id); return false; });
     }
     this.player = this.myId ? this.fishMap.get(this.myId) || null : null;
-    if (this.player) { this.player.scales = myScales; this.player.progress = myProg; this.player.towed = myTow ? { value: myTow } : null; this.player.level = levelOf(myScales); }
+    if (this.player) { this.player.scales = myScales; this.player.progress = myProg; this.player.towed = myTow ? { value: myTow } : null; this.player.level = levelOf(myScales); this.player.stamina = (mySta & 127) / 127; this.player.boostLock = !!(mySta & 128); }
     // torpedoes
     const nT = v.getUint16(o, true); o += 2;
     const tseen = this._tseen || (this._tseen = new Set()); tseen.clear();
@@ -704,7 +826,7 @@ class Game {
   fishVisuals(f, dt) {
     f.flash -= dt;
     f.swim += dt * (5 + f.lastSpeed / 30) * (f.dashing ? 1.5 : 1);
-    f.boostGlow = lerp(f.boostGlow, f.dashing ? 1 : 0, Math.min(1, dt * 8));
+    f.boostGlow = lerp(f.boostGlow, f.dashing ? 1 : 0, Math.min(1, dt * (f.dashing ? 8 : 2.5)));   // quick in, slow fade out (matches the server-side boost fade)
     const vis = this.onScreen(f.x, f.y, 200);
     if (f.dashing && !f.wasDashing && vis) {
       if (f.isPlayer) this.sfx('boost');
@@ -813,9 +935,12 @@ class Game {
   }
 
   /* ---------- flow ---------- */
+  owns(style) { return FREE_SPECIES.includes(style) || !!(this.profile && this.profile.owned.has(style)); }
   start() {
     if (this.state === 'playing' || this.state === 'joining') return;
     if (!this.ws || this.ws.readyState !== 1) { this.setNet('Not connected to the server yet…'); return; }
+    if (!this.owns(this.selectedStyle)) { this.buySelected(); return; }      // PLAY button reads "UNLOCK" for a locked species
+    this.lastGain = undefined;
     const ni = document.getElementById('nameInput');
     ni.blur();
     const name = sanitizeName(ni.value);
@@ -826,6 +951,7 @@ class Game {
     this.sendJSON({ t: 'join', name, hue: this.selectedHue, style: this.selectedStyle });
   }
   backToMenu() {
+    if (this.rec) this.rec.stop();
     this.state = 'menu'; this.myId = 0; this.player = null; this.deathTimer = -1;
     document.getElementById('death').classList.add('hidden');
     document.getElementById('menu').classList.remove('hidden');
@@ -839,7 +965,120 @@ class Game {
     document.getElementById('stExtract').textContent = d.ext || 0;
     document.getElementById('deathBy').textContent = d.by ? `You were ${d.how} by ${d.by} (${d.bys} scales)` : '';
     document.getElementById('deathTitle').textContent = d.how === 'torpedoed' ? 'YOU WERE TORPEDOED' : 'YOU WERE SPEARED';
+    this.updateDeathStars();
     document.getElementById('death').classList.remove('hidden');
+  }
+  /* ---------- accounts: social login, history ---------- */
+  // back from Facebook / TikTok: the server put our account token in the URL fragment (never sent to any server)
+  readLoginReturn() {
+    if (!location.hash.startsWith('#login=')) return;
+    const h = new URLSearchParams(location.hash.slice(1)), who = h.get('login'), tk = h.get('tk');
+    if (tk) try { localStorage.setItem('spearfish_token', tk); } catch (e) { /* ignore */ }
+    this.loginNote = who === 'error' ? [`Login failed (${h.get('why') || 'unknown'}). Please try again.`, false]
+      : who === 'cancelled' ? ['Login cancelled', false]
+      : [`Logged in with ${PROVIDER_NAME[who] || who}. Your ★ and fish are saved to it.`, true];
+    try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { /* ignore */ }
+  }
+  updateAcctUI() {
+    const p = this.profile, el = document.getElementById('acct'); if (!p || !el) return;
+    const linked = Object.keys(p.links).filter(k => p.links[k]);
+    const offer = [...new Set(['facebook', ...p.providers])];
+    let h = linked.length ? `<span>✔ ${linked.map(k => PROVIDER_NAME[k] || k).join(' + ')}</span>`
+      : '<span>Log in to keep your ★ on every device:</span>';
+    for (const pr of offer) if (!p.links[pr]) h += `<button class="lbtn ${escHTML(pr)}" data-login="${escHTML(pr)}">${linked.length ? 'Link ' : ''}${escHTML(PROVIDER_NAME[pr] || pr)}</button>`;
+    if (p.games) h += '<button class="lbtn ghost" data-hist="1">📜 My scores</button>';
+    el.innerHTML = h;
+    this.renderHist();
+  }
+  renderHist() {
+    const p = this.profile, el = document.getElementById('hist'); if (!p || !el) return;
+    const mmss = s => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+    const ago = ms => { const d = (Date.now() - ms) / 1000; return d < 3600 ? `${Math.max(1, Math.round(d / 60))}m ago` : d < 86400 ? `${Math.round(d / 3600)}h ago` : `${Math.round(d / 86400)}d ago`; };
+    el.innerHTML = `<div class="sum">🏆 Best ${p.best ? p.best.peak.toLocaleString() : 0} scales · ${p.games} games · ${p.kills} kills</div><table>`
+      + p.runs.map(r => `<tr><td>${ago(r.at)}</td><td>${escHTML(STYLES[r.style] || '')}</td><td class="n">${r.peak}</td><td class="n">${r.kills} ⚔</td><td class="n">${mmss(r.secs)}</td>`
+        + `<td><a href="/s/${encodeURIComponent(r.rid)}" target="_blank" rel="noopener">share</a></td></tr>`).join('') + '</table>';
+    if (!p.games) el.classList.add('hidden');
+  }
+  /* ---------- death screen: replay video + share ---------- */
+  setReplay(blob) {
+    const vid = document.getElementById('replayVid'), box = document.getElementById('replay');
+    if (this.replayURL) { URL.revokeObjectURL(this.replayURL); this.replayURL = null; }
+    this.replay = blob && blob.size > 1000 ? blob : null;
+    if (vid) {
+      if (this.replay) { this.replayURL = URL.createObjectURL(this.replay); vid.src = this.replayURL; vid.play().catch(() => {}); }
+      else { vid.removeAttribute('src'); vid.load(); }
+    }
+    if (box) box.classList.toggle('hidden', !this.replay);
+    this.updateShareUI();
+  }
+  shareURL() { return this.lastRid ? `${location.origin}/s/${this.lastRid}` : location.origin + '/'; }
+  shareText() { const d = this.death || {}; return `I reached ${d.peak || 0} scales and took down ${d.kills || 0} fish in Spearfish.io! Can you beat me?`; }
+  replayName() { return `spearfish-${(this.death && this.death.peak) || 0}-scales.${this.replay && /mp4/.test(this.replay.type) ? 'mp4' : 'webm'}`; }
+  updateShareUI() {
+    const show = (id, on) => { const el = document.getElementById(id); if (el) el.style.display = on ? '' : 'none'; };
+    show('shareBtn', !!navigator.share && (!!this.replay || !!this.lastRid));
+    show('saveBtn', !!this.replay);
+    show('linkBtn', !!this.lastRid);
+    show('fbBtn', !!this.lastRid);
+    const sm = document.getElementById('shareMsg'); if (sm) sm.textContent = '';
+  }
+  shareMsg(t) { const el = document.getElementById('shareMsg'); if (el) el.textContent = t; }
+  async shareRun() {
+    const url = this.shareURL(), text = this.shareText();
+    const file = this.replay ? new File([this.replay], this.replayName(), { type: this.replay.type }) : null;
+    try {
+      // phones: the system share sheet can post the clip straight to TikTok, Facebook, Messenger, Zalo...
+      if (file && navigator.canShare && navigator.canShare({ files: [file] })) await navigator.share({ files: [file], title: 'Spearfish.io', text: `${text} ${url}` });
+      else if (navigator.share) await navigator.share({ title: 'Spearfish.io', text, url });
+      else await this.copyLink();
+    } catch (e) { if (e && e.name !== 'AbortError') this.shareMsg('Could not share from this browser. Try Save video or Copy link.'); }
+  }
+  saveVideo() {
+    if (!this.replay) return;
+    const a = document.createElement('a'); a.href = this.replayURL; a.download = this.replayName();
+    document.body.appendChild(a); a.click(); a.remove();
+    this.shareMsg('Video saved. Upload it to TikTok, Reels or Shorts!');
+  }
+  async copyLink() {
+    const url = this.shareURL();
+    try { await navigator.clipboard.writeText(`${this.shareText()} ${url}`); this.shareMsg('Link copied!'); }
+    catch (e) { window.prompt('Copy this link:', url); }
+  }
+  shareFacebook() {
+    window.open(`https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(this.shareURL())}`, '_blank', 'noopener,width=640,height=560');
+  }
+  /* ---------- shop: stars ★ and locked species ---------- */
+  buySelected() {
+    const i = this.selectedStyle, price = SPECIES_PRICE[i], have = this.profile ? this.profile.stars : 0;
+    if (have < price) { this.sfx('deny'); this.shopMsg(`${STYLES[i]} needs ${price.toLocaleString()} ★ · you have ${have.toLocaleString()} ★. Play to earn more!`, false); return; }
+    this.sendJSON({ t: 'buy', style: i });
+  }
+  shopMsg(text, good) {
+    const el = document.getElementById('shopMsg'); if (!el) return;
+    el.textContent = text; el.className = good ? 'good' : 'bad';
+    clearTimeout(this._shopMsgT); this._shopMsgT = setTimeout(() => { el.textContent = ''; }, 4000);
+  }
+  updateDeathStars() {
+    const el = document.getElementById('deathStars'); if (!el) return;
+    el.textContent = this.lastGain > 0 ? `+${this.lastGain} ★ earned · ${(this.profile ? this.profile.stars : 0).toLocaleString()} ★ total` : '';
+  }
+  updateShopUI() {
+    const p = this.profile;
+    const bal = document.getElementById('starBal');
+    if (bal) bal.innerHTML = p ? `★ <b>${p.stars.toLocaleString()}</b> <span title="Your player ID (for support)">· ID ${p.id}</span>` : '';
+    const cards = document.querySelectorAll('#styles .stc');
+    cards.forEach((b, i) => {
+      const locked = !this.owns(i);
+      b.classList.toggle('locked', locked);
+      b.querySelector('.price').textContent = locked ? `🔒 ${SPECIES_PRICE[i] >= 1000 ? SPECIES_PRICE[i] / 1000 + 'k' : SPECIES_PRICE[i]} ★` : '';
+      b.title = locked ? `${STYLES[i]} · ${SPECIES_TIER(SPECIES_PRICE[i])} · ${SPECIES_PRICE[i].toLocaleString()} ★` : STYLES[i];
+    });
+    const btn = document.getElementById('playBtn'), i = this.selectedStyle;
+    if (btn) {
+      const locked = !this.owns(i), afford = p && p.stars >= SPECIES_PRICE[i];
+      btn.textContent = locked ? `UNLOCK ${STYLES[i].toUpperCase()} · ${SPECIES_PRICE[i].toLocaleString()} ★` : 'PLAY';
+      btn.classList.toggle('buy', locked && afford); btn.classList.toggle('cant', locked && !afford);
+    }
   }
   loop(now) {
     this.trackPerf(now - this.last);
@@ -864,6 +1103,7 @@ class Game {
     this.sound.ambient(dt, this.state === 'playing');
     this.updateCamera(dt);
     this.render();
+    if (this.rec && this.rec.on) this.rec.frame(this.canvas, now);
     if (this.state === 'menu') this.drawPreviews(dt);
     requestAnimationFrame(t => this.loop(t));
   }
@@ -1014,20 +1254,38 @@ class Game {
       const b = document.createElement('div');
       b.className = 'stc' + (i === this.selectedStyle ? ' sel' : '');
       const cv = document.createElement('canvas'), lab = document.createElement('div');
-      lab.textContent = name; b.appendChild(cv); b.appendChild(lab);
+      const price = document.createElement('div'); price.className = 'price';
+      lab.textContent = name; b.appendChild(cv); b.appendChild(lab); b.appendChild(price);
       b.onclick = () => {
         this.sfx('click'); this.selectedStyle = i;
         try { localStorage.setItem('spearfish_style', i); } catch (e) { /* ignore */ }
         st.querySelectorAll('.stc').forEach(x => x.classList.remove('sel')); b.classList.add('sel');
+        this.updateShopUI();
       };
       st.appendChild(b);
       this.previews.push({ cv, fish: { id: i * 7.3, style: i, hue: this.selectedHue, R: 12, x: 0, y: 0, angle: 0, swim: i, boostGlow: 0, dashing: false, iframes: 0, flash: 0 } });
     });
     this.drawPreviews();
+    this.updateShopUI();
     const ni = document.getElementById('nameInput');
     try { ni.value = localStorage.getItem('spearfish_name') || ''; } catch (e) { /* ignore */ }
     document.getElementById('playBtn').onclick = () => this.start();
     document.getElementById('againBtn').onclick = () => this.start();
+    // accounts + sharing
+    document.getElementById('acct').onclick = e => {
+      const b = e.target.closest('button'); if (!b) return;
+      if (b.dataset.login) { this.sendJSON({ t: 'login', provider: b.dataset.login }); b.disabled = true; setTimeout(() => { b.disabled = false; }, 3000); }
+      else if (b.dataset.hist) document.getElementById('hist').classList.toggle('hidden');
+    };
+    document.getElementById('shareBtn').onclick = () => this.shareRun();
+    document.getElementById('saveBtn').onclick = () => this.saveVideo();
+    document.getElementById('linkBtn').onclick = () => this.copyLink();
+    document.getElementById('fbBtn').onclick = () => this.shareFacebook();
+    const rt = document.getElementById('recToggle');
+    rt.checked = this.recOn; rt.disabled = !this.rec;
+    if (!this.rec) rt.parentElement.title = 'This browser cannot record video';
+    rt.onchange = () => { this.recOn = rt.checked; try { localStorage.setItem('spearfish_rec', rt.checked ? '1' : '0'); } catch (e) { /* ignore */ } };
+    this.updateShareUI();
     document.getElementById('menuBtn').onclick = () => {
       document.getElementById('death').classList.add('hidden');
       document.getElementById('menu').classList.remove('hidden');
@@ -1037,11 +1295,12 @@ class Game {
     // sound: unlock on the first gesture (iOS needs touchend/click), mute button, pause when the tab is hidden
     const unlock = () => this.sound.unlock();
     for (const ev of ['pointerdown', 'touchend', 'click', 'keydown']) window.addEventListener(ev, unlock, { capture: true, passive: true });
-    const mb = document.getElementById('muteBtn');
     const toggle = e => { e.preventDefault(); e.stopPropagation(); this.toggleMute(); };
-    mb.addEventListener('click', toggle);
-    mb.addEventListener('touchend', toggle, { passive: false });
-    mb.addEventListener('touchstart', e => e.stopPropagation(), { passive: true });
+    for (const mb of document.querySelectorAll('.sndBtn')) {
+      mb.addEventListener('click', toggle);
+      mb.addEventListener('touchend', toggle, { passive: false });
+      mb.addEventListener('touchstart', e => e.stopPropagation(), { passive: true });
+    }
     this.updateMuteBtn();
     document.addEventListener('visibilitychange', () => {
       const c = this.sound.ctx; if (!c) return;
@@ -1084,8 +1343,12 @@ class Game {
     this.updateMuteBtn();
   }
   updateMuteBtn() {
-    const b = document.getElementById('muteBtn');
-    if (b) { b.textContent = this.sound.muted ? '🔇' : '🔊'; b.title = this.sound.muted ? 'Sound off (M)' : 'Sound on (M)'; }
+    const off = this.sound.muted;
+    for (const b of document.querySelectorAll('.sndBtn')) {
+      b.classList.toggle('off', off);
+      b.title = off ? 'Sound off · click or press M to turn on' : 'Sound on · click or press M to mute';
+      b.setAttribute('aria-pressed', off ? 'false' : 'true');
+    }
   }
   // short haptic tick on phones that support it (Android; iOS Safari ignores vibrate)
   buzz(ms) { if (this.input.touchMode && navigator.vibrate) { try { navigator.vibrate(ms); } catch (e) { /* ignore */ } } }
@@ -1955,7 +2218,7 @@ class Game {
     // boost: no time limit, it slowly eats plankton (bar = reserve before you hit the minimum size)
     const can = p.canBoost(), burn = boostBurn(p.R).toFixed(1);
     ctx.fillStyle = can ? (p.dashing ? '#ffb36b' : '#9fc3d6') : '#ff8a7a';
-    ctx.fillText(!can ? 'BOOST · eat more first' : p.dashing ? `BOOSTING · −${burn} plankton/s` : (touch ? `BOOST · −${burn}/s` : `BOOST: hold click · −${burn}/s`), bx, y + 72);
+    ctx.fillText(!can ? (!p.massOK ? 'BOOST · eat more first' : p.stamina * BOOST_TIME < BOOST_RESUME ? `BOOST · recharging ${Math.max(1, Math.ceil((BOOST_RESUME / BOOST_TIME - p.stamina) * BOOST_RECHARGE))} s` : 'BOOST · let go to recharge') : p.dashing ? `BOOSTING · −${burn} plankton/s` : (touch ? `BOOST · −${burn}/s` : `BOOST: hold click · −${burn}/s`), bx, y + 72);
     const sw = bwid * 0.45;
     this.bar(ctx, bx, y + 80, sw, 8, p.fuel, p.dashing ? '#ffc27a' : can ? '#6fd3ff' : '#ff7a6a', p.dashing ? '#d66a1e' : can ? '#1d7fc4' : '#a63a2e');
     // torpedo indicator
