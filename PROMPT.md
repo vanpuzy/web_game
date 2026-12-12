@@ -4,7 +4,7 @@ You are an expert HTML5/JavaScript game developer. Build a complete, playable, t
 
 ## The game in one paragraph
 
-You are a spear-nosed fish in a glowing night ocean full of other fish. The ocean is packed with colorful bioluminescent plankton, in the style of slither.io-like .io games: every bite visibly grows you. Each fish has a deadly spear snout and one weak spot, a glowing belly on its side. If your spear hits a smaller fish's belly, it dies. If it hits a bigger fish's belly, you knock exactly your own scale count off it. Numbered torpedoes float around the map; tow one whose number is no higher than your scales, then fire it at a rival. Fish range from tiny minnows to colossal leviathans more than ten times their size.
+You are a spear-nosed fish in a glowing night ocean full of other fish. The ocean is packed with colorful bioluminescent plankton, in the style of slither.io-like .io games: every bite visibly grows you. Each fish has a deadly spear snout and one weak spot, a glowing belly on its side. If your spear hits a smaller fish's belly, it dies. If it hits a bigger fish's belly, you knock exactly your own scale count off it. Numbered torpedoes float around the map; tow one whose number is no higher than your scales, then fire it at a rival. There are no size or level caps: a fish keeps growing and levelling up for as long as its score climbs, as in slither.io.
 
 ## Technical constraints
 
@@ -18,9 +18,10 @@ You are a spear-nosed fish in a glowing night ocean full of other fish. The ocea
 
 ## World
 
-- Arena: 6400 × 6400, with a red glowing border and a darkened area outside it.
-- **Whirlpool** at the center, radius 950: swirls fish, plankton and idle torpedoes tangentially, with a gentle inward pull. Draw it as rotating glowing spiral arms.
-- **7 coral rocks**, radius 140–260, placed in a ring 1500–2500 px from the center. Pre-render each one to an offscreen canvas: irregular blob, shading, cracks, branching colorful corals, anemone dots. Fish bounce off rocks; torpedoes explode on them.
+- Arena: **14000 × 14000** (slither.io-style big map, `AREA_K = 14000²/6400² ≈ 4.79` times the original 6400 arena), with a red glowing border and a darkened area outside it. Food, torpedoes and rocks scale with `AREA_K` so density stays the same.
+- **Room cap:** at most **80 fish** (`MAX_FISH`) per arena, player included, like other .io rooms. Bots fill the free slots (79 + player); a dead bot respawns only when a slot is free.
+- **Whirlpool** at the center, radius 1300: swirls fish, plankton and idle torpedoes tangentially, with a gentle inward pull. Draw it as rotating glowing spiral arms.
+- **Coral rocks:** a ring of 7 (radius 140–260) 1900–2900 px from the center, plus about `7 × (AREA_K − 1)` ≈ 27 more (radius 140–280) scattered over the arena, more than 3200 px from the center and more than 1100 px apart. Pre-render each one to an offscreen canvas: irregular blob, shading, cracks, branching colorful corals, anemone dots. Fish bounce off rocks; torpedoes explode on them.
 - Background:
   - Deep-blue gradient.
   - A faint dot grid on the seafloor (half as many dots when zoomed far out).
@@ -28,14 +29,14 @@ You are a spear-nosed fish in a glowing night ocean full of other fish. The ocea
 
 ## Food & growth
 
-- **Plankton:** keep about 1800 alive (slither.io-style: fewer, chunkier pellets; values below are ×2 so total food is unchanged), refilling up to 25 per frame. Spills and death drops use at most 48 pellets/orbs each, merging values above that.
+- **Plankton:** keep about `1800 × AREA_K` ≈ 8600 alive (slither.io-style: fewer, chunkier pellets; values below are ×2 so total food is unchanged), refilling up to 25 per frame. Spills and death drops use at most 48 pellets/orbs each, merging values above that.
   - Many hues: cyan, teal, green, pink, magenta, violet, lime, gold.
-  - Values: most are worth 1, 18% are bigger and worth 2, and 28% of spawns are **gold rich plankton worth 3**, placed inside the whirlpool.
+  - Values: most are worth 1, 18% are bigger and worth 2, and `28% × 1800/target` of spawns (same density as before) are **gold rich plankton worth 3**, placed inside the whirlpool.
   - Look: a glowing dot with a bright core and 4 small rotating tendrils, pulsing gently. **Pre-render it as sprites** (hue rounded to 10, 8 rotation frames) so each plankton costs a single `drawImage`. Per-plankton path drawing was too slow.
 - **Eating:** each fish has a mouth at its head, with eat radius `0.9R`. Food within `1.7R + 28` is magnetically pulled into the mouth.
-  - Plankton adds to `progress`. When `progress ≥ scaleCost(scales) = round(10 × (1 + scales/70))`, the fish gains **+1 Scale**.
+  - Plankton adds to `progress`. When `progress ≥ scaleCost(scales) = round(10 × (1 + s/40 + (s/120)²))`, so a bigger fish needs more plankton per scale, the fish gains **+1 Scale**.
   - Show a small glow pop on each bite, plus an aggregated floating "+N Scales" text for the player.
-- **Size:** `R = 12 + 3.2 × (scales + progress/cost)^0.62`, multiplied by 1.08 at Tier 4. That gives R≈12 at 0 scales, ≈48 at 50, ≈122 at 300, and 160+ at 500. The drawn size lerps smoothly toward the target, both when growing and shrinking.
+- **Size:** `R = 12 + 3.2 × (scales + progress/cost)^0.62`, with no cap. That gives R≈12 at 0 scales, ≈48 at 50, ≈122 at 300, and 160+ at 500. The drawn size lerps smoothly toward the target, both when growing and shrinking.
 - **Scale orbs:** scales knocked off a fish burst out as collectible **fish scales** in that fish's color, worth +1 each.
   - Each one is drawn as a real cycloid scale from a cached sprite: a rounded free edge, growth-ring arcs, radial ridges, an iridescent gradient, a highlight and a white rim.
   - **Spill like slither.io:** dropped scales burst outward fast (`120–340 + 2.2R` px/s), so a bigger fish spills wider.
@@ -48,26 +49,23 @@ You are a spear-nosed fish in a glowing night ocean full of other fish. The ocea
   - Scales tumble slowly and flip like sequins (vertical scale `0.22 + 0.78×|cos(3.2t)|`), with a white glint when facing the viewer. If there are more than 90, spread the value across 90 orbs.
   - Orbs fly outward, slow down, and can't be eaten for their first 0.35 s.
   - They fade out after 40 s.
-- **Soft cap:** above 80 scales, a fish loses scales at `ex×0.003 + ex²×0.00003` per second, where `ex = scales − 80`. Giants of 200–450 can exist, with brief spikes after big kills. Without this, one bot reached 700+ by eating its victims' orbs.
+- **No soft cap:** there is no scale decay; size is limited only by what you can eat and keep.
 
-## Fish & evolution tiers
+## Fish, levels & styles
 
-| Scales | Tier | Speed | Turn (rad/s) | Knockback | Snout length (×R) | Look |
-|---|---|---|---|---|---|---|
-| 0–9 | 1 · Minnow Spear | 175 | 7.0 | 1.0 | 2.5 | Bright, small, forked tail |
-| 10–24 | 2 · Reef Marlin | 160 | 5.6 | 1.12 | 2.75 | Sail fin (opens wider while dashing), dark vertical bars |
-| 25–49 | 3 · Ocean Swordfish | 148 | 4.6 | 1.4 | 3.05 | Steel-toned body, crescent tail, long flat bill |
-| 50+ | 4 · Abyssal Leviathan | 136 | 3.8 | 1.6 | 2.6 | Dark body, bioluminescent aura and spots, glowing spear tip |
+- **Levels are unlimited** and come from the score: `level = 1 + floor(sqrt(scales / 3))`, so level L starts at `3 × (L−1)²` scales (L2: 3 · L3: 12 · L5: 48 · L10: 243 · L20: 1083). Each level has its own colour `hsl((190 + 23L) mod 360)` in the HUD and leaderboard.
+- **Body style is cosmetic, like a slither.io skin:** Minnow (bright, forked tail), Marlin (sail fin, dark bars), Swordfish (steel body, crescent tail) or Leviathan (dark body, glowing spots and spear tip). The player picks one in the menu; bots get a random one. A fish keeps its style for life, and every style has the same stats.
+- **Stats change smoothly with size** instead of per tier: snout length `2.75R` for everyone; cruise speed `165 px/s`; turn rate `clamp(7.2 / (1 + (R−12)×0.011), 2.4, 7.2)` rad/s; knockback `1 + clamp((R−12)/120, 0, 1) × 0.6`.
 
 - **Pace:** unhurried, like slither.io. Speeds are in px/s, and velocity eases toward the target at a rate of 3.2/s. Knockback impulses: about 250 for a body hit, 520 for a clash, a 290 escape boost after a belly hit, and a 320 push from a torpedo hit.
-- **Bigger is faster.** Let `giant = clamp(1 − (scales − 50)/500, 0.55, 1)`. Turn rate × `max(0.7, giant)` (× 0.9 while boosting). Cruise speed × `(0.85 + 0.15 × giant) × min(2.5, 1 + (R−12)×0.008)`, boost × `2.1 × min(3.5, 1 + (R−12)×0.012)`, so big fish out-swim small ones and a boosting giant crosses the screen as fast as a boosting minnow.
+- **Bigger is faster.** Turn rate × 0.9 while boosting. Cruise speed × `min(2.5, 1 + (R−12)×0.008)`, boost × `2.1 × min(3.5, 1 + (R−12)×0.012)`, so big fish out-swim small ones and a boosting giant crosses the screen as fast as a boosting minnow.
 - Every fish has:
   - A swimming tail wag and fluttering pectoral fins.
   - A body texture of overlapping scale arcs (free edge toward the tail, with a dark line plus a light offset line; skipped when the fish is tiny on screen), and an iridescent sheen band sweeping along the body.
   - Eyes on both sides and a white spear snout.
   - A **pulsing orange-red belly patch**, which turns pale while the fish has i-frames.
   - Flicker while it has i-frames, and a white flash when hit.
-- Moving below a tier threshold shrinks the fish smoothly and reverts it to the lower tier. Show an "EVOLVED!" or "DE-EVOLVED" banner and a burst of particles for the player.
+- Levelling up shows a "LEVEL UP!" banner with the new level and a burst of particles for the player; dropping a level shows a small floating "Level N".
 
 ## Combat: spear vs. belly
 
@@ -86,14 +84,14 @@ For each nearby pair, found with a spatial hash, check both directions:
    - `A.scales < B.scales`: B loses **`max(A.scales, round(12% × B.scales))`**, so a small fish nibbling a giant still takes a real bite. Everything lost is dropped as scale orbs plus matching plankton. B gets 1.0 s of i-frames and a forward escape boost, and A bounces back. If B reaches 0 or below, B dies.
    - `A.scales > B.scales`: **B dies instantly**, and all its scales burst out as orbs.
    - Equal scales, or A has 0 scales: both fish get a heavy knockback ("CLASH!") and nobody dies.
-2. **A's spear hits B's armored body, or the spears cross:** no damage. Elastic knockback split by mass (mass = R²) and multiplied by the attacker's tier knockback, so bigger fish push smaller ones farther. Add sparks and a ripple ring, and a 0.22 s cooldown.
+2. **A's spear hits B's armored body, or the spears cross:** no damage. Elastic knockback split by mass (mass = R²) and multiplied by the attacker's size knockback, so bigger fish push smaller ones farther. Add sparks and a ripple ring, and a 0.22 s cooldown.
 3. **Fish are solid.** Body circles vs body circles, and each fish's whole spear (base → tip) vs the other's body circles, are pushed apart by mass with the approaching velocity removed: nothing swims through a body or a spear shaft. The only exception is a spear point that is stabbing into the belly patch from the belly side (so belly strikes stay possible).
 
 Kills add an entry to the kill feed and give the killer credit for kills and scales extracted. A dead fish also drops a little plankton.
 
 ## Torpedoes
 
-- Keep about **30 idle torpedoes** on the map, spawning one every 2.2 s away from rocks.
+- Keep about **60 idle torpedoes** on the whole map (about 1 per screen, so they stay a rare prize), spawning one every 1.5 s away from rocks.
   - Values and spawn weights: 5 (30), 10 (25), 15 (20), 20 (15), 25 (10). Kept small on purpose: a torpedo trims a big fish so its spilled scales feed the small fish, instead of one-shotting almost anything.
   - Look: a metallic capsule with a red warhead, a yellow stripe and fins. Its size scales with value, and the number is printed on it.
 - **IDLE:** bobs gently inside a pulsing ring: **green if the player can tow it, red if not**. It never explodes.
@@ -110,9 +108,9 @@ Kills add an entry to the kill feed and give the killer credit for kills and sca
 
 ## Controls
 
-- **Mouse:** the fish turns toward the cursor at its tier's turn rate. Speed depends on cursor distance, with a minimum of 18%.
+- **Mouse:** the fish turns toward the cursor at its size's turn rate. Speed depends on cursor distance, with a minimum of 18%.
 - **Boost:** **hold the left mouse button** (slither.io-style) or Shift for **×2.1 speed**. Boosting kicks in almost instantly: velocity eases toward the target at 7/s instead of 3.2/s. **There is no stamina bar: boosting burns your own mass.**
-  - No time limit: boost lasts as long as you hold it. It burns `2 + R×0.04` plankton-progress points per second (≈2.8/s small, ≈7.3/s at 300 scales), always well below what a fish eats while foraging, so it costs food rather than draining scales fast: progress first, then whole scales. This can drop you a tier, and you lose a towed torpedo if your scales fall below its value.
+  - No time limit: boost lasts as long as you hold it. It burns `2 + R×0.04` plankton-progress points per second (≈2.8/s small, ≈7.3/s at 300 scales), always well below what a fish eats while foraging, so it costs food rather than draining scales fast: progress first, then whole scales. This can drop you a level, and you lose a towed torpedo if your scales fall below its value.
   - You can only boost while `scales + progress/cost > 2`, so a fresh fish has to eat before it has anything to boost with.
   - All of the burnt plankton trickles out behind the tail as ordinary small pellets in the fish's color (value 2 each, ≈1–2 per second), which other fish can chase and eat. The booster can't re-eat its own trail for 2 s.
   - The HUD shows a BOOST panel above the minimap (status + "−X plankton/s" + current scale progress) and the bottom bar's reserve `clamp((mass − 2)/12, 0, 1)`. Bots use the same reserve value to decide when they can afford to boost.
@@ -131,7 +129,7 @@ Kills add an entry to the kill feed and give the killer credit for kills and sca
   - The minimap moves to the top-left and the HUD bar to the top.
 - Enter starts the game from the menu or the death screen. Releasing all keys on window blur stops dashing.
 
-## AI bots (36)
+## AI bots (79: fill the room up to MAX_FISH)
 
 - Starting sizes: 40% at 0–9, 28% at 10–24, 15% at 25–49, 7% at 50–110, and **10% giants at 160–340**.
 - A dead bot respawns after 2–4.5 s, away from the player and from big fish. Respawn sizes: 55% at 0–8, 27% at 10–24, 13% at 25–60, and 5% giants at 150–280.
@@ -158,13 +156,13 @@ Steering always looks ahead to avoid rocks and is pushed away from the arena wal
 - **Menu:**
   - The live ocean plays behind it, with the camera following a leader.
   - Title panel with the title "Spearfish.io" and the subtitle "Scale & Torpedo".
-  - Name input (saved to localStorage inside try/catch), 8 skin-color swatches, a big PLAY button, and short tips.
+  - Name input (saved to localStorage inside try/catch), 8 skin-color swatches, 4 body-style chips (Minnow / Marlin / Swordfish / Leviathan), a big PLAY button, and short tips.
 - **HUD, drawn on canvas:**
   - Top-right: leaderboard of the top 8 (top 5 on narrow screens), with the player's rank on an extra row if they're outside the list.
   - Bottom-center panel:
-    - Tier name and scale count.
-    - Progress bar to the next scale and bar toward the next tier.
-    - Stamina bar.
+    - "LEVEL L · STYLE" and scale count.
+    - Progress bar to the next scale, and "Level L+1 at N scales" with a bar toward it.
+    - Boost line and reserve bar.
     - Torpedo indicator, either "TORPEDO 18 · RMB / SPACE" or "No torpedo · tow one ≤ N".
   - Bottom-right: minimap with bounds, rocks, whirlpool, idle torpedoes (green or red), the top 5 fish, the player arrow and the view rectangle.
   - Top-left: kill feed.

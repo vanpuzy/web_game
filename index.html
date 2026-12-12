@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <title>Spearfish.io: Scale & Torpedo</title>
-<meta name="claude:search" content="A top-down .io-style arena game where you play a spear-nosed fish in a glowing ocean. Eat plankton to grow through four species tiers, spear the glowing belly weak spot of rival fish, and tow numbered torpedoes to fire at enemies. Features 28 AI bots, a whirlpool, coral rocks, a leaderboard, minimap and touch controls.">
+<meta name="claude:search" content="A top-down .io-style arena game where you play a spear-nosed fish in a glowing ocean. Eat plankton to grow and level up without limit (pick one of four body styles), spear the glowing belly weak spot of rival fish, and tow numbered torpedoes to fire at enemies. Features a slither.io-style 14000 px arena with up to 80 fish per room, a whirlpool, coral rocks, a leaderboard, minimap and touch controls.">
 <style>
   html,body{margin:0;height:100%;overflow:hidden;background:#021422;font-family:"Segoe UI",system-ui,-apple-system,Roboto,sans-serif;color:#e8f7ff;user-select:none;-webkit-user-select:none;touch-action:none;-webkit-tap-highlight-color:transparent}
   canvas{display:block;position:fixed;inset:0;width:100%;height:100%;cursor:crosshair}
@@ -19,6 +19,9 @@
   .skins{display:flex;justify-content:center;gap:9px;margin:14px 0 18px;flex-wrap:wrap}
   .sw{width:30px;height:30px;border-radius:50%;cursor:pointer;border:3px solid transparent;box-shadow:0 0 10px rgba(0,0,0,.4);transition:transform .12s}
   .sw:hover{transform:scale(1.12)}
+  .styles{display:flex;justify-content:center;gap:6px;margin:-6px 0 16px;flex-wrap:wrap}
+  .stc{padding:5px 10px;border-radius:9px;font-size:12px;font-weight:700;cursor:pointer;color:#bfefff;background:rgba(120,220,255,.1);border:1px solid rgba(120,220,255,.25)}
+  .stc.sel{background:rgba(120,220,255,.32);color:#fff;border-color:#bff6ff}
   .sw.sel{border-color:#fff;transform:scale(1.18);box-shadow:0 0 16px currentColor}
   .btn{width:100%;padding:15px;border:none;border-radius:14px;font-size:22px;font-weight:900;letter-spacing:2px;color:#03223a;cursor:pointer;background:linear-gradient(180deg,#8cf5ff,#29c4ff);box-shadow:0 6px 0 #1179b0,0 10px 30px rgba(40,190,255,.45);transition:transform .08s}
   .btn:active{transform:translateY(4px);box-shadow:0 2px 0 #1179b0}
@@ -59,6 +62,7 @@
     <div class="sub">Scale &amp; Torpedo</div>
     <input id="nameInput" maxlength="16" placeholder="Enter your name" autocomplete="off">
     <div class="skins" id="skins"></div>
+    <div class="styles" id="styles"></div>
     <button class="btn" id="playBtn">PLAY</button>
     <div class="tips">
       🐟 Eat <b>plankton</b> to grow. ~5 plankton = <b>+1 Scale</b> (more as you grow). Gold plankton swirl in the whirlpool.<br>
@@ -120,7 +124,9 @@ function segSegDist2(a, b, c, d) {
 /* =====================================================================
    Config
    ===================================================================== */
-const WORLD = { w: 6400, h: 6400 };
+// slither.io-style big arena (was 6400 x 6400): ~4.8x the area, food / torpedoes / rocks scaled with it
+const WORLD = { w: 14000, h: 14000 };
+const AREA_K = (14000 * 14000) / (6400 * 6400);   // ~4.79: how much bigger than the original arena
 const SCALE_PER = 10;              // plankton progress needed for +1 scale (at 0 scales)
 // Boost (slither-style): costs your own mass; you can't boost below BOOST_FLOOR scales
 const NIBBLE_PCT = 0.12;                         // belly nibble on a bigger fish removes max(attacker scales, 12% of victim)
@@ -141,13 +147,14 @@ const swimSizeK = R => Math.min(2.5, 1 + Math.max(0, R - 12) * 0.008);
 //   0 scales: 10 · 50: 24 · 100: 42 · 200: 88 · 300: 148 · 500: 309
 const scaleCost = s => Math.round(SCALE_PER * (1 + s / 40 + (s / 120) ** 2));
 // slither-style food: fewer, chunkier pellets (half the count, double the value = same food overall, far fewer draws)
-const PLANKTON_TARGET = 1800;
+const PLANKTON_TARGET = Math.round(1800 * AREA_K);   // same food density as before (~8600)
+const RICH_CHANCE = 0.28 * 1800 / PLANKTON_TARGET;   // gold plankton stay as dense in the whirlpool as before
 const FOOD_MULT = 2;                              // value multiplier per pellet vs the original 1/2/3
 const DROP_PIECES = 48;                           // max pellets / scale orbs per spill; values merge above this
 // Food dropped by boosting / spills dissolves over time; without this it piled up (3.9k -> 10k+ items in 5 min) and the game lagged
 const DROP_TTL_BOOST = 35, DROP_TTL_SPILL = 50;
-const DROP_HARD = 1000;                           // no new boost-trail pellets while more than this many dropped pellets exist
-const DROP_CAP = 700;                             // above this many dropped pellets, they dissolve 4x faster
+const DROP_HARD = 3000;                           // no new boost-trail pellets while more than this many dropped pellets exist
+const DROP_CAP = 2000;                             // above this many dropped pellets, they dissolve 4x faster
 // Adaptive quality: drops a level when FPS sags, climbs back when there is headroom.
 //   dpr: max canvas pixel ratio · fish: fish drawn in full detail (the rest use a cheap silhouette)
 //   labels: name tags drawn · particles: particle cap · rays/caustics: decorative light layers
@@ -157,8 +164,11 @@ const QUALITY = [
   { dpr: 1,    fish: 6,  labels: 9,  particles: 650,  rays: false, caustics: true },
   { dpr: 0.75, fish: 4,  labels: 7,  particles: 400,  rays: false, caustics: false },
 ];
-const TORPEDO_TARGET = 30;
-const BOT_COUNT = 36;
+const TORPEDO_TARGET = 60;          // idle torpedoes on the whole map (~0.4x the old density: ~1 per screen, so they stay a rare prize)
+// Room capacity like other .io games: at most MAX_FISH fish (players + bots) in one arena.
+// Bots fill every free slot and a dead bot is replaced, but the room never goes above the cap.
+const MAX_FISH = 80;
+const BOT_COUNT = MAX_FISH - 1;                  // one slot kept for the player
 const TORPEDO_SPEED = 680;
 const TORPEDO_RANGE = 650;
 const TORPEDO_LIFE = 1.5;
@@ -167,15 +177,20 @@ const TORPEDO_LIFE = 1.5;
 const TORPEDO_VALUES = [[5, 30], [10, 25], [15, 20], [20, 15], [25, 10]];
 const PLANKTON_HUES = [175, 190, 140, 300, 330, 265, 95, 45];
 
-const TIERS = [
-  { name: 'Minnow Spear',      min: 0,  speed: 175, turn: 7.0, kb: 1.0,  snout: 2.5 },
-  { name: 'Reef Marlin',       min: 10, speed: 160, turn: 5.6, kb: 1.12, snout: 2.75 },
-  { name: 'Ocean Swordfish',   min: 25, speed: 148, turn: 4.6, kb: 1.4,  snout: 3.05 },
-  { name: 'Abyssal Leviathan', min: 50, speed: 136, turn: 3.8, kb: 1.6, snout: 2.6 },
-];
+// Fish look like slither.io skins: a fish keeps its body style for life (chosen in the menu, random for bots)
+// and simply grows. Style is cosmetic only: every style has the same spear and stats.
+const STYLES = ['Minnow', 'Marlin', 'Swordfish', 'Leviathan'];
+const SNOUT = 2.75;                               // spear length in R, the same for everyone
+// Unlimited levels from the score: level L starts at 3*(L-1)^2 scales  (L2: 3 · L3: 12 · L5: 48 · L10: 243 · L20: 1083)
+const levelOf = s => 1 + Math.floor(Math.sqrt(Math.max(0, s) / 3));
+const levelMin = L => 3 * (L - 1) * (L - 1);
+const levelHue = L => (190 + L * 23) % 360;
+// Stats change smoothly with size instead of jumping per tier
+const BASE_SPEED = 165;                           // px/s cruise for a fresh fish (x swimSizeK as it grows)
+const fishTurn = R => clamp(7.2 / (1 + Math.max(0, R - 12) * 0.011), 2.4, 7.2);   // rad/s: R=19 6.7 · R=66 4.5 · R=132 3.1
+const fishKB = R => 1 + clamp((R - 12) / 120, 0, 1) * 0.6;                         // knockback multiplier 1 .. 1.6
 // remove elements in place (no new array each frame = less garbage-collection stutter)
 function compact(arr, keep) { let j = 0; for (let i = 0; i < arr.length; i++) { const v = arr[i]; if (keep(v)) arr[j++] = v; } arr.length = j; return arr; }
-const tierOf = s => (s >= 50 ? 3 : s >= 25 ? 2 : s >= 10 ? 1 : 0);
 const SKIN_HUES = [190, 160, 115, 48, 22, 345, 285, 225];
 const BOT_NAMES = ['Barracuda', 'Neptune', 'Coralina', 'Spike', 'Riptide', 'Abyss', 'Mako', 'Tsunami', 'Pike', 'Glimmer',
   'Lancer', 'Kraken Jr', 'Reefer', 'Bubbles', 'Saltwater', 'Finnick', 'Jabber', 'Harpoon', 'Deep Blue', 'Ripcurl',
@@ -513,7 +528,8 @@ class Fish {
     this.name = opts.name; this.hue = opts.hue; this.isPlayer = !!opts.isPlayer;
     this.x = opts.x; this.y = opts.y;
     this.scales = opts.scales | 0; this.progress = 0;
-    this.tier = tierOf(this.scales);
+    this.style = opts.style !== undefined ? opts.style : randi(0, STYLES.length - 1);   // body look, fixed for life
+    this.level = levelOf(this.scales);
     this.angle = rand(0, TAU); this.vx = 0; this.vy = 0;
     this.R = this.targetR();
     this.dashing = false; this.boostDrop = 0;
@@ -528,16 +544,14 @@ class Fish {
   }
   targetR() {
     const s = this.scales + this.progress / scaleCost(this.scales);
-    let r = 12 + 3.2 * Math.pow(s, 0.62);
-    if (this.tier === 3) r *= 1.08;
-    return r;
+    return 12 + 3.2 * Math.pow(s, 0.62);   // no cap: keeps growing with the score
   }
   get body() { return this.R * this.R; }
   // world-space hitboxes from position, rotation and current visual scale
   computeHB() {
     const R = this.R, c = Math.cos(this.angle), s = Math.sin(this.angle), x = this.x, y = this.y, hb = this.hb;
     const L = (lx, ly, o) => { o.x = x + lx * c - ly * s; o.y = y + lx * s + ly * c; return o; };
-    const sn = TIERS[this.tier].snout;
+    const sn = SNOUT;
     L(sn * R, 0, hb.tip);
     L(1.1 * R, 0, hb.base);
     L((1.1 + (sn - 1.1) * 0.45) * R, 0, hb.mid);
@@ -551,13 +565,11 @@ class Fish {
   bellyNormal() { return { x: -Math.sin(this.angle), y: Math.cos(this.angle) }; }
 
   update(dt) {
-    const g = this.game, T = TIERS[this.tier];
+    const g = this.game;
     this.iframes -= dt; this.attackCD -= dt; this.flash -= dt; this.needTextCD -= dt;
-    // steering with tier-dependent turn radius
+    // head follows the cursor: turn rate falls smoothly with size (a little slower while boosting)
     const d = angDiff(this.angle, this.ctrl.angle);
-    const giant = clamp(1 - (this.scales - 50) / 500, 0.55, 1);
-    // head follows the cursor: tier turn rate, softened for giants (never below 70%) and a little while boosting
-    const maxTurn = T.turn * Math.max(0.7, giant) * dt * (this.dashing ? 0.9 : 1);
+    const maxTurn = fishTurn(this.R) * dt * (this.dashing ? 0.9 : 1);
     this.angle += clamp(d, -maxTurn, maxTurn);
     // boost: only possible with mass above the floor
     const wasDashing = this.dashing;
@@ -569,7 +581,7 @@ class Fish {
       for (let i = 0; i < 18; i++) g.emit(this.x - c0 * this.R * 1.3, this.y - s0 * this.R * 1.3, -c0 * rand(80, 220) + rand(-60, 60), -s0 * rand(80, 220) + rand(-60, 60), rand(0.5, 1), rand(2, 4) * this.R / 16, 195, 70, 85, 'bubble', 1.5, 3);
     }
     if (this.dashing) this.burnForBoost(dt);
-    let speed = T.speed * (0.85 + giant * 0.15) * this.ctrl.throttle * (this.dashing ? BOOST_MULT * boostSizeK(this.R) : swimSizeK(this.R));
+    let speed = BASE_SPEED * this.ctrl.throttle * (this.dashing ? BOOST_MULT * boostSizeK(this.R) : swimSizeK(this.R));
     if (this.towed) speed *= 1 - 0.32 * clamp(this.towed.value / Math.max(1, this.scales), 0, 1);
     const k = Math.min(1, dt * (this.dashing ? 7 : 3.2));   // boost kicks in almost instantly
     // split velocity into along-heading and sideways parts. While the fish is being shoved (moving much faster
@@ -633,7 +645,7 @@ class Fish {
     let burnt = boostBurn(this.R) * dt;   // plankton-progress points (see boostBurn)
     this.progress -= burnt;
     while (this.progress < 0 && this.scales > BOOST_FLOOR) {
-      this.scales -= 1; this.checkTier();
+      this.scales -= 1; this.checkLevel();
       this.progress += scaleCost(this.scales);
       if (this.towed && this.towed.value > this.scales) this.game.detachTorpedo(this, true);
     }
@@ -659,17 +671,17 @@ class Fish {
   gainScales(n) {
     this.scales += n;
     if (this.scales > this.peak) this.peak = this.scales;
-    this.checkTier();
+    this.checkLevel();
     if (this.isPlayer) this.game.playerGain(n);
   }
   loseScales(n) {
     this.scales = Math.max(0, this.scales - n);
-    this.checkTier();
+    this.checkLevel();
     if (this.towed && this.towed.value > this.scales) this.game.detachTorpedo(this, true);
   }
-  checkTier() {
-    const t = tierOf(this.scales);
-    if (t !== this.tier) { const up = t > this.tier; this.tier = t; this.game.onTierChange(this, up); }
+  checkLevel() {
+    const L = levelOf(this.scales);
+    if (L !== this.level) { const up = L > this.level; this.level = L; this.game.onLevelChange(this, up); }
   }
 }
 Fish.nextId = 1;
@@ -701,7 +713,7 @@ class BotController {
     const f = this.f, b = o.hb.belly, n = o.bellyNormal();
     const side = (f.x - o.x) * n.x + (f.y - o.y) * n.y;
     if (side > o.R * 0.3) return b;
-    const k = o.R * 1.6 + f.R * TIERS[f.tier].snout;
+    const k = o.R * 1.6 + f.R * SNOUT;
     return { x: b.x + n.x * k, y: b.y + n.y * k };
   }
   avoid(a) {
@@ -1163,7 +1175,7 @@ class Game {
     this.tmp = []; this.tmp2 = [];
     this.cam = { x: WORLD.w / 2, y: WORLD.h / 2, zoom: 0.6, shake: 0, ox: 0, oy: 0 };
     this.hitStop = 0; this.player = null; this.banner = null; this.gainText = null; this.maxR = 0; this.maxReach = 0;
-    this.whirl = { x: WORLD.w / 2, y: WORLD.h / 2, r: 950, rot: 0 };
+    this.whirl = { x: WORLD.w / 2, y: WORLD.h / 2, r: 1300, rot: 0 };
     this.torpedoTimer = 0; this.deathTimer = -1; this.spectate = null;
     this.selectedHue = SKIN_HUES[0];
     this.motes = Array.from({ length: 70 }, () => ({ x: Math.random(), y: Math.random(), z: rand(0.2, 1), s: rand(0.6, 2) }));
@@ -1190,6 +1202,15 @@ class Game {
       d.style.color = `hsl(${h},90%,60%)`;
       d.onclick = () => { this.selectedHue = h; sk.querySelectorAll('.sw').forEach(x => x.classList.remove('sel')); d.classList.add('sel'); };
       sk.appendChild(d);
+    });
+    // body style picker (cosmetic, like a slither.io skin)
+    const st = document.getElementById('styles');
+    this.selectedStyle = 0;
+    STYLES.forEach((name, i) => {
+      const b = document.createElement('div');
+      b.className = 'stc' + (i === 0 ? ' sel' : ''); b.textContent = name;
+      b.onclick = () => { this.sfx('click'); this.selectedStyle = i; st.querySelectorAll('.stc').forEach(x => x.classList.remove('sel')); b.classList.add('sel'); };
+      st.appendChild(b);
     });
     const ni = document.getElementById('nameInput');
     try { ni.value = localStorage.getItem('spearfish_name') || ''; } catch (e) { /* ignore */ }
@@ -1259,11 +1280,17 @@ class Game {
 
   buildWorld() {
     const W = WORLD.w, H = WORLD.h, cx = W / 2, cy = H / 2;
-    // 6 coral rocks arranged around the whirlpool, with jitter
+    // coral rocks: the original ring around the whirlpool, plus more scattered over the bigger arena
     const n = 7, off = rand(0, TAU);
     for (let i = 0; i < n; i++) {
-      const a = off + i / n * TAU + rand(-0.25, 0.25), d = rand(1500, 2500);
+      const a = off + i / n * TAU + rand(-0.25, 0.25), d = rand(1900, 2900);
       this.rocks.push(new Obstacle(cx + Math.cos(a) * d, cy + Math.sin(a) * d, rand(140, 260)));
+    }
+    for (let tries = 0, extra = Math.round(7 * (AREA_K - 1)); tries < 600 && extra > 0; tries++) {
+      const x = rand(500, W - 500), y = rand(500, H - 500);
+      if (dist2(x, y, cx, cy) < 3200 * 3200) continue;                                   // keep the centre ring clear
+      if (this.rocks.some(r => dist2(x, y, r.x, r.y) < 1100 * 1100)) continue;           // spread them out
+      this.rocks.push(new Obstacle(x, y, rand(140, 280))); extra--;
     }
     for (let i = 0; i < PLANKTON_TARGET; i++) this.spawnPlankton();
     for (let i = 0; i < TORPEDO_TARGET; i++) this.spawnTorpedo();
@@ -1287,7 +1314,7 @@ class Game {
     return { x: rand(margin, WORLD.w - margin), y: rand(margin, WORLD.h - margin) };
   }
   spawnPlankton() {
-    let x, y, rich = Math.random() < 0.28;
+    let x, y, rich = Math.random() < RICH_CHANCE;
     if (rich) { const a = rand(0, TAU), d = Math.sqrt(Math.random()) * this.whirl.r * 0.95; x = this.whirl.x + Math.cos(a) * d; y = this.whirl.y + Math.sin(a) * d; }
     else { x = rand(30, WORLD.w - 30); y = rand(30, WORLD.h - 30); }
     if (this.rocks.some(r => dist2(x, y, r.x, r.y) < r.hitR * r.hitR)) return;
@@ -1319,7 +1346,7 @@ class Game {
     document.getElementById('menu').classList.add('hidden');
     document.getElementById('death').classList.add('hidden');
     const p = this.freeSpot(400, 3);
-    const f = new Fish(this, { name, hue: this.selectedHue, scales: 3, x: p.x, y: p.y, isPlayer: true });
+    const f = new Fish(this, { name, hue: this.selectedHue, style: this.selectedStyle, scales: 3, x: p.x, y: p.y, isPlayer: true });
     f.angle = Math.atan2(this.whirl.y - f.y, this.whirl.x - f.x);
     this.player = f; this.fish.push(f);
     this.state = 'playing'; this.deathTimer = -1; this.spectate = null;
@@ -1366,18 +1393,22 @@ class Game {
       t.amount = n; this.texts.push(t); this.gainText = t;
     }
   }
-  onTierChange(f, up) {
-    for (let i = 0; i < 30; i++) {
-      const a = rand(0, TAU), sp = rand(80, 260);
-      this.emit(f.x, f.y, Math.cos(a) * sp, Math.sin(a) * sp, rand(0.5, 1), rand(6, 14), up ? 50 : 0, 100, 65, 'glow', 2.5);
+  onLevelChange(f, up) {
+    if (!up) { if (f.isPlayer) this.text(f.x, f.y - f.R * 2.2, `Level ${f.level}`, '#ff9d7a', 15, 1.0); return; }
+    if (this.onScreen(f.x, f.y, f.R * 3)) {
+      for (let i = 0; i < 24; i++) {
+        const a = rand(0, TAU), sp = rand(80, 260);
+        this.emit(f.x, f.y, Math.cos(a) * sp, Math.sin(a) * sp, rand(0.5, 1), rand(6, 14), 50, 100, 65, 'glow', 2.5);
+      }
+      this.emit(f.x, f.y, 0, 0, 0.7, f.R, 50, 100, 70, 'ring', 0, 260);
     }
-    this.emit(f.x, f.y, 0, 0, 0.7, f.R, up ? 50 : 0, 100, 70, 'ring', 0, 260);
     if (f.isPlayer) {
-      this.showBanner(up ? 'EVOLVED!' : 'DE-EVOLVED', `Tier ${f.tier + 1} · ${TIERS[f.tier].name}`, up ? 48 : 5);
-      this.sfx(up ? 'evolve' : 'devolve');
-      this.shake(up ? 6 : 10);
+      this.showBanner('LEVEL UP!', `Level ${f.level}`, levelHue(f.level));
+      this.sfx('evolve');
+      this.shake(5);
     }
   }
+
   // Spill scales as food for everyone (slither-style). opts:
   //   from  - the fish that lost them (it can't re-eat its own scales for 2 s)
   //   dir   - burst direction (radians); omitted = all around
@@ -1416,7 +1447,7 @@ class Game {
     if (!victim.alive) return;
     const lost = victim.scales;
     victim.alive = false;
-    this.dropOrbs(victim.x, victim.y, lost, victim.hue, { R: victim.R, flesh: Math.max(4, lost * 1.5 + victim.progress / 2), along: { x: victim.x, y: victim.y, a: victim.angle, len: victim.R * (TIERS[victim.tier].snout + 1.3) } });
+    this.dropOrbs(victim.x, victim.y, lost, victim.hue, { R: victim.R, flesh: Math.max(4, lost * 1.5 + victim.progress / 2), along: { x: victim.x, y: victim.y, a: victim.angle, len: victim.R * (SNOUT + 1.3) } });
     victim.scales = 0;
     if (victim.towed) this.detachTorpedo(victim, false);
     if (killer && killer !== victim) { killer.kills++; killer.extracted += lost; }
@@ -1524,7 +1555,7 @@ class Game {
     let dx = B.x - A.x, dy = B.y - A.y, d = Math.hypot(dx, dy);
     if (d < 0.001) { dx = Math.cos(A.angle); dy = Math.sin(A.angle); d = 1; }
     const nx = dx / d, ny = dy / d, mA = A.body, mB = B.body, tot = mA + mB;
-    const iB = base * (2 * mA / tot) * TIERS[A.tier].kb, iA = base * (2 * mB / tot) * TIERS[B.tier].kb;
+    const iB = base * (2 * mA / tot) * fishKB(A.R), iA = base * (2 * mB / tot) * fishKB(B.R);
     B.vx += nx * iB; B.vy += ny * iB; A.vx -= nx * iA; A.vy -= ny * iA;
     if (hx !== undefined && this.onScreen(hx, hy, 50)) {
       this.sfx('bump', hx, hy);
@@ -1681,11 +1712,11 @@ class Game {
     const list = this.fish;
     for (const A of list) {
       if (!A.alive) continue;
-      const reach = A.R * (TIERS[A.tier].snout + 1.5) + this.maxReach + 20;   // covers the other fish's spear too, however big
+      const reach = A.R * (SNOUT + 1.5) + this.maxReach + 20;   // covers the other fish's spear too, however big
       const near = this.fishGrid.query(A.x, A.y, reach, this.tmp);
       for (const B of near) {
         if (B.id <= A.id || !B.alive || !A.alive) continue;
-        const rr = A.R * TIERS[A.tier].snout + B.R * TIERS[B.tier].snout + 20;
+        const rr = (A.R + B.R) * SNOUT + 20;
         if (dist2(A.x, A.y, B.x, B.y) > rr * rr) continue;
         this.checkStrike(A, B);
         if (A.alive && B.alive) this.checkStrike(B, A);
@@ -1826,7 +1857,7 @@ class Game {
     }
     compact(this.torpedoes, t => !t.dead);
     this.torpedoTimer -= dt;
-    if (idle < TORPEDO_TARGET && this.torpedoTimer <= 0) { this.torpedoTimer = 2.2; this.spawnTorpedo(); }
+    if (idle < TORPEDO_TARGET && this.torpedoTimer <= 0) { this.torpedoTimer = 1.5; this.spawnTorpedo(); }
   }
 
   update(dt) {
@@ -1837,7 +1868,7 @@ class Game {
     for (const f of this.fish) if (f.alive) f.update(dt);
     this.fishGrid.clear();
     this.maxR = 0; this.maxReach = 0;
-    for (const f of this.fish) if (f.alive) { f.computeHB(); this.fishGrid.insert(f); if (f.R > this.maxR) this.maxR = f.R; const rc = f.R * (TIERS[f.tier].snout + 1.5); if (rc > this.maxReach) this.maxReach = rc; }
+    for (const f of this.fish) if (f.alive) { f.computeHB(); this.fishGrid.insert(f); if (f.R > this.maxR) this.maxR = f.R; const rc = f.R * (SNOUT + 1.5); if (rc > this.maxReach) this.maxReach = rc; }
     this.rockCollisions();
     this.fishCombat();
     for (const f of this.fish) if (f.alive) f.computeHB();
@@ -1851,6 +1882,7 @@ class Game {
     const ready = this.respawns.filter(r => r.t <= 0);
     this.respawns = this.respawns.filter(r => r.t > 0);
     for (let i = 0; i < ready.length; i++) {
+      if (this.fish.length >= MAX_FISH) { this.respawns.push({ t: rand(1, 2) }); continue; }   // room full: wait for a slot
       const used = new Set(this.fish.map(f => f.name));
       const name = BOT_NAMES.find(n => !used.has(n) && Math.random() < 0.5) || pick(BOT_NAMES);
       const r = Math.random();
@@ -2177,7 +2209,7 @@ class Game {
     ctx.strokeStyle = 'rgba(255,90,90,0.5)'; ctx.lineWidth = 6;
     ctx.strokeRect(0, 0, WORLD.w, WORLD.h);
     ctx.fillStyle = 'rgba(0,5,15,0.55)';
-    const B = 3000;
+    const B = 40000;   // darkened outside, wide enough for the most zoomed-out camera
     ctx.fillRect(-B, -B, WORLD.w + B * 2, B); ctx.fillRect(-B, WORLD.h, WORLD.w + B * 2, B);
     ctx.fillRect(-B, 0, B, WORLD.h); ctx.fillRect(WORLD.w, 0, B, WORLD.h);
   }
@@ -2265,7 +2297,7 @@ class Game {
   bodySprite(f, body, back, belly) {
     const k = clamp(this.cam.zoom * this.dpr, 0.08, 2.5), R = f.R, px = R * k;
     let b = f._body;
-    if (b && b.tier === f.tier && b.hue === f.hue && Math.abs(b.px - px) / b.px < 0.12) return b;
+    if (b && b.style === f.style && b.hue === f.hue && Math.abs(b.px - px) / b.px < 0.12) return b;
     const pad = 3, pw = Math.ceil(2.75 * px) + pad * 2, ph = Math.ceil(1.5 * px) + pad * 2;
     if (!b) b = f._body = { c: document.createElement('canvas') };
     const c = b.c;
@@ -2284,7 +2316,7 @@ class Game {
     path(); g.fillStyle = bg; g.fill();
     g.lineWidth = Math.max(1 / k, R * 0.05); g.strokeStyle = 'rgba(0,10,25,0.45)'; g.stroke();
     g.save(); path(); g.clip();
-    const h = f.hue, tier = f.tier;
+    const h = f.hue, tier = f.style;
     if (tier === 1) { g.fillStyle = `hsla(${h + 200},60%,20%,0.35)`; for (let i = 0; i < 4; i++) g.fillRect((0.55 - i * 0.42) * R, -0.8 * R, 0.13 * R, 0.8 * R); }
     if (tier >= 2) { g.fillStyle = 'rgba(0,0,0,0.25)'; g.fillRect(-1.4 * R, -0.08 * R, 2.6 * R, 0.16 * R); }
     if (px > 9) {   // overlapping scales, free edge toward the tail
@@ -2300,11 +2332,11 @@ class Game {
       g.strokeStyle = 'rgba(255,255,255,0.14)'; g.stroke();
     }
     g.restore();
-    Object.assign(b, { px, R, tier, hue: f.hue, pw, ph, ox: (pad + 1.4 * px) / k, oy: (pad + 0.75 * px) / k, w: pw / k, h: ph / k });
+    Object.assign(b, { px, R, style: f.style, hue: f.hue, pw, ph, ox: (pad + 1.4 * px) / k, oy: (pad + 0.75 * px) / k, w: pw / k, h: ph / k });
     return b;
   }
   drawFish(ctx, f, lite = false) {
-    const R = f.R, h = f.hue, tier = f.tier, T = TIERS[tier], time = this.time;
+    const R = f.R, h = f.hue, tier = f.style, time = this.time;   // 'tier' here = body style (cosmetic)
     ctx.save();
     ctx.translate(f.x, f.y); ctx.rotate(f.angle);
     if (f.iframes > 0 && Math.floor(time * 18) % 2 === 0) ctx.globalAlpha = 0.4;
@@ -2400,7 +2432,7 @@ class Game {
       ctx.beginPath(); ctx.moveTo(1.0 * R, -0.1 * R); ctx.quadraticCurveTo(0, -0.3 * R, -1.2 * R, -0.05 * R); ctx.stroke();
     }
     // spear snout
-    const sn = T.snout * R;
+    const sn = SNOUT * R;
     let sg = tier === 3 ? `hsl(${h + 160},70%,60%)` : '#e4ecf3';
     if (!lite) { sg = ctx.createLinearGradient(1.1 * R, 0, sn, 0); sg.addColorStop(0, tier === 3 ? `hsl(${h},40%,35%)` : '#c9d6e2'); sg.addColorStop(1, tier === 3 ? `hsl(${h + 160},100%,75%)` : '#ffffff'); }
     ctx.fillStyle = sg;
@@ -2519,7 +2551,7 @@ class Game {
       ctx.fillStyle = rank === 1 ? '#ffd35c' : me ? '#fff' : '#cfe6f2';
       let name = f.name; if (name.length > 12) name = name.slice(0, 11) + '…';
       ctx.fillText(`${rank}. ${name}`, x + 12, ry);
-      ctx.textAlign = 'right'; ctx.fillStyle = `hsl(${[190, 160, 40, 290][f.tier]},90%,72%)`;
+      ctx.textAlign = 'right'; ctx.fillStyle = `hsl(${levelHue(f.level)},90%,72%)`;
       ctx.fillText(f.scales, x + w - 12, ry);
     };
     top.forEach((f, i) => row(f, i + 1, y + 36 + i * lh + lh / 2 - 4));
@@ -2593,25 +2625,21 @@ class Game {
     const x = (W - w) / 2, y = touch ? 10 : H - h - 14;
     const tx = touch && W < 700 ? x : x;
     this.panel(ctx, tx, y, w, h);
-    const tier = p.tier, T = TIERS[tier], next = TIERS[tier + 1];
-    const tierCol = `hsl(${[190, 160, 40, 290][tier]},90%,70%)`;
+    const L = p.level, tierCol = `hsl(${levelHue(L)},90%,70%)`;
     ctx.textBaseline = 'middle';
-    // tier + scales
+    // level (unlimited) + scales
     ctx.textAlign = 'left'; ctx.font = '800 13px "Segoe UI",sans-serif'; ctx.fillStyle = tierCol;
-    ctx.fillText(`TIER ${tier + 1} · ${T.name.toUpperCase()}`, tx + 14, y + 16);
+    ctx.fillText(`LEVEL ${L} · ${STYLES[p.style].toUpperCase()}`, tx + 14, y + 16);
     ctx.textAlign = 'right'; ctx.font = '900 20px "Segoe UI",sans-serif'; ctx.fillStyle = '#fff';
     ctx.fillText(`${p.scales}`, tx + w - 62, y + 17);
     ctx.font = '700 11px "Segoe UI",sans-serif'; ctx.fillStyle = '#9fc3d6'; ctx.fillText('SCALES', tx + w - 12, y + 18);
     // progress to next scale
     const bx = tx + 14, bwid = w - 28;
     this.bar(ctx, bx, y + 30, bwid, 10, p.progress / scaleCost(p.scales), '#5cffb0', '#1fae74');
-    // progress to next tier
+    // progress to the next level
     ctx.textAlign = 'left'; ctx.font = '600 11px "Segoe UI",sans-serif'; ctx.fillStyle = '#9fc3d6';
-    ctx.fillText(next ? `Next: ${next.name} at ${next.min} scales` : 'Apex of the abyss', bx, y + 52);
-    if (next) {
-      const prog = (p.scales - T.min) / (next.min - T.min);
-      this.bar(ctx, bx + bwid * 0.55, y + 48, bwid * 0.45, 7, prog, tierCol, tierCol);
-    }
+    ctx.fillText(`Level ${L + 1} at ${levelMin(L + 1)} scales`, bx, y + 52);
+    this.bar(ctx, bx + bwid * 0.55, y + 48, bwid * 0.45, 7, (p.scales - levelMin(L)) / (levelMin(L + 1) - levelMin(L)), tierCol, tierCol);
     // boost reserve: boosting burns your own scales
     // boost: no time limit, it slowly eats plankton (bar = reserve before you hit the minimum size)
     const can = p.canBoost(), burn = boostBurn(p.R).toFixed(1);
