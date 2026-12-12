@@ -10,7 +10,7 @@
   canvas{display:block;position:fixed;inset:0;width:100%;height:100%;cursor:crosshair}
   .overlay{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;z-index:10;background:radial-gradient(ellipse at center,rgba(2,24,48,.15),rgba(1,8,20,.7));transition:opacity .35s}
   .overlay.hidden{opacity:0;pointer-events:none}
-  .panel{width:min(420px,92vw);padding:28px 28px 22px;border-radius:22px;background:linear-gradient(160deg,rgba(10,50,80,.78),rgba(4,20,40,.86));border:1px solid rgba(120,220,255,.25);box-shadow:0 20px 60px rgba(0,0,0,.5),inset 0 0 40px rgba(60,200,255,.07);backdrop-filter:blur(6px);text-align:center}
+  .panel{max-height:96vh;overflow-y:auto;box-sizing:border-box;width:min(580px,95vw);padding:28px 28px 22px;border-radius:22px;background:linear-gradient(160deg,rgba(10,50,80,.78),rgba(4,20,40,.86));border:1px solid rgba(120,220,255,.25);box-shadow:0 20px 60px rgba(0,0,0,.5),inset 0 0 40px rgba(60,200,255,.07);backdrop-filter:blur(6px);text-align:center}
   h1{margin:0;font-size:clamp(34px,8vw,50px);letter-spacing:1px;font-weight:900;background:linear-gradient(180deg,#bff6ff,#3fd0ff 55%,#1a7fd0);-webkit-background-clip:text;background-clip:text;color:transparent;filter:drop-shadow(0 0 14px rgba(70,200,255,.45))}
   h1 span{font-size:.55em;opacity:.85}
   .sub{margin:2px 0 18px;font-weight:700;letter-spacing:4px;font-size:13px;color:#ffb36b;text-transform:uppercase}
@@ -19,9 +19,13 @@
   .skins{display:flex;justify-content:center;gap:9px;margin:14px 0 18px;flex-wrap:wrap}
   .sw{width:30px;height:30px;border-radius:50%;cursor:pointer;border:3px solid transparent;box-shadow:0 0 10px rgba(0,0,0,.4);transition:transform .12s}
   .sw:hover{transform:scale(1.12)}
-  .styles{display:flex;justify-content:center;gap:6px;margin:-6px 0 16px;flex-wrap:wrap}
-  .stc{padding:5px 10px;border-radius:9px;font-size:12px;font-weight:700;cursor:pointer;color:#bfefff;background:rgba(120,220,255,.1);border:1px solid rgba(120,220,255,.25)}
-  .stc.sel{background:rgba(120,220,255,.32);color:#fff;border-color:#bff6ff}
+  .stlabel{margin:-4px 0 6px;font-size:12px;font-weight:700;letter-spacing:2px;color:#7fc9e6;text-transform:uppercase}
+  .styles{display:grid;grid-template-columns:repeat(7,1fr);gap:5px;margin:0 0 16px}
+  @media (max-width:560px){.styles{grid-template-columns:repeat(5,1fr)}}
+  .stc{padding:2px 1px 4px;border-radius:10px;font-size:10.5px;white-space:nowrap;overflow:hidden;font-weight:700;cursor:pointer;color:#bfefff;background:rgba(120,220,255,.08);border:1px solid rgba(120,220,255,.2);transition:transform .1s}
+  .stc:hover{transform:translateY(-2px);background:rgba(120,220,255,.16)}
+  .stc canvas{display:block;position:static;inset:auto;width:100%;height:38px;cursor:pointer;pointer-events:none}
+  .stc.sel{background:rgba(120,220,255,.3);color:#fff;border-color:#bff6ff;box-shadow:0 0 12px rgba(120,230,255,.35)}
   .sw.sel{border-color:#fff;transform:scale(1.18);box-shadow:0 0 16px currentColor}
   .btn{width:100%;padding:15px;border:none;border-radius:14px;font-size:22px;font-weight:900;letter-spacing:2px;color:#03223a;cursor:pointer;background:linear-gradient(180deg,#8cf5ff,#29c4ff);box-shadow:0 6px 0 #1179b0,0 10px 30px rgba(40,190,255,.45);transition:transform .08s}
   .btn:active{transform:translateY(4px);box-shadow:0 2px 0 #1179b0}
@@ -62,6 +66,7 @@
     <div class="sub">Scale &amp; Torpedo</div>
     <input id="nameInput" maxlength="16" placeholder="Enter your name" autocomplete="off">
     <div class="skins" id="skins"></div>
+    <div class="stlabel">Choose your fish</div>
     <div class="styles" id="styles"></div>
     <button class="btn" id="playBtn">PLAY</button>
     <div class="tips">
@@ -168,6 +173,7 @@ const TORPEDO_TARGET = 60;          // idle torpedoes on the whole map (~0.4x th
 // Room capacity like other .io games: at most MAX_FISH fish (players + bots) in one arena.
 // Bots fill every free slot and a dead bot is replaced, but the room never goes above the cap.
 const MAX_FISH = 80;
+const GENIUS_BOT_CHANCE = 0.05;             // ~1 bot in 20 is a lethal hunter that goes for the player
 const DUMB_BOT_CHANCE = 0.2;                // ~1 bot in 5 is a slow, short-sighted "easy" bot
 const BOT_COUNT = MAX_FISH - 1;                  // one slot kept for the player
 const TORPEDO_SPEED = 680;
@@ -180,7 +186,25 @@ const PLANKTON_HUES = [175, 190, 140, 300, 330, 265, 95, 45];
 
 // Fish look like slither.io skins: a fish keeps its body style for life (chosen in the menu, random for bots)
 // and simply grows. Style is cosmetic only: every style has the same spear and stats.
-const STYLES = ['Minnow', 'Marlin', 'Swordfish', 'Leviathan'];
+const STYLES = ['Minnow', 'Marlin', 'Swordfish', 'Leviathan', 'Tuna', 'Tiger', 'Lionfish', 'Koi', 'Angler',
+  'Clownfish', 'Shark', 'Puffer', 'Betta', 'Mackerel', 'Piranha', 'Volt Eel', 'Ghost', 'Parrotfish', 'Dragon', 'Butterfly', 'Arowana'];
+// tail shape per species: f = forked, c = crescent, r = round fan, v = long flowing veil
+const TAILS = ['f', 'f', 'c', 'c', 'c', 'f', 'f', 'v', 'r', 'r', 'c', 'r', 'v', 'f', 'f', 'r', 'f', 'r', 'v', 'r', 'r'];
+// colours [body, back, fin, belly] for species 9+ (h = the chosen skin hue)
+const PALETTES = {
+  9:  h => [`hsl(${h},95%,55%)`, `hsl(${h},90%,38%)`, `hsl(${h},95%,50%)`, `hsl(${h},90%,76%)`],
+  10: h => [`hsl(${h},18%,52%)`, `hsl(${h},25%,28%)`, `hsl(${h},20%,40%)`, `hsl(${h},10%,93%)`],
+  11: h => [`hsl(${h},55%,68%)`, `hsl(${h},45%,44%)`, `hsl(${h},60%,72%)`, `hsl(${h},40%,93%)`],
+  12: h => [`hsl(${h},90%,45%)`, `hsl(${h},85%,27%)`, `hsla(${h + 20},95%,58%,0.85)`, `hsl(${h},80%,66%)`],
+  13: h => [`hsl(${h},45%,60%)`, `hsl(${h},55%,30%)`, `hsl(${h},40%,50%)`, `hsl(${h},20%,90%)`],
+  14: h => [`hsl(${h},20%,55%)`, `hsl(${h},30%,27%)`, `hsl(${h},25%,40%)`, 'hsl(5,80%,62%)'],
+  15: h => [`hsl(${h},40%,24%)`, `hsl(${h},50%,12%)`, `hsl(${h},45%,32%)`, `hsl(${h},30%,32%)`],
+  16: h => [`hsl(${h},40%,88%)`, `hsl(${h},30%,70%)`, `hsla(${h},50%,85%,0.5)`, `hsl(${h},30%,97%)`],
+  17: h => [`hsl(${h},80%,55%)`, `hsl(${h},75%,34%)`, `hsl(${h + 70},85%,60%)`, `hsl(${h + 40},70%,82%)`],
+  18: h => [`hsl(${h},85%,48%)`, `hsl(${h},80%,27%)`, 'hsl(45,95%,58%)', 'hsl(45,90%,76%)'],
+  19: h => [`hsl(${h},85%,62%)`, `hsl(${h},70%,42%)`, `hsl(${h},85%,58%)`, 'hsl(50,80%,88%)'],
+  20: h => [`hsl(${h},35%,72%)`, `hsl(${h},40%,42%)`, `hsla(${h},55%,55%,0.9)`, `hsl(${h},25%,93%)`],   // arowana: metallic (gold hue = golden, red = red arowana)
+};
 const SNOUT = 2.75;                               // spear length in R, the same for everyone
 // Unlimited levels from the score: level L starts at 3*(L-1)^2 scales  (L2: 3 · L3: 12 · L5: 48 · L10: 243 · L20: 1083)
 const levelOf = s => 1 + Math.floor(Math.sqrt(Math.max(0, s) / 3));
@@ -696,15 +720,20 @@ class BotController {
     this.t = rand(0, 0.3); this.goalX = fish.x; this.goalY = fish.y; this.dash = false;
     // a few bots are "dumb" (easy prey for the player): slow to react, short-sighted, timid,
     // bad aim, never dodge torpedoes or guard their belly, and don't sprint away
-    this.dumb = Math.random() < DUMB_BOT_CHANCE;
+    // and a rare "genius" bot is the opposite: near-instant reactions, perfect aim, sees far, hunts the
+    // player first, leads its target and circles to the belly side, boosts in for the kill
+    const roll = Math.random();
+    this.dumb = roll < DUMB_BOT_CHANCE;
+    this.genius = !this.dumb && roll >= 1 - GENIUS_BOT_CHANCE;
     if (this.dumb) { this.aggro = rand(0.15, 0.4); this.reaction = rand(0.5, 0.9); this.aimErr = rand(0.3, 0.5); }
+    else if (this.genius) { this.aggro = rand(1.6, 2.0); this.reaction = rand(0.04, 0.07); this.aimErr = 0; }
     else { this.aggro = rand(0.45, 1.1); this.reaction = rand(0.12, 0.26); this.aimErr = rand(0.0, 0.12); }
-    this.sight = this.dumb ? 360 : 760;   // how far it notices other fish
+    this.sight = this.dumb ? 360 : this.genius ? 1100 : 760;   // how far it notices other fish
     this.wanderA = rand(0, TAU); this.retreatT = 0; this.fleeFrom = null; this.near = []; this.items = [];
     this.mode = 'forage';
   }
   setGoal(x, y) { this.goalX = x; this.goalY = y; }
-  onStrike(victim) { if (this.f.scales < victim.scales) { this.retreatT = rand(1.2, 2.0); this.fleeFrom = victim; } }
+  onStrike(victim) { if (this.f.scales < victim.scales) { this.retreatT = this.genius ? rand(0.3, 0.5) : rand(1.2, 2.0); this.fleeFrom = victim; } }
   update(dt) {
     const f = this.f; if (!f.alive) return;
     this.t -= dt; this.retreatT -= dt;
@@ -741,7 +770,7 @@ class BotController {
   }
   think() {
     const f = this.f, g = this.g;
-    const dumb = this.dumb, sight = this.sight;
+    const dumb = this.dumb, genius = this.genius, sight = this.sight;
     const near = g.fishGrid.query(f.x, f.y, sight, this.near);
     let threat = null, threatD = 1e9, prey = null, preyS = 0, belly = null, bellyS = 0, bellyThreat = null, shooter = null;
     for (const o of near) {
@@ -752,22 +781,25 @@ class BotController {
       const oFacing = (-dx * ox - dy * oy) / d; // how much o points at me
       // bigger fish hunting me
       if (o.scales > f.scales && f.iframes < 0.3) {
-        const danger = (d < 200 + o.R * 3 && oFacing > 0.45) || d < o.R * 2 + f.R * 2 + 50;
+        // vs the player, a genius only backs off when it is really inside the spear reach and in its line
+        const danger = genius && o.isPlayer ? (d < o.R * (SNOUT + 0.8) + f.R * 1.5 + 30 && oFacing > 0.75) || d < o.R * 1.6 + f.R * 1.6
+                              : (d < 200 + o.R * 3 && oFacing > 0.45) || d < o.R * 2 + f.R * 2 + 50;
         if (danger && d < threatD) { threat = o; threatD = d; }
       }
       // anyone towing a torpedo pointed at me
       if (o.towed && d < 620 && oFacing > 0.9 && o.towed.value >= f.scales * 0.4) shooter = o;
       // I'm bigger: hunt
       if (f.scales > o.scales && o.iframes <= 0.2) {
-        const s = (o.scales + 2) / (d + 60) * this.aggro;
+        const s = (o.scales + 2) / (d + 60) * this.aggro * (genius && o.isPlayer ? 4 : 1);
         if (s > preyS) { preyS = s; prey = o; }
       }
       // I'm smaller: opportunistic belly strike
-      if (f.scales >= 1 && f.scales < o.scales && o.iframes <= 0.2 && d < 520) {
+      if (f.scales >= 1 && f.scales < o.scales && o.iframes <= 0.2 && d < (genius ? 900 : 520)) {
         const bn = o.bellyNormal();
         const exposed = ((f.x - o.x) * bn.x + (f.y - o.y) * bn.y) / d;
-        if (exposed > 0.15 && oFacing < 0.35) {
-          const s = Math.min(f.scales, o.scales) / (d + 60) * this.aggro * (1 + exposed);
+        // a genius does not wait for the player to open up: it circles round to the belly (bellyApproach)
+        if ((genius && o.isPlayer) || (exposed > 0.15 && oFacing < (genius ? 0.6 : 0.35))) {
+          const s = Math.min(f.scales, o.scales) / (d + 60) * this.aggro * (1 + Math.max(0, exposed)) * (genius && o.isPlayer ? 4 : 1);
           if (s > bellyS) { bellyS = s; belly = o; }
         }
       }
@@ -807,7 +839,7 @@ class BotController {
       const ax = f.x - runFrom.x, ay = f.y - runFrom.y, d = Math.hypot(ax, ay) || 1;
       // run away, slightly sideways so we leave its spear line
       const side = angDiff(runFrom.angle, Math.atan2(-ay, -ax)) > 0 ? 1 : -1;
-      const a = Math.atan2(ay, ax) + side * 0.5;
+      const a = Math.atan2(ay, ax) + side * (genius ? 1.25 : 0.5);   // genius: slips sideways out of the spear line
       this.setGoal(f.x + Math.cos(a) * 400, f.y + Math.sin(a) * 400);
       this.dash = !dumb && d < 280 && f.fuel > 0.15;
       return;
@@ -837,17 +869,19 @@ class BotController {
     if (belly && bellyS * 1.4 > preyS) {
       const b = this.bellyApproach(belly);
       const d = Math.hypot(b.x - f.x, b.y - f.y);
-      this.setGoal(b.x + belly.vx * 0.2, b.y + belly.vy * 0.2);
-      this.dash = d < 240 + f.R * 2 && f.fuel > 0.25;
+      const lead = genius ? Math.min(0.7, d / Math.max(150, f.lastSpeed || 150)) : 0.2;   // genius: intercept where it will be
+      this.setGoal(b.x + belly.vx * lead, b.y + belly.vy * lead);
+      this.dash = genius ? d < 520 + f.R * 2 && f.fuel > 0.08 : d < 240 + f.R * 2 && f.fuel > 0.25;
       return;
     }
     // 7) big fish: hunt smaller fish (aim at their belly)
-    if (prey && preyS > 0.0035) {
+    if (prey && preyS > (genius ? 0.0008 : 0.0035)) {
       const b = this.bellyApproach(prey);
       const d = Math.hypot(b.x - f.x, b.y - f.y);
-      if (d < 650) {
-        this.setGoal(b.x + prey.vx * 0.25, b.y + prey.vy * 0.25);
-        this.dash = d < 230 + f.R * 2 && f.fuel > 0.3;
+      if (d < (genius ? 1100 : 650)) {
+        const lead = genius ? Math.min(0.7, d / Math.max(150, f.lastSpeed || 150)) : 0.25;
+        this.setGoal(b.x + prey.vx * lead, b.y + prey.vy * lead);
+        this.dash = genius ? d < 520 + f.R * 2 && f.fuel > 0.08 : d < 230 + f.R * 2 && f.fuel > 0.3;
         return;
       }
     }
@@ -1207,18 +1241,27 @@ class Game {
       d.className = 'sw' + (i === 0 ? ' sel' : '');
       d.style.background = `radial-gradient(circle at 35% 35%, hsl(${h},90%,75%), hsl(${h},80%,45%))`;
       d.style.color = `hsl(${h},90%,60%)`;
-      d.onclick = () => { this.selectedHue = h; sk.querySelectorAll('.sw').forEach(x => x.classList.remove('sel')); d.classList.add('sel'); };
+      d.onclick = () => { this.selectedHue = h; this.drawPreviews(); sk.querySelectorAll('.sw').forEach(x => x.classList.remove('sel')); d.classList.add('sel'); };
       sk.appendChild(d);
     });
-    // body style picker (cosmetic, like a slither.io skin)
+    // species picker (cosmetic, like a slither.io skin): one card per species with a live swimming preview
     const st = document.getElementById('styles');
-    this.selectedStyle = 0;
+    try { this.selectedStyle = clamp(+localStorage.getItem('spearfish_style') || 0, 0, STYLES.length - 1); } catch (e) { this.selectedStyle = 0; }
+    this.previews = [];
     STYLES.forEach((name, i) => {
       const b = document.createElement('div');
-      b.className = 'stc' + (i === 0 ? ' sel' : ''); b.textContent = name;
-      b.onclick = () => { this.sfx('click'); this.selectedStyle = i; st.querySelectorAll('.stc').forEach(x => x.classList.remove('sel')); b.classList.add('sel'); };
+      b.className = 'stc' + (i === this.selectedStyle ? ' sel' : '');
+      const cv = document.createElement('canvas'), lab = document.createElement('div');
+      lab.textContent = name; b.appendChild(cv); b.appendChild(lab);
+      b.onclick = () => {
+        this.sfx('click'); this.selectedStyle = i;
+        try { localStorage.setItem('spearfish_style', i); } catch (e) { /* ignore */ }
+        st.querySelectorAll('.stc').forEach(x => x.classList.remove('sel')); b.classList.add('sel');
+      };
       st.appendChild(b);
+      this.previews.push({ cv, fish: { id: i * 7.3, style: i, hue: this.selectedHue, R: 12, x: 0, y: 0, angle: 0, swim: i, boostGlow: 0, dashing: false, iframes: 0, flash: 0 } });
     });
+    this.drawPreviews();
     const ni = document.getElementById('nameInput');
     try { ni.value = localStorage.getItem('spearfish_name') || ''; } catch (e) { /* ignore */ }
     document.getElementById('playBtn').onclick = () => this.start();
@@ -1969,6 +2012,21 @@ class Game {
     if (!this.perf.lastDown) this.perf.avg = 16.7;   // keep the measured average when judging a step down
     this.resize();
   }
+  // species cards in the menu: redraw the little swimming fish (only while the menu is open)
+  drawPreviews(dt = 0) {
+    if (!this.previews) return;
+    const menu = document.getElementById('menu');
+    if (menu && menu.classList.contains('hidden')) return;
+    for (const pv of this.previews) {
+      const cv = pv.cv, w = cv.clientWidth || 110, hgt = cv.clientHeight || 46, d = Math.min(this.dpr, 2);
+      if (cv.width !== Math.round(w * d)) { cv.width = Math.round(w * d); cv.height = Math.round(hgt * d); }
+      const f = pv.fish, ctx = cv.getContext('2d');
+      f.hue = this.selectedHue; f.swim += dt * 7; f.R = Math.min(w / 5, hgt / 2.7);
+      ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, cv.width, cv.height);
+      ctx.setTransform(d, 0, 0, d, w * 0.45, hgt * 0.56);
+      this.drawFish(ctx, f, false);
+    }
+  }
   loop(now) {
     this.trackPerf(now - this.last);
     let dt = (now - this.last) / 1000; this.last = now;
@@ -1988,6 +2046,7 @@ class Game {
     this.sound.ambient(dt, this.state === 'playing');
     this.updateCamera(dt);
     this.render();
+    if (this.state === 'menu') this.drawPreviews(dt);
     requestAnimationFrame(t => this.loop(t));
   }
 
@@ -2325,7 +2384,90 @@ class Game {
     g.save(); path(); g.clip();
     const h = f.hue, tier = f.style;
     if (tier === 1) { g.fillStyle = `hsla(${h + 200},60%,20%,0.35)`; for (let i = 0; i < 4; i++) g.fillRect((0.55 - i * 0.42) * R, -0.8 * R, 0.13 * R, 0.8 * R); }
-    if (tier >= 2) { g.fillStyle = 'rgba(0,0,0,0.25)'; g.fillRect(-1.4 * R, -0.08 * R, 2.6 * R, 0.16 * R); }
+    if (tier === 2 || tier === 3) { g.fillStyle = 'rgba(0,0,0,0.25)'; g.fillRect(-1.4 * R, -0.08 * R, 2.6 * R, 0.16 * R); }
+    if (tier === 4) { g.fillStyle = 'hsla(50,95%,58%,0.55)'; g.fillRect(-1.3 * R, -0.06 * R, 2.3 * R, 0.09 * R); }   // tuna: yellow side stripe
+    if (tier === 5) {   // tiger: slanted black stripes from the back
+      g.fillStyle = 'rgba(15,8,25,0.6)'; g.beginPath();
+      for (let i = 0; i < 6; i++) { const x = 0.75 * R - i * 0.38 * R; g.moveTo(x, -0.8 * R); g.lineTo(x + 0.15 * R, -0.8 * R); g.lineTo(x - 0.03 * R, 0.2 * R); g.lineTo(x - 0.15 * R, 0.2 * R); g.closePath(); }
+      g.fill();
+    }
+    if (tier === 6) { g.fillStyle = 'rgba(255,255,255,0.42)'; for (let i = 0; i < 7; i++) g.fillRect(0.85 * R - i * 0.34 * R, -0.8 * R, 0.1 * R, 1.6 * R); }   // lionfish bands
+    if (tier === 7) {   // koi: big coloured patches on a white body, a few black dots
+      g.fillStyle = `hsla(${h},90%,55%,0.92)`; g.beginPath();
+      g.ellipse(0.55 * R, -0.28 * R, 0.36 * R, 0.24 * R, 0.3, 0, TAU); g.moveTo(0.15 * R, -0.1 * R);
+      g.ellipse(-0.3 * R, -0.12 * R, 0.45 * R, 0.3 * R, -0.2, 0, TAU); g.moveTo(-0.75 * R, 0.1 * R);
+      g.ellipse(-0.95 * R, 0.08 * R, 0.22 * R, 0.15 * R, 0, 0, TAU); g.fill();
+      g.fillStyle = 'rgba(10,10,20,0.75)'; g.beginPath();
+      g.arc(0.05 * R, -0.45 * R, 0.09 * R, 0, TAU); g.moveTo(-0.62 * R, -0.3 * R); g.arc(-0.7 * R, -0.3 * R, 0.07 * R, 0, TAU); g.fill();
+    }
+    if (tier === 9) {   // clownfish: white bands with black edges
+      for (const x of [0.62, -0.08, -0.88]) {
+        g.fillStyle = 'rgba(10,10,20,0.75)'; g.fillRect((x - 0.15) * R, -0.8 * R, 0.3 * R, 1.6 * R);
+        g.fillStyle = '#ffffff'; g.fillRect((x - 0.1) * R, -0.8 * R, 0.2 * R, 1.6 * R);
+      }
+    }
+    if (tier === 10) {   // shark: gill slits
+      g.strokeStyle = 'rgba(0,10,20,0.4)'; g.lineWidth = Math.max(0.8 / k, R * 0.035); g.beginPath();
+      for (let i = 0; i < 3; i++) { const x = (0.55 - i * 0.12) * R; g.moveTo(x, -0.45 * R); g.quadraticCurveTo(x - 0.06 * R, -0.25 * R, x, -0.08 * R); }
+      g.stroke();
+    }
+    if (tier === 11 || tier === 14) {   // puffer: dark spots on the back / piranha: silver glitter
+      g.fillStyle = tier === 11 ? 'rgba(20,15,10,0.55)' : 'rgba(255,255,255,0.45)'; g.beginPath();
+      for (let i = 0; i < 18; i++) { const x = ((i * 41) % 29 / 29 * 2.2 - 1.15) * R, y = -((i * 23) % 13 / 13 * 0.55 + 0.05) * R, r = (tier === 11 ? 0.07 : 0.035) * R; g.moveTo(x + r, y); g.arc(x, y, r, 0, TAU); }
+      g.fill();
+      if (tier === 14) { g.fillStyle = 'hsla(5,85%,50%,0.55)'; g.fillRect(-1.4 * R, 0.12 * R, 2.8 * R, 0.7 * R); }   // red belly
+    }
+    if (tier === 12) {   // betta: iridescent streaks
+      g.strokeStyle = `hsla(${h + 40},100%,72%,0.35)`; g.lineWidth = Math.max(0.8 / k, R * 0.03); g.beginPath();
+      for (let i = -3; i <= 3; i++) { g.moveTo(1.0 * R, i * 0.13 * R); g.quadraticCurveTo(0, i * 0.2 * R, -1.3 * R, i * 0.1 * R); }
+      g.stroke();
+    }
+    if (tier === 13) {   // mackerel: wavy dark lines over the back
+      g.strokeStyle = 'rgba(8,18,30,0.6)'; g.lineWidth = Math.max(0.8 / k, R * 0.04); g.beginPath();
+      for (let i = 0; i < 9; i++) { const x = 0.85 * R - i * 0.26 * R; g.moveTo(x, -0.8 * R); g.quadraticCurveTo(x + 0.1 * R, -0.55 * R, x, -0.4 * R); g.quadraticCurveTo(x - 0.1 * R, -0.25 * R, x, -0.08 * R); }
+      g.stroke();
+    }
+    if (tier === 15) {   // volt eel: glowing zigzag along the side
+      g.strokeStyle = 'hsla(55,100%,62%,0.95)'; g.lineWidth = Math.max(1 / k, R * 0.06); g.beginPath(); g.moveTo(1.0 * R, -0.15 * R);
+      for (let i = 1; i <= 9; i++) g.lineTo(1.0 * R - i * 0.25 * R, -0.15 * R + (i & 1 ? 0.14 : -0.14) * R);
+      g.stroke();
+    }
+    if (tier === 16) {   // ghost: see-through skeleton
+      g.strokeStyle = 'rgba(30,50,80,0.55)'; g.lineWidth = Math.max(0.8 / k, R * 0.045); g.beginPath();
+      g.moveTo(1.0 * R, 0); g.lineTo(-1.3 * R, 0);
+      for (let i = 0; i < 8; i++) { const x = 0.75 * R - i * 0.26 * R, hh = (0.5 - Math.abs(i - 2) * 0.05) * R; g.moveTo(x, 0); g.quadraticCurveTo(x - 0.12 * R, -hh * 0.6, x - 0.2 * R, -hh); g.moveTo(x, 0); g.quadraticCurveTo(x - 0.12 * R, hh * 0.6, x - 0.2 * R, hh); }
+      g.stroke();
+    }
+    if (tier === 17) {   // parrotfish: bright colour blocks
+      g.fillStyle = `hsla(${h + 70},90%,55%,0.65)`; g.beginPath(); g.ellipse(-0.75 * R, 0, 0.6 * R, 0.55 * R, 0, 0, TAU); g.fill();
+      g.fillStyle = `hsla(${h + 150},90%,62%,0.6)`; g.beginPath(); g.ellipse(0.9 * R, -0.1 * R, 0.35 * R, 0.5 * R, 0, 0, TAU); g.fill();
+    }
+    if (tier === 18) {   // dragon: golden dots along the back
+      g.fillStyle = 'hsla(45,100%,62%,0.85)'; g.beginPath();
+      for (let i = 0; i < 9; i++) { const x = 0.85 * R - i * 0.25 * R, r = 0.05 * R; g.moveTo(x + r, -0.5 * R); g.arc(x, -0.5 * R, r, 0, TAU); }
+      g.fill();
+    }
+    if (tier === 19) {   // butterfly: black eye bar and a false eye-spot near the tail
+      g.fillStyle = 'rgba(10,10,20,0.78)'; g.fillRect(0.68 * R, -0.8 * R, 0.2 * R, 1.6 * R);
+      g.beginPath(); g.arc(-0.85 * R, -0.25 * R, 0.17 * R, 0, TAU); g.fill();
+      g.fillStyle = '#ffffff'; g.beginPath(); g.arc(-0.85 * R, -0.25 * R, 0.07 * R, 0, TAU); g.fill();
+    }
+    if (tier === 20) {   // arowana: big, shiny, rimmed scales in neat rows
+      const st = R * 0.36, rr = st * 0.6;
+      g.beginPath();
+      for (let row = -2; row <= 2; row++) {
+        const y = row * st * 0.8, off = (row & 1) ? st * 0.5 : 0;
+        for (let x = 0.85 * R - off; x > -1.25 * R; x -= st) { g.moveTo(x, y + rr); g.arc(x, y, rr, Math.PI / 2, Math.PI * 1.5); }
+      }
+      g.lineWidth = Math.max(1 / k, R * 0.04); g.strokeStyle = `hsla(${h + 20},90%,80%,0.7)`; g.stroke();
+      g.lineWidth = Math.max(0.6 / k, R * 0.018); g.strokeStyle = 'rgba(20,20,40,0.35)'; g.stroke();
+      g.fillStyle = 'rgba(255,255,255,0.18)'; g.fillRect(-1.3 * R, -0.42 * R, 2.4 * R, 0.14 * R);   // metallic shine band
+    }
+    if (tier === 8) {   // angler: faint glowing speckles
+      g.fillStyle = `hsla(${h + 180},80%,70%,0.4)`; g.beginPath();
+      for (let i = 0; i < 16; i++) { const x = ((i * 37) % 23 / 23 * 2.2 - 1.15) * R, y = ((i * 53) % 17 / 17 - 0.5) * R; g.moveTo(x + 0.045 * R, y); g.arc(x, y, 0.045 * R, 0, TAU); }
+      g.fill();
+    }
     if (px > 9) {   // overlapping scales, free edge toward the tail
       const st = R * 0.24, rr = st * 0.62;
       g.beginPath();
@@ -2354,7 +2496,13 @@ class Game {
     if (tier === 0) { body = `hsl(${h},80%,62%)`; back = `hsl(${h},70%,42%)`; fin = `hsl(${h},90%,72%)`; belly = `hsl(${h},70%,82%)`; }
     else if (tier === 1) { body = `hsl(${h},75%,55%)`; back = `hsl(${h + 15},70%,32%)`; fin = `hsl(${h + 25},90%,60%)`; belly = `hsl(${h},60%,82%)`; }
     else if (tier === 2) { body = `hsl(${h},40%,48%)`; back = `hsl(${h},45%,24%)`; fin = `hsl(${h},35%,38%)`; belly = `hsl(${h},25%,85%)`; }
-    else { body = `hsl(${h},55%,24%)`; back = `hsl(${h},60%,12%)`; fin = `hsl(${h},50%,20%)`; belly = `hsl(${h},40%,40%)`; }
+    else if (tier === 3) { body = `hsl(${h},55%,24%)`; back = `hsl(${h},60%,12%)`; fin = `hsl(${h},50%,20%)`; belly = `hsl(${h},40%,40%)`; }
+    else if (tier === 4) { body = `hsl(${h},30%,55%)`; back = `hsl(${h},60%,24%)`; fin = 'hsl(50,95%,56%)'; belly = `hsl(${h},15%,88%)`; }
+    else if (tier === 5) { body = `hsl(${h},85%,58%)`; back = `hsl(${h},80%,36%)`; fin = `hsl(${h},90%,66%)`; belly = `hsl(${h},60%,86%)`; }
+    else if (tier === 6) { body = `hsl(${h},70%,58%)`; back = `hsl(${h},70%,36%)`; fin = `hsl(${h},75%,62%)`; belly = `hsl(${h},50%,85%)`; }
+    else if (tier === 7) { body = 'hsl(40,30%,94%)'; back = 'hsl(40,15%,80%)'; fin = `hsla(${h},85%,72%,0.85)`; belly = '#ffffff'; }
+    else if (tier === 8) { body = `hsl(${h},35%,24%)`; back = `hsl(${h},40%,12%)`; fin = `hsl(${h},35%,20%)`; belly = `hsl(${h},30%,36%)`; }
+    else [body, back, fin, belly] = PALETTES[tier](h);
     // leviathan aura
     if (tier === 3 && !lite) {
       ctx.globalCompositeOperation = 'lighter';
@@ -2363,12 +2511,26 @@ class Game {
       blit(ctx, glowSprite(h + 160, 100, 55), -R * 2.6, -R * 1.8, R * 5.2, R * 3.6);
       ctx.globalAlpha = prev; ctx.globalCompositeOperation = 'source-over';
     }
+    // boost aura: every fish glows like the Leviathan while sprinting (in its own colour, fades in/out with boostGlow)
+    if (f.boostGlow > 0.02) {
+      ctx.globalCompositeOperation = 'lighter';
+      const prev = ctx.globalAlpha; ctx.globalAlpha = prev * f.boostGlow * (0.42 + Math.sin(time * 9 + f.id) * 0.08);
+      blit(ctx, glowSprite(h, 100, 60), -R * 2.8, -R * 1.9, R * 5.6, R * 3.8);
+      ctx.globalAlpha = prev; ctx.globalCompositeOperation = 'source-over';
+    }
     // tail
     ctx.save(); ctx.translate(-1.2 * R, 0); ctx.rotate(wag);
     ctx.fillStyle = fin;
     ctx.beginPath();
-    if (tier >= 2) { // crescent tail
+    const tail = TAILS[tier];
+    if (tail === 'c') { // crescent tail
       ctx.moveTo(0, 0); ctx.quadraticCurveTo(-0.4 * R, -0.3 * R, -0.95 * R, -0.95 * R); ctx.quadraticCurveTo(-0.6 * R, 0, -0.95 * R, 0.95 * R); ctx.quadraticCurveTo(-0.4 * R, 0.3 * R, 0, 0);
+    } else if (tail === 'r') { // round fan
+      ctx.moveTo(0, 0); ctx.quadraticCurveTo(-0.3 * R, -0.75 * R, -0.85 * R, -0.55 * R); ctx.quadraticCurveTo(-1.05 * R, 0, -0.85 * R, 0.55 * R); ctx.quadraticCurveTo(-0.3 * R, 0.75 * R, 0, 0);
+    } else if (tail === 'v') { // long flowing veil, trailing a little behind the wag
+      const fl = Math.sin(f.swim - 1.2) * 0.25 * R;
+      ctx.moveTo(0, 0); ctx.bezierCurveTo(-0.5 * R, -0.9 * R, -1.3 * R, -0.95 * R + fl, -1.75 * R, -0.55 * R + fl); ctx.quadraticCurveTo(-1.05 * R, -0.1 * R + fl, -1.2 * R, fl);
+      ctx.quadraticCurveTo(-1.05 * R, 0.1 * R + fl, -1.75 * R, 0.55 * R + fl); ctx.bezierCurveTo(-1.3 * R, 0.95 * R + fl, -0.5 * R, 0.9 * R, 0, 0);
     } else {
       ctx.moveTo(0, 0); ctx.lineTo(-0.85 * R, -0.7 * R); ctx.quadraticCurveTo(-0.55 * R, 0, -0.85 * R, 0.7 * R); ctx.closePath();
     }
@@ -2379,6 +2541,63 @@ class Game {
     ctx.fillStyle = fin;
     ctx.beginPath(); ctx.moveTo(0.35 * R, -0.5 * R); ctx.lineTo(-0.25 * R, (-1.05 - fw) * R); ctx.lineTo(-0.1 * R, -0.45 * R); ctx.closePath(); ctx.fill();
     ctx.beginPath(); ctx.moveTo(0.35 * R, 0.5 * R); ctx.lineTo(-0.25 * R, (1.05 + fw) * R); ctx.lineTo(-0.1 * R, 0.45 * R); ctx.closePath(); ctx.fill();
+    // lionfish: fan of venomous spines with a thin membrane, top and bottom
+    if (tier === 6 && !lite) {
+      for (const sy of [-1, 1]) {
+        const n = sy < 0 ? 8 : 4, x0 = sy < 0 ? 0.6 : 0.1;
+        const bx = i => (x0 - i * 0.24) * R, tx = i => (x0 - i * 0.24 - 0.25) * R;
+        const ty = i => sy * (sy < 0 ? 1.3 - Math.abs(i - 2.5) * 0.08 : 0.95) * R + Math.sin(f.swim * 0.5 + i) * 0.05 * R;
+        ctx.fillStyle = `hsla(${h},70%,60%,0.35)`; ctx.beginPath(); ctx.moveTo(bx(0), sy * 0.42 * R);
+        for (let i = 0; i < n; i++) ctx.lineTo(tx(i), ty(i));
+        ctx.lineTo(bx(n - 1), sy * 0.42 * R); ctx.closePath(); ctx.fill();
+        ctx.strokeStyle = fin; ctx.lineWidth = Math.max(1, R * 0.045); ctx.beginPath();
+        for (let i = 0; i < n; i++) { ctx.moveTo(bx(i), sy * 0.4 * R); ctx.lineTo(tx(i), ty(i)); }
+        ctx.stroke();
+      }
+    }
+    // shark: tall dorsal fin
+    if (tier === 10) { ctx.fillStyle = fin; ctx.beginPath(); ctx.moveTo(0.25 * R, -0.45 * R); ctx.quadraticCurveTo(-0.05 * R, -0.8 * R, -0.35 * R, -1.2 * R); ctx.quadraticCurveTo(-0.3 * R, -0.75 * R, -0.55 * R, -0.4 * R); ctx.closePath(); ctx.fill(); }
+    // puffer: short spines all around
+    if (tier === 11 && !lite) {
+      const puff = 1 + Math.sin(time * 2 + f.id) * 0.04;
+      ctx.strokeStyle = back; ctx.lineWidth = Math.max(1, R * 0.05); ctx.beginPath();
+      for (let i = 0; i < 18; i++) { const a = i / 18 * TAU, cx = Math.cos(a), cy = Math.sin(a); ctx.moveTo(cx * 1.0 * R, cy * 0.55 * R); ctx.lineTo(cx * (1.0 + 0.22 * puff) * R, cy * (0.55 + 0.22 * puff) * R); }
+      ctx.stroke();
+    }
+    // betta / butterfly: flowing dorsal and anal fins
+    if (tier === 12 || tier === 19) {
+      const big = tier === 12, fl = Math.sin(f.swim * 0.7) * 0.1 * R;
+      ctx.fillStyle = big ? fin : `hsla(${h},85%,58%,0.75)`; ctx.beginPath();
+      for (const sy of [-1, 1]) {
+        ctx.moveTo(0.45 * R, sy * 0.45 * R);
+        if (big) ctx.bezierCurveTo(0.1 * R, sy * 1.3 * R, -1.0 * R, sy * 1.35 * R + fl, -1.3 * R, sy * 0.95 * R + fl);
+        else ctx.bezierCurveTo(0.2 * R, sy * 1.0 * R, -0.6 * R, sy * 1.05 * R + fl, -1.0 * R, sy * 0.6 * R + fl);
+        ctx.lineTo(-1.15 * R, sy * 0.15 * R); ctx.closePath();
+      }
+      ctx.fill();
+    }
+    // arowana: long low dorsal and anal fins set far back, almost joining the tail
+    if (tier === 20) {
+      const fl = Math.sin(f.swim * 0.8) * 0.06 * R;
+      ctx.fillStyle = fin; ctx.beginPath();
+      for (const sy of [-1, 1]) { ctx.moveTo(-0.3 * R, sy * 0.48 * R); ctx.quadraticCurveTo(-0.9 * R, sy * 0.85 * R + fl, -1.38 * R, sy * 0.62 * R + fl); ctx.lineTo(-1.3 * R, sy * 0.12 * R); ctx.closePath(); }
+      ctx.fill();
+    }
+    // dragon: crest of spikes along the back
+    if (tier === 18) {
+      ctx.fillStyle = fin; ctx.beginPath();
+      for (let i = 0; i < 7; i++) { const x = 0.7 * R - i * 0.28 * R, hh = (0.85 - Math.abs(i - 2) * 0.06) * R; ctx.moveTo(x, -0.45 * R); ctx.lineTo(x - 0.12 * R, -hh - Math.sin(f.swim * 0.5 + i) * 0.04 * R); ctx.lineTo(x - 0.22 * R, -0.42 * R); ctx.closePath(); }
+      ctx.fill();
+    }
+    // tuna: little yellow finlets along the back and belly toward the tail
+    if (tier === 4) {
+      ctx.fillStyle = fin; ctx.beginPath();
+      for (let i = 0; i < 4; i++) {
+        const x = -0.5 * R - i * 0.2 * R, e = (0.48 - (i * 0.2 + 0.05) * 0.5) * R;
+        for (const sy of [-1, 1]) { ctx.moveTo(x + 0.08 * R, sy * (e - 0.04 * R)); ctx.lineTo(x - 0.08 * R, sy * (e - 0.04 * R)); ctx.lineTo(x - 0.11 * R, sy * (e + 0.13 * R)); ctx.closePath(); }
+      }
+      ctx.fill();
+    }
     // marlin sail
     if (tier === 1) {
       ctx.fillStyle = `hsla(${h + 25},90%,55%,0.75)`;
@@ -2399,8 +2618,10 @@ class Game {
     if (lite) { bodyPath(); ctx.fillStyle = body; ctx.fill(); ctx.lineWidth = Math.max(1, R * 0.05); ctx.strokeStyle = 'rgba(0,10,25,0.45)'; ctx.stroke(); }
     else {
       // body + texture come from a cached per-fish sprite (re-rendered only when size / zoom changes > 12%)
-      const bs = this.bodySprite(f, body, back, belly), k = R / bs.R;
+      const bs = this.bodySprite(f, body, back, belly), k = R / bs.R, ga = ctx.globalAlpha;
+      if (tier === 16) ctx.globalAlpha = ga * 0.5;   // ghost: see-through body
       ctx.drawImage(bs.c, 0, 0, bs.pw, bs.ph, -bs.ox * k, -bs.oy * k, bs.w * k, bs.h * k);
+      ctx.globalAlpha = ga;
       // iridescent sheen sweeping along the body: a moving soft glow (no clip needed)
       const shx = ((time * 0.45 + f.id * 0.37) % 2.2) * 3.4 * R - 2.2 * R;
       if (shx > -1.3 * R && shx < 1.2 * R) {
@@ -2437,6 +2658,38 @@ class Game {
       ctx.restore();
       ctx.strokeStyle = `hsla(${h + 160},100%,70%,0.55)`; ctx.lineWidth = Math.max(1, R * 0.04);
       ctx.beginPath(); ctx.moveTo(1.0 * R, -0.1 * R); ctx.quadraticCurveTo(0, -0.3 * R, -1.2 * R, -0.05 * R); ctx.stroke();
+    }
+    if (tier === 18) {   // dragon: long waving whiskers
+      ctx.strokeStyle = fin; ctx.lineWidth = Math.max(1, R * 0.04); ctx.beginPath();
+      for (const sy of [-1, 1]) { const w = Math.sin(f.swim * 0.6 + sy) * 0.25 * R; ctx.moveTo(1.05 * R, sy * 0.22 * R); ctx.bezierCurveTo(0.9 * R, sy * 0.9 * R, 0.1 * R, sy * 0.7 * R + w, -0.4 * R, sy * 1.05 * R + w); }
+      ctx.stroke();
+    }
+    if (tier === 20) {   // arowana: two barbels on the chin, pointing forward, plus the upturned mouth line
+      const w = Math.sin(f.swim * 0.6) * 0.05 * R;
+      ctx.strokeStyle = `hsl(${h},30%,80%)`; ctx.lineWidth = Math.max(1, R * 0.045); ctx.beginPath();
+      for (const sy of [-1, 1]) { ctx.moveTo(1.12 * R, sy * 0.1 * R); ctx.quadraticCurveTo(1.35 * R, sy * 0.16 * R + w, 1.6 * R, sy * 0.24 * R + w); }
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(20,20,40,0.5)'; ctx.lineWidth = Math.max(1, R * 0.035); ctx.beginPath();
+      ctx.moveTo(1.22 * R, -0.04 * R); ctx.quadraticCurveTo(1.1 * R, -0.14 * R, 0.97 * R, -0.22 * R); ctx.stroke();
+    }
+    if (tier === 14) {   // piranha: a row of teeth at the mouth
+      ctx.fillStyle = '#ffffff'; ctx.beginPath();
+      for (let i = 0; i < 4; i++) { const x = 1.15 * R - i * 0.1 * R, y = 0.12 * R + i * 0.03 * R; ctx.moveTo(x, y); ctx.lineTo(x - 0.05 * R, y + 0.1 * R); ctx.lineTo(x - 0.1 * R, y); ctx.closePath(); }
+      ctx.fill();
+    }
+    if (tier === 15 && !lite && ((time * 7 + f.id) % 1) < 0.35) {   // volt eel: crackling sparks
+      const pa = ctx.globalAlpha; ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = pa * 0.8;
+      const sx = (((time * 13 + f.id * 3) % 2.2) - 1.2) * R;
+      blit(ctx, glowSprite(55, 100, 65), sx - 0.3 * R, -0.45 * R, 0.6 * R, 0.6 * R);
+      ctx.globalAlpha = pa; ctx.globalCompositeOperation = 'source-over';
+    }
+    // angler: glowing lure on a stalk above the head, bobbing
+    if (tier === 8) {
+      const bob = Math.sin(time * 3 + f.id) * 0.08 * R, lx = 1.4 * R, ly = -1.08 * R + bob;
+      ctx.strokeStyle = `hsl(${h},30%,45%)`; ctx.lineWidth = Math.max(1, R * 0.05);
+      ctx.beginPath(); ctx.moveTo(0.5 * R, -0.45 * R); ctx.quadraticCurveTo(0.85 * R, -1.4 * R + bob, lx, ly); ctx.stroke();
+      if (!lite) { const pa = ctx.globalAlpha; ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = pa * (0.7 + Math.sin(time * 5 + f.id) * 0.3); blit(ctx, glowSprite(h + 180, 100, 65), lx - 0.5 * R, ly - 0.5 * R, R, R); ctx.globalAlpha = pa; ctx.globalCompositeOperation = 'source-over'; }
+      ctx.fillStyle = `hsl(${h + 180},100%,78%)`; ctx.beginPath(); ctx.arc(lx, ly, 0.11 * R, 0, TAU); ctx.fill();
     }
     // spear snout
     const sn = SNOUT * R;

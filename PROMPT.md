@@ -54,7 +54,7 @@ You are a spear-nosed fish in a glowing night ocean full of other fish. The ocea
 ## Fish, levels & styles
 
 - **Levels are unlimited** and come from the score: `level = 1 + floor(sqrt(scales / 3))`, so level L starts at `3 × (L−1)²` scales (L2: 3 · L3: 12 · L5: 48 · L10: 243 · L20: 1083). Each level has its own colour `hsl((190 + 23L) mod 360)` in the HUD and leaderboard.
-- **Body style is cosmetic, like a slither.io skin:** Minnow (bright, forked tail), Marlin (sail fin, dark bars), Swordfish (steel body, crescent tail) or Leviathan (dark body, glowing spots and spear tip). The player picks one in the menu; bots get a random one. A fish keeps its style for life, and every style has the same stats.
+- **Species are cosmetic, like slither.io skins (21 total):** Minnow, Marlin, Swordfish, Leviathan, Tuna (yellow finlets), Tiger (slanted stripes), Lionfish (spine fans), Koi (patches + veil tail), Angler (glowing lure), Clownfish (white bands), Shark (tall dorsal fin, gill slits), Puffer (spines all round), Betta (huge flowing fins), Mackerel (wavy back lines), Piranha (red belly, teeth), Volt Eel (glowing zigzag + sparks), Ghost (see-through body, skeleton), Parrotfish (colour blocks), Dragon (oriental: whiskers + golden crest), Butterfly (eye bar + false eye-spot), Arowana (Amazon "cá rồng": big shiny scales, chin barbels, long rear fins). Colours follow the chosen skin hue. The player picks one in the menu from a grid of cards with live swimming previews (7 columns, 5 on phones; choice saved in localStorage); bots get a random one. A fish keeps its species for life; every species has the same body/hitbox and the same stats.
 - **Stats change smoothly with size** instead of per tier: snout length `2.75R` for everyone; cruise speed `165 px/s`; turn rate `clamp(7.2 / (1 + (R−12)×0.011), 2.4, 7.2)` rad/s; knockback `1 + clamp((R−12)/120, 0, 1) × 0.6`.
 
 - **Pace:** unhurried, like slither.io. Speeds are in px/s, and velocity eases toward the target at a rate of 3.2/s. Knockback impulses: about 250 for a body hit, 520 for a clash, a 290 escape boost after a belly hit, and a 320 push from a torpedo hit.
@@ -121,6 +121,7 @@ Kills add an entry to the kill feed and give the killer credit for kills and sca
     - **Motion-blur afterimages:** the last 4 body and tail silhouettes, sampled every 0.04 s, drawn faintly behind the fish.
     - **Body:** the tail beats 1.5× faster with a wider wag, and the body stretches slightly (×1.06 long, ×0.94 wide).
     - When boosting starts, a pale water ring and a bubble burst.
+    - **Boost aura:** every fish glows like the Leviathan while boosting: a big soft glow sprite in its own hue (5.6R × 3.8R, additive), alpha `boostGlow × (0.42 ± 0.08 flicker)`, so it fades in and out with the boost.
     - The camera pulls back about 7%.
 - **Fire:** right-click or Space.
 - **Touch:**
@@ -135,6 +136,7 @@ Kills add an entry to the kill feed and give the killer credit for kills and sca
 - A dead bot respawns after 2–4.5 s, away from the player and from big fish. Respawn sizes: 55% at 0–8, 27% at 10–24, 13% at 25–60, and 5% giants at 150–280.
 - Each bot gets a fun name, a skin color and its own aggression and reaction time.
 - **Dumb bots (`DUMB_BOT_CHANCE = 0.2`, rolled at each spawn):** easy prey for the player. Aggression 0.15–0.4, reaction 0.5–0.9 s, aim error 0.3–0.5, sight 360 px instead of 760. They never dodge torpedoes, never turn to guard their belly and never boost to flee. In a 3-min sim they died about 1.4× as often and killed about 4× less than normal bots.
+- **Genius bots (`GENIUS_BOT_CHANCE = 0.05`, rolled at each spawn):** lethal hunters that go for the player first (×4 target priority). Aggression 1.6–2.0, reaction 0.04–0.07 s, perfect aim, sight 1100 px. They lead their target (intercept point = belly + velocity × min(0.7, distance/own speed)), boost in from 520 px, and hunt from up to 1100 px. Against the player they circle to the belly even when it isn't exposed, and only back off when actually inside the player's spear reach and line (then slip sideways), retreating just 0.3–0.5 s after a strike. In 1v1 tests vs an alert evasive fish a third its size, a genius killed 12/12 in about 2.5 s (normal bots: 10/12 in 3.5 s, dumb bots: 0/12).
 
 Each bot re-plans every 0.12–0.26 s, taking the first behavior that applies:
 
