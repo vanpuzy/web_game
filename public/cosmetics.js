@@ -2,96 +2,109 @@
 // Everything is drawn in the fish's local frame (x = forward, nose at +x, R = body radius).
 import { TAU, rand } from './shared.js';
 
-/* ---------- hats: seen from above, sitting on the head ---------- */
-export function drawHat(ctx, id, R, time) {
+/* ---------- hats: a small item floating above the fish, always upright (never over the head or belly) ---------- */
+export function drawHat(ctx, id, s, time) {
   if (!id) return;
-  const x = 0.42 * R, s = R * 0.62;      // centre of the head, hat size
-  ctx.save(); ctx.translate(x, 0);
-  ctx.lineJoin = 'round';
-  const outline = () => { ctx.strokeStyle = 'rgba(0,10,20,.55)'; ctx.lineWidth = Math.max(1, R * 0.05); ctx.stroke(); };
+  // seen from the side, always upright on screen: the base sits at y = 0, the hat rises to about y = -1.1 s
+  ctx.save();
+  ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+  const lw = Math.max(1, s * 0.07);
+  const outline = () => { ctx.strokeStyle = 'rgba(0,10,20,.6)'; ctx.lineWidth = lw; ctx.stroke(); };
   switch (id) {
     case 'hat_crown': {
-      ctx.beginPath();
-      for (let i = 0; i < 10; i++) { const a = i / 10 * TAU, r = i % 2 ? s * 0.55 : s; ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r); }
-      ctx.closePath(); ctx.fillStyle = '#ffd23f'; ctx.fill(); outline();
-      ctx.beginPath(); ctx.arc(0, 0, s * 0.42, 0, TAU); ctx.fillStyle = '#ffeb8a'; ctx.fill();
-      for (let i = 0; i < 5; i++) { const a = i / 5 * TAU; ctx.beginPath(); ctx.arc(Math.cos(a) * s * 0.78, Math.sin(a) * s * 0.78, s * 0.1, 0, TAU); ctx.fillStyle = ['#ff3b5c', '#3bc9ff', '#5dff7a', '#ff3b5c', '#b06bff'][i]; ctx.fill(); }
-      break;
-    }
-    case 'hat_captain': {
-      ctx.beginPath(); ctx.ellipse(s * 0.25, 0, s * 0.55, s * 0.75, 0, 0, TAU); ctx.fillStyle = '#111c2b'; ctx.fill();   // peak
-      ctx.beginPath(); ctx.arc(-s * 0.1, 0, s * 0.72, 0, TAU); ctx.fillStyle = '#f4f7fb'; ctx.fill(); outline();
-      ctx.beginPath(); ctx.arc(-s * 0.1, 0, s * 0.72, 0, TAU); ctx.strokeStyle = '#111c2b'; ctx.lineWidth = s * 0.14; ctx.stroke();
-      ctx.fillStyle = '#ffcc33'; ctx.font = `900 ${s * 0.7}px sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('⚓', -s * 0.1, 0);
-      break;
-    }
-    case 'hat_pirate': {
-      ctx.beginPath(); ctx.moveTo(s, 0); ctx.lineTo(-s * 0.7, -s * 0.95); ctx.quadraticCurveTo(-s * 0.2, 0, -s * 0.7, s * 0.95); ctx.closePath();
-      ctx.fillStyle = '#1b1b22'; ctx.fill(); outline();
-      ctx.fillStyle = '#f1f1f1'; ctx.beginPath(); ctx.arc(s * 0.05, 0, s * 0.2, 0, TAU); ctx.fill();
-      ctx.fillStyle = '#1b1b22'; ctx.beginPath(); ctx.arc(-0.02 * s, -s * 0.07, s * 0.05, 0, TAU); ctx.arc(-0.02 * s, s * 0.07, s * 0.05, 0, TAU); ctx.fill();
+      const w = s * 0.62;
+      ctx.beginPath(); ctx.moveTo(-w, 0); ctx.lineTo(-w, -s * 0.85); ctx.lineTo(-w * 0.5, -s * 0.45); ctx.lineTo(0, -s * 1.05);
+      ctx.lineTo(w * 0.5, -s * 0.45); ctx.lineTo(w, -s * 0.85); ctx.lineTo(w, 0); ctx.closePath();
+      ctx.fillStyle = '#ffd23f'; ctx.fill(); outline();
+      ctx.fillStyle = '#e0a800'; ctx.fillRect(-w, -s * 0.22, w * 2, s * 0.22);
+      [['#ff3b5c', 0], ['#3bc9ff', -w * 0.6], ['#5dff7a', w * 0.6]].forEach(([c, x]) => { ctx.fillStyle = c; ctx.beginPath(); ctx.arc(x, -s * 0.11, s * 0.08, 0, TAU); ctx.fill(); });
+      for (const x of [-w, 0, w]) { ctx.fillStyle = '#fff6c2'; ctx.beginPath(); ctx.arc(x, x ? -s * 0.88 : -s * 1.08, s * 0.07, 0, TAU); ctx.fill(); }
       break;
     }
     case 'hat_tophat': {
-      ctx.beginPath(); ctx.arc(0, 0, s * 0.95, 0, TAU); ctx.fillStyle = '#20202a'; ctx.fill(); outline();
-      ctx.beginPath(); ctx.arc(0, 0, s * 0.62, 0, TAU); ctx.fillStyle = '#c0283a'; ctx.fill();
-      ctx.beginPath(); ctx.arc(0, 0, s * 0.5, 0, TAU); ctx.fillStyle = '#2b2b36'; ctx.fill();
+      ctx.fillStyle = '#20202a';
+      ctx.beginPath(); ctx.ellipse(0, -s * 0.05, s * 0.72, s * 0.13, 0, 0, TAU); ctx.fill(); outline();
+      ctx.beginPath(); ctx.rect(-s * 0.42, -s * 1.05, s * 0.84, s * 1.0); ctx.fill(); outline();
+      ctx.fillStyle = '#c0283a'; ctx.fillRect(-s * 0.42, -s * 0.32, s * 0.84, s * 0.18);
       break;
     }
-    case 'hat_halo': {
-      const y = Math.sin(time * 3) * R * 0.05;
-      ctx.globalAlpha *= 0.9;
-      ctx.beginPath(); ctx.ellipse(-s * 0.1, y, s * 0.85, s * 0.85, 0, 0, TAU);
-      ctx.strokeStyle = 'rgba(255,240,150,.45)'; ctx.lineWidth = s * 0.45; ctx.stroke();
-      ctx.strokeStyle = '#fff4a8'; ctx.lineWidth = s * 0.16; ctx.stroke();
+    case 'hat_pirate': {
+      ctx.beginPath(); ctx.moveTo(-s * 0.8, -s * 0.05); ctx.quadraticCurveTo(-s * 0.7, -s * 0.75, -s * 0.15, -s * 0.85);
+      ctx.quadraticCurveTo(0, -s * 1.05, s * 0.15, -s * 0.85); ctx.quadraticCurveTo(s * 0.7, -s * 0.75, s * 0.8, -s * 0.05);
+      ctx.quadraticCurveTo(0, -s * 0.3, -s * 0.8, -s * 0.05); ctx.closePath();
+      ctx.fillStyle = '#1b1b22'; ctx.fill(); outline();
+      ctx.strokeStyle = '#d9b44a'; ctx.lineWidth = lw; ctx.beginPath(); ctx.moveTo(-s * 0.75, -s * 0.1); ctx.quadraticCurveTo(0, -s * 0.36, s * 0.75, -s * 0.1); ctx.stroke();
+      ctx.fillStyle = '#f1f1f1'; ctx.beginPath(); ctx.arc(0, -s * 0.55, s * 0.16, 0, TAU); ctx.fill();
+      ctx.fillStyle = '#1b1b22'; ctx.beginPath(); ctx.arc(-s * 0.06, -s * 0.57, s * 0.04, 0, TAU); ctx.arc(s * 0.06, -s * 0.57, s * 0.04, 0, TAU); ctx.fill();
       break;
     }
     case 'hat_horns': {
-      for (const sy of [-1, 1]) {
-        ctx.beginPath(); ctx.moveTo(-s * 0.2, sy * s * 0.35); ctx.quadraticCurveTo(-s * 0.5, sy * s * 1.25, s * 0.55, sy * s * 1.1);
-        ctx.quadraticCurveTo(0, sy * s * 0.8, s * 0.25, sy * s * 0.3); ctx.closePath();
+      for (const sx of [-1, 1]) {
+        ctx.beginPath(); ctx.moveTo(sx * s * 0.05, 0); ctx.quadraticCurveTo(sx * s * 0.95, -s * 0.1, sx * s * 0.6, -s * 1.0);
+        ctx.quadraticCurveTo(sx * s * 0.6, -s * 0.3, sx * s * 0.5, 0); ctx.closePath();
         ctx.fillStyle = '#d3242c'; ctx.fill(); outline();
       }
       break;
     }
+    case 'hat_halo': {
+      const y = -s * 0.45 + Math.sin(time * 3) * s * 0.08;
+      ctx.beginPath(); ctx.ellipse(0, y, s * 0.62, s * 0.2, 0, 0, TAU);
+      ctx.strokeStyle = 'rgba(255,240,150,.45)'; ctx.lineWidth = s * 0.28; ctx.stroke();
+      ctx.strokeStyle = '#fff4a8'; ctx.lineWidth = s * 0.1; ctx.stroke();
+      break;
+    }
+    case 'hat_captain': {
+      ctx.fillStyle = '#111c2b'; ctx.beginPath(); ctx.ellipse(s * 0.15, -s * 0.06, s * 0.62, s * 0.12, 0, 0, TAU); ctx.fill();   // visor
+      ctx.beginPath(); ctx.moveTo(-s * 0.55, -s * 0.15); ctx.quadraticCurveTo(-s * 0.7, -s * 0.85, 0, -s * 0.85); ctx.quadraticCurveTo(s * 0.7, -s * 0.85, s * 0.55, -s * 0.15); ctx.closePath();
+      ctx.fillStyle = '#f4f7fb'; ctx.fill(); outline();
+      ctx.fillStyle = '#111c2b'; ctx.fillRect(-s * 0.55, -s * 0.32, s * 1.1, s * 0.17);
+      ctx.fillStyle = '#ffcc33'; ctx.font = `900 ${s * 0.42}px sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('⚓', 0, -s * 0.58);
+      break;
+    }
     case 'hat_viking': {
-      for (const sy of [-1, 1]) {
-        ctx.beginPath(); ctx.moveTo(-s * 0.1, sy * s * 0.6); ctx.quadraticCurveTo(-s * 0.4, sy * s * 1.5, s * 0.6, sy * s * 1.45);
-        ctx.quadraticCurveTo(0, sy * s * 1.05, s * 0.2, sy * s * 0.55); ctx.closePath(); ctx.fillStyle = '#f2ead6'; ctx.fill(); outline();
+      for (const sx of [-1, 1]) {
+        ctx.beginPath(); ctx.moveTo(sx * s * 0.45, -s * 0.3); ctx.quadraticCurveTo(sx * s * 1.0, -s * 0.4, sx * s * 0.95, -s * 1.05);
+        ctx.quadraticCurveTo(sx * s * 0.75, -s * 0.6, sx * s * 0.4, -s * 0.55); ctx.closePath(); ctx.fillStyle = '#f2ead6'; ctx.fill(); outline();
       }
-      ctx.beginPath(); ctx.arc(0, 0, s * 0.78, 0, TAU); ctx.fillStyle = '#8d97a3'; ctx.fill(); outline();
-      ctx.fillStyle = '#5d6672'; ctx.fillRect(-s * 0.78, -s * 0.12, s * 1.56, s * 0.24);
+      ctx.beginPath(); ctx.arc(0, -s * 0.12, s * 0.55, Math.PI, 0); ctx.closePath(); ctx.fillStyle = '#8d97a3'; ctx.fill(); outline();
+      ctx.fillStyle = '#5d6672'; ctx.fillRect(-s * 0.58, -s * 0.2, s * 1.16, s * 0.16); ctx.fillRect(-s * 0.06, -s * 0.66, s * 0.12, s * 0.5);
       break;
     }
     case 'hat_wizard': {
-      ctx.beginPath(); ctx.arc(0, 0, s * 1.05, 0, TAU); ctx.fillStyle = '#2b2a7a'; ctx.fill(); outline();
-      ctx.beginPath();
-      for (let i = 0; i <= 40; i++) { const t = i / 40, a = t * TAU * 1.6 + time * 0.6, r = s * 0.9 * (1 - t); ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r); }
-      ctx.strokeStyle = '#8a7dff'; ctx.lineWidth = s * 0.12; ctx.stroke();
-      ctx.fillStyle = '#ffe36b'; ctx.font = `${s * 0.55}px sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('★', s * 0.35, -s * 0.35);
+      ctx.beginPath(); ctx.ellipse(0, -s * 0.05, s * 0.75, s * 0.14, 0, 0, TAU); ctx.fillStyle = '#2b2a7a'; ctx.fill(); outline();
+      ctx.beginPath(); ctx.moveTo(-s * 0.45, -s * 0.1); ctx.quadraticCurveTo(-s * 0.1, -s * 0.7, s * 0.3, -s * 1.3); ctx.quadraticCurveTo(s * 0.1, -s * 0.6, s * 0.45, -s * 0.1); ctx.closePath();
+      ctx.fillStyle = '#3a37a8'; ctx.fill(); outline();
+      ctx.fillStyle = '#ffe36b'; ctx.font = `${s * 0.36}px sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText('★', -s * 0.02, -s * 0.45); ctx.fillText('✦', s * 0.12, -s * 0.85);
       break;
     }
     case 'hat_samurai': {
-      ctx.beginPath(); ctx.arc(-s * 0.1, 0, s * 0.85, 0, TAU); ctx.fillStyle = '#8e1b1b'; ctx.fill(); outline();
-      ctx.beginPath(); ctx.moveTo(s * 0.9, 0); ctx.lineTo(s * 0.1, -s * 1.05); ctx.lineTo(s * 0.35, 0); ctx.lineTo(s * 0.1, s * 1.05); ctx.closePath();
-      ctx.fillStyle = '#e8b528'; ctx.fill(); outline();
-      ctx.beginPath(); ctx.arc(-s * 0.1, 0, s * 0.3, 0, TAU); ctx.fillStyle = '#2a0c0c'; ctx.fill();
+      ctx.beginPath(); ctx.moveTo(-s * 0.2, -s * 0.5); ctx.quadraticCurveTo(-s * 0.7, -s * 1.0, -s * 0.85, -s * 1.15); ctx.quadraticCurveTo(-s * 0.3, -s * 0.85, 0, -s * 0.6);
+      ctx.quadraticCurveTo(s * 0.3, -s * 0.85, s * 0.85, -s * 1.15); ctx.quadraticCurveTo(s * 0.7, -s * 1.0, s * 0.2, -s * 0.5); ctx.closePath();
+      ctx.fillStyle = '#e8b528'; ctx.fill(); outline();   // crescent crest
+      ctx.beginPath(); ctx.arc(0, -s * 0.05, s * 0.55, Math.PI, 0); ctx.closePath(); ctx.fillStyle = '#8e1b1b'; ctx.fill(); outline();
+      ctx.beginPath(); ctx.moveTo(-s * 0.8, 0); ctx.lineTo(-s * 0.5, -s * 0.18); ctx.lineTo(s * 0.5, -s * 0.18); ctx.lineTo(s * 0.8, 0); ctx.closePath(); ctx.fillStyle = '#5a0f0f'; ctx.fill(); outline();
       break;
     }
     case 'hat_jester': {
-      const cols = ['#e63946', '#2a9df4', '#ffd23f'];
-      for (let i = 0; i < 3; i++) {
-        const ang = (i - 1) * 1.05;
-        ctx.beginPath(); ctx.moveTo(0, 0); ctx.quadraticCurveTo(Math.cos(ang + Math.PI) * s * 0.6 - s * 0.3, Math.sin(ang + Math.PI) * s * 1.2, Math.cos(ang + Math.PI) * s * 1.2, Math.sin(ang + Math.PI) * s * 1.3);
-        ctx.lineTo(0, 0); ctx.fillStyle = cols[i]; ctx.fill(); outline();
-        ctx.beginPath(); ctx.arc(Math.cos(ang + Math.PI) * s * 1.2, Math.sin(ang + Math.PI) * s * 1.3, s * 0.16, 0, TAU); ctx.fillStyle = '#ffe36b'; ctx.fill();
-      }
-      ctx.beginPath(); ctx.arc(0, 0, s * 0.45, 0, TAU); ctx.fillStyle = '#6a2c91'; ctx.fill(); outline();
+      const cols = ['#e63946', '#ffd23f', '#2a9df4'];
+      [[-1, -0.75], [0, -1.15], [1, -0.75]].forEach(([dx, ty], i) => {
+        const tx = dx * s * 0.75, wob = Math.sin(time * 3 + i) * s * 0.05;
+        ctx.beginPath(); ctx.moveTo(-s * 0.4, -s * 0.12); ctx.quadraticCurveTo(tx * 0.6, ty * s * 0.6, tx + wob, ty * s); ctx.quadraticCurveTo(tx * 0.3, ty * s * 0.4, s * 0.4, -s * 0.12); ctx.closePath();
+        ctx.fillStyle = cols[i]; ctx.fill(); outline();
+        ctx.fillStyle = '#ffe36b'; ctx.beginPath(); ctx.arc(tx + wob, ty * s, s * 0.11, 0, TAU); ctx.fill(); outline();
+      });
+      ctx.fillStyle = '#6a2c91'; ctx.beginPath(); ctx.rect(-s * 0.45, -s * 0.18, s * 0.9, s * 0.18); ctx.fill(); outline();
       break;
     }
   }
   ctx.restore();
 }
+// where the floating hat sits above a fish of radius R heading `angle` (world units): base y, size, and the
+// sideways shift that keeps it clear of the spear when the fish points up or down
+// worn on the fish's back (the side away from the belly target, -y in the fish's own frame), just behind the eyes.
+// drawn inside the fish's rotated frame, so it turns with the fish; its up is -y, leaning a little toward the tail.
+export const hatPlace = R => ({ x: R * 0.5, y: -R * 0.4, s: Math.max(4, R * 0.5), tilt: -0.18 });
 
 /* ---------- spears: [base colour, tip colour, glow hue or null] ---------- */
 export function spearLook(id, time) {

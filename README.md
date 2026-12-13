@@ -87,9 +87,10 @@ Tỉ giá khoảng **1 USD ≈ 1.000 ★**. Tất cả giá nằm ở `public/sh
 ## Điều khiển
 
 - **Máy tính:** chuột để lái (xa con cá = nhanh hơn), giữ chuột trái hoặc Shift để tăng tốc, chuột phải hoặc Space để bắn ngư lôi, phím 1–9 gửi emote, M bật/tắt tiếng.
-- **Điện thoại / iPad:** hai joystick ở hai góc đáy màn hình.
-  - **Trái (MOVE):** đặt ngón cái ở nửa trái màn hình để lái; kéo càng xa càng nhanh.
-  - **Phải (ACTION):** **giữ** = tăng tốc · **kéo ra một hướng rồi thả** = bắn ngư lôi theo hướng đó · **chạm nhanh** = bắn thẳng phía trước · kéo về giữa rồi thả = hủy. Vòng quanh joystick hiện lượng tăng tốc còn lại, giữa joystick hiện ngư lôi đang kéo.
+- **Điện thoại / iPad:** joystick ở góc trái, hai nút ở góc phải đáy màn hình.
+  - **Trái (MOVE):** joystick cố định ở góc trái dưới; chạm ở nửa trái màn hình và kéo theo hướng muốn đi (tính từ tâm joystick), kéo càng xa càng nhanh.
+  - **Nút BOOST (góc phải):** **giữ** = tăng tốc (chạm chỗ nào ở nửa phải màn hình cũng tính là BOOST). Vòng quanh nút hiện lượng tăng tốc còn lại.
+  - **Nút FIRE (ngay phía trên nút BOOST, lệch về bên phải):** chỉ hiện khi đang kéo ngư lôi. **Chạm** = bắn thẳng phía trước · **kéo ra một hướng rồi thả** = bắn theo hướng đó · kéo về lại nút rồi thả = hủy. Có thể vừa giữ BOOST vừa bấm FIRE.
   - iPad có cắm chuột / trackpad thì tự chuyển sang điều khiển bằng chuột.
 
 ## Chơi cùng bạn bè, clip, thông báo

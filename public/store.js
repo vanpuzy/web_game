@@ -194,7 +194,8 @@ export class Store {
       ctx.setTransform(d, 0, 0, d, 0, 0);
       ctx.font = '700 15px "Segoe UI",sans-serif'; ctx.textAlign = 'center'; ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,10,25,.8)';
       const name = sanitizeName(document.getElementById('nameInput').value);
-      ctx.strokeText(name, w * 0.5, h * 0.17); ctx.fillStyle = nameColor(cos.name, g.time) || '#fff'; ctx.fillText(name, w * 0.5, h * 0.17);
+      const ny = h * 0.17;
+      ctx.strokeText(name, w * 0.5, ny); ctx.fillStyle = nameColor(cos.name, g.time) || '#fff'; ctx.fillText(name, w * 0.5, ny);
       if (sel && sel.slot === 'emote') { ctx.font = '34px "Segoe UI Emoji",sans-serif'; ctx.fillStyle = '#fff'; ctx.fillText(sel.icon, w * 0.82, h * 0.3); }
       this.raf = requestAnimationFrame(step);
     };

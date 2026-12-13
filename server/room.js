@@ -90,11 +90,10 @@ class Room {
     const t1 = performance.now();
     if (this.tick % NET.SNAP_EVERY === 0) {
       // all JSON for one client this frame goes out as a single message (fewer socket writes): see snapshot()
-      const kf = w.feed.length ? JSON.stringify({ t: 'kf', l: w.feed }) : null; w.feed.length = 0;
+      w.feed.length = 0;   // the kill feed is no longer shown, so it isn't sent
       const lb = this.tick % 30 === 0 ? this.leaderboard() : null;
       for (const c of this.clients.values()) {
         const parts = c.parts; parts.length = 0;
-        if (kf) parts.push(kf);
         if (lb) parts.push(JSON.stringify({ ...lb, me: c.fish && c.fish.alive ? lb._rank.get(c.fish) || 0 : 0, _rank: undefined }));
         this.snapshot(c, parts);
       }
@@ -114,10 +113,7 @@ class Room {
     return {
       t: 'lb', n: sorted.length, h: w.humanCount(), _rank,
       top: sorted.slice(0, 10).map(f => [f.id, f.name, f.scales, f.level, f.isPlayer ? 1 : 0]),
-      mm: {
-        f: sorted.slice(0, 5).map(f => [Math.round(f.x), Math.round(f.y)]),
-        t: w.torpedoes.filter(t => t.state === 'IDLE').map(t => [Math.round(t.x / 10), Math.round(t.y / 10), t.value]),
-      },
+      mm: { f: sorted.slice(0, 5).map(f => [Math.round(f.x), Math.round(f.y)]) },   // minimap: fish only
     };
   }
   // build one client's view of the world (binary), preceded by one JSON message holding its

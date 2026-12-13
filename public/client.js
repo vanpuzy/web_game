@@ -1,10 +1,10 @@
 // Spearfish.io browser client: renders the server's world, sends controls, plays sounds. No game rules here.
 
 import * as SH from './shared.js';
-import { drawHat, spearLook, nameColor, trailParticle, killBurst, drawShapeParticle } from './cosmetics.js';
+import { drawHat, hatPlace, spearLook, nameColor, trailParticle, killBurst, drawShapeParticle } from './cosmetics.js';
 import { Store } from './store.js';
 const { EMOTES, TAUNTS, COS,
-  ITEM_ID, TAU, rand, randi, clamp, lerp, pick, angDiff, dist2, segPointDist2, segSegDist2, WORLD, AREA_K, SCALE_PER, NIBBLE_PCT, SPECIES_PRICE, SPECIES_TIER, FREE_SPECIES, BOOST_FLOOR, BOOST_MULT, BOOST_TIME, BOOST_RECHARGE, BOOST_RESUME, boostBurn, boostSizeK, swimSizeK, scaleCost, PLANKTON_TARGET, RICH_CHANCE, FOOD_MULT, DROP_PIECES, DROP_TTL_BOOST, DROP_HARD, DROP_CAP, QUALITY, TORPEDO_TARGET, MAX_FISH, GENIUS_BOT_CHANCE, DUMB_BOT_CHANCE, BOT_COUNT, TORPEDO_SPEED, TORPEDO_RANGE, TORPEDO_LIFE, TORPEDO_VALUES, PLANKTON_HUES, STYLES, TAILS, PALETTES, SNOUT, levelOf, levelMin, levelHue, BASE_SPEED, fishTurn, fishKB, compact, SKIN_HUES, BOT_NAMES, SpatialHash, Plankton, ScaleOrb, Rock, Torpedo, BODY_CIRCLES, makeHB, computeHB, fishRadius, torpedoRadius, Fish, BotController, World, NET, MSG_SNAP, FISH_BYTES, TORP_BYTES, ADD_BYTES, MOVE_BYTES, GONE_BYTES, SNAP_HEADER, qAng16, dqAng16, qAng8, dqAng8, qHue, dqHue, qPos, sanitizeName,
+  ITEM_ID, TAU, rand, randi, clamp, lerp, pick, angDiff, dist2, segPointDist2, segSegDist2, WORLD, AREA_K, SCALE_PER, NIBBLE_PCT, SPECIES_PRICE, SPECIES_TIER, FREE_SPECIES, BOOST_FLOOR, BOOST_MULT, boostBurn, boostSizeK, swimSizeK, scaleCost, PLANKTON_TARGET, RICH_CHANCE, FOOD_MULT, DROP_PIECES, DROP_TTL_BOOST, DROP_HARD, DROP_CAP, QUALITY, TORPEDO_TARGET, MAX_FISH, GENIUS_BOT_CHANCE, DUMB_BOT_CHANCE, BOT_COUNT, TORPEDO_SPEED, TORPEDO_RANGE, TORPEDO_LIFE, TORPEDO_VALUES, PLANKTON_HUES, STYLES, TAILS, PALETTES, SNOUT, levelOf, levelMin, levelHue, BASE_SPEED, fishTurn, fishKB, compact, SKIN_HUES, BOT_NAMES, SpatialHash, Plankton, ScaleOrb, Rock, Torpedo, BODY_CIRCLES, makeHB, computeHB, fishRadius, torpedoRadius, Fish, BotController, World, NET, MSG_SNAP, FISH_BYTES, TORP_BYTES, ADD_BYTES, MOVE_BYTES, GONE_BYTES, SNAP_HEADER, qAng16, dqAng16, qAng8, dqAng8, qHue, dqHue, qPos, sanitizeName,
 } = SH;
 
 /* =====================================================================
@@ -209,23 +209,23 @@ class Input {
     window.addEventListener('keyup', e => { if (e.key === 'Shift') this.dashKey = false; });
     window.addEventListener('blur', () => { this.dashKey = this.dashMouse = this.dashTouch = false; });
 
-    // touch: two thumb sticks (the mouse keeps working as before on computers)
-    //   left half of the screen  = MOVE: the stick starts where the thumb lands; further = faster
-    //   right half of the screen = ACTION: hold = boost · drag + release = fire the towed torpedo that way
-    //                              quick tap = fire straight ahead · drag back to the centre + release = cancel
-    const rs = this.rs = { id: null, bx: 0, by: 0, x: 0, y: 0, t0: 0, hold: 0 };
-    const TAP_MS = 180;
+    // touch (the mouse keeps working as before on computers)
+    //   left half of the screen = MOVE stick, fixed in the bottom-left corner: direction from its centre = heading, further = faster
+    //   right side = two buttons: BOOST (hold; any touch on the right half that misses FIRE counts as boost)
+    //   and FIRE, shown only while a torpedo is in tow: tap = fire ahead · drag + release = fire that way ·
+    //   drag back onto the button + release = cancel
+    const bt = this.bt = { id: null };
+    const ft = this.ft = { id: null, bx: 0, by: 0, x: 0, y: 0, moved: false };
     cv.addEventListener('touchstart', e => {
       e.preventDefault(); this.setTouchMode(true);
+      const fb = this.buttons().fire;
       for (const t of e.changedTouches) {
-        if (t.clientX < innerWidth / 2) {
-          if (!this.joy.active) Object.assign(this.joy, { active: true, id: t.identifier, bx: t.clientX, by: t.clientY, x: t.clientX, y: t.clientY });
-        } else if (rs.id === null) {
-          Object.assign(rs, { id: t.identifier, bx: t.clientX, by: t.clientY, x: t.clientX, y: t.clientY, t0: performance.now() });
+        if (fb.show && ft.id === null && Math.hypot(t.clientX - fb.x, t.clientY - fb.y) < fb.r * 1.3) {
+          Object.assign(ft, { id: t.identifier, bx: fb.x, by: fb.y, x: t.clientX, y: t.clientY, moved: false });
           this.aim.active = false;
-          clearTimeout(rs.hold);
-          rs.hold = setTimeout(() => { if (rs.id !== null && !this.aim.active) this.dashTouch = true; }, TAP_MS);   // held: boost
-        }
+        } else if (t.clientX < innerWidth / 2) {
+          if (!this.joy.active) { const m = this.buttons().move; Object.assign(this.joy, { active: true, id: t.identifier, bx: m.x, by: m.y, x: t.clientX, y: t.clientY }); }
+        } else if (bt.id === null) { bt.id = t.identifier; this.dashTouch = true; }
       }
     }, { passive: false });
     cv.addEventListener('touchmove', e => {
@@ -233,31 +233,35 @@ class Input {
       const max = this.stickR;
       for (const t of e.changedTouches) {
         if (t.identifier === this.joy.id) {
-          const j = this.joy; j.x = t.clientX; j.y = t.clientY;
-          const dx = j.x - j.bx, dy = j.y - j.by, d = Math.hypot(dx, dy);
-          if (d > max) { j.bx = j.x - dx / d * max; j.by = j.y - dy / d * max; }    // the base follows a long drag
-        } else if (t.identifier === rs.id) {
-          rs.x = t.clientX; rs.y = t.clientY;
-          const dx = rs.x - rs.bx, dy = rs.y - rs.by, d = Math.hypot(dx, dy);
-          if (d > max * 0.45) {                 // aiming: stop boosting, show the aim line
-            this.aim.active = true; this.aim.angle = Math.atan2(dy, dx);
-            this.dashTouch = false; clearTimeout(rs.hold);
-          } else if (this.aim.active && d < max * 0.3) this.aim.active = false;   // back to the centre: cancel
+          const j = this.joy; j.x = t.clientX; j.y = t.clientY;   // the base stays put; the knob is clamped when drawn
+        } else if (t.identifier === ft.id) {
+          ft.x = t.clientX; ft.y = t.clientY;
+          const dx = ft.x - ft.bx, dy = ft.y - ft.by, d = Math.hypot(dx, dy);
+          if (d > max * 0.55) { this.aim.active = true; this.aim.angle = Math.atan2(dy, dx); ft.moved = true; }   // aiming
+          else if (this.aim.active && d < max * 0.35) this.aim.active = false;                                   // back onto the button: cancel
         }
       }
     }, { passive: false });
     const end = (e, ok) => {
       for (const t of e.changedTouches) {
         if (t.identifier === this.joy.id) { this.joy.active = false; this.joy.id = null; }
-        else if (t.identifier === rs.id) {
-          clearTimeout(rs.hold);
+        else if (t.identifier === bt.id) { bt.id = null; this.dashTouch = false; }
+        else if (t.identifier === ft.id) {
           if (ok && this.aim.active) { this.fireAim = this.aim.angle; this.firePressed = true; }
-          else if (ok && !this.dashTouch && performance.now() - rs.t0 < TAP_MS) this.firePressed = true;   // tap: fire ahead
-          this.dashTouch = false; this.aim.active = false; rs.id = null;
+          else if (ok && !ft.moved) this.firePressed = true;   // tap: fire straight ahead
+          this.aim.active = false; ft.id = null; ft.moved = false;
         }
       }
     };
     cv.addEventListener('touchend', e => end(e, true)); cv.addEventListener('touchcancel', e => end(e, false));
+  }
+  // where the right-hand buttons sit (CSS px): BOOST in the corner, FIRE right above it (nudged toward the edge)
+  buttons() {
+    const r = this.stickR, W = innerWidth, H = innerHeight, pad = r * 0.45 + 20;
+    const boost = { x: W - pad - r, y: H - pad - r, r }, move = { x: pad + r, y: H - pad - r, r };
+    const p = this.g.player, show = !!(p && p.alive && p.towed) || this.ft.id !== null;
+    const fire = { x: boost.x + r * 0.3, y: boost.y - r * 1.95, r: r * 0.68, show };
+    return { boost, fire, move };
   }
   // thumb-stick radius in CSS px (bigger on tablets)
   get stickR() { return clamp(Math.min(innerWidth, innerHeight) * 0.11, 46, 80); }
@@ -266,7 +270,8 @@ class Input {
     this.touchMode = on;
     this.joy.active = false; this.joy.id = null;
     this.aim.active = false; this.aim.id = null;
-    if (this.rs) { clearTimeout(this.rs.hold); this.rs.id = null; }
+    if (this.bt) this.bt.id = null;
+    if (this.ft) { this.ft.id = null; this.ft.moved = false; }
     this.dashTouch = false;
     this.g.showTouchUI(on);
   }
@@ -472,15 +477,15 @@ class CFish {
   constructor(id) {
     this.id = id; this.buf = []; this.name = '…'; this.human = false; this.isPlayer = false; this.alive = true;
     this.x = 0; this.y = 0; this.angle = 0; this.R = 12; this.hue = 190; this.style = 0; this.scales = 0; this.level = 1;
-    this.progress = 0; this.towed = null; this.dashing = false; this.iframes = 0; this.flash = 0; this.stamina = 1; this.boostLock = false;
+    this.progress = 0; this.towed = null; this.dashing = false; this.iframes = 0; this.flash = 0;
     this.swim = Math.random() * TAU; this.boostGlow = 0; this.trail = []; this.wake = []; this.trailT = 0; this.ghostT = 0; this.wakeT = 0;
     this.lastSpeed = 0; this.px = null; this.py = null; this.wasDashing = false;
   }
   get mass() { return this.scales + this.progress / scaleCost(this.scales); }
-  get massOK() { return this.mass > BOOST_FLOOR + 0.05; }
-  canBoost() { return this.massOK && !this.boostLock && this.stamina > 0; }
-  // boost bar: the smaller of mass reserve and boost stamina (stamina 0..1 from the server, max BOOST_TIME s per boost)
-  get fuel() { return this.boostLock ? this.stamina : Math.min(clamp((this.mass - BOOST_FLOOR) / 12, 0, 1), this.stamina); }
+  get massOK() { return this.mass > BOOST_FLOOR + (this.dashing ? 0.02 : 0.15); }
+  canBoost() { return this.massOK; }
+  // boost bar: mass reserve above the BOOST_FLOOR minimum (boost has no time limit)
+  get fuel() { return clamp((this.mass - BOOST_FLOOR) / 12, 0, 1); }
 }
 const TORP_STATES = ['IDLE', 'TOWED', 'FIRED'];
 // interpolate a snapshot buffer [{t, x, y, a, ...}] at render time rt
@@ -601,11 +606,14 @@ class ReplayRecorder {
     this.on = false; clearTimeout(this.stagger); this.recs = [];
     return new Promise(res => {
       if (!best) { res(null); return; }
-      for (const r of live) {
+      // stop every segment; keep the longest one that actually holds video (an encoder can come back empty)
+      const out = new Array(live.length); let left = live.length;
+      const done = () => { if (--left === 0) res(out.find(Boolean) || null); };
+      live.forEach((r, i) => {
         clearTimeout(r.timer);
-        if (r === best) r.keep = res;
-        try { r.mr.stop(); } catch (e) { if (r === best) res(null); }
-      }
+        r.keep = b => { out[i] = b && b.size > 1000 ? b : null; done(); };
+        try { r.mr.stop(); } catch (e) { r.keep = null; done(); }
+      });
       this.endStream();
     });
   }
@@ -634,6 +642,8 @@ const STREAKS = {
   boss: ['BOSS SLAYER!', e => `You took down ${e.v}`, 48, 5, 'boss'],
   king: ['KING OF THE SEA!', () => 'You are #1 in this ocean', 48, 4, 'streak2'],
 };
+// species (by style index) whose own fins replace the default fin on that side
+const OWN_FIN_TOP = new Set([1, 6, 10, 12, 18, 19, 20]), OWN_FIN_BOTTOM = new Set([6, 12, 19, 20]);
 const escHTML = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
 /* =====================================================================
@@ -651,7 +661,7 @@ class Game {
     this.time = 0; this.state = 'menu';
     this.fish = []; this.fishMap = new Map(); this.items = []; this.itemMap = new Map(); this.itemsDirty = false;
     this.torpedoes = []; this.torpMap = new Map(); this.particles = []; this.texts = [];
-    this.rocks = []; this.killFeed = []; this.names = new Map();
+    this.rocks = []; this.names = new Map();
     this.cam = { x: WORLD.w / 2, y: WORLD.h / 2, zoom: 0.6, shake: 0, ox: 0, oy: 0 };
     this.camTarget = null; this.player = null; this.myId = 0; this.banner = null; this.gainText = null;
     this.whirl = { x: WORLD.w / 2, y: WORLD.h / 2, r: 1300, rot: 0 };
@@ -715,7 +725,7 @@ class Game {
       case 'joined':
         this.myId = m.id; this.state = 'playing'; this.deathTimer = -1; this.death = null;
         this.input.firePressed = false;
-        this.resetClips(); this.lastRid = null; this.myKills = 0; this.updateShareUI();
+        this.resetClips(); this.lastRid = null; this.myKills = 0; this.lastKillT = 0; this.updateShareUI();
         if (this.rec && this.recOn) this.rec.start(this.canvas, this.recFmt);
         this.showBanner('DIVE IN!', 'Spear bellies, tow torpedoes, grow huge', 195);
         this.showTouchUI(this.input.touchMode);
@@ -735,26 +745,11 @@ class Game {
         break;
       case 'storeRes': this.store.onResult(m); break;
       case 'checkoutRes': this.store.onCheckout(m); break;
-      case 'ev': for (const e of m.e) this.onEvent(e); break;
-      case 'kf':
-        for (const k of m.l) {
-          this.killFeed.unshift({ text: `${k.k} ${k.how} ${k.v}`, t: 5, mine: (this.myId && (k.ki === this.myId || k.vi === this.myId)) });
-          if (this.killFeed.length > 5) this.killFeed.pop();
-        }
-        break;
+      // events and our death happen on the server at "now"; the world is drawn INTERP s in the past, so hold them
+      // back by INTERP: a kill then shows when the spear tip actually reaches the belly on screen
+      case 'ev': setTimeout(() => { for (const e of m.e) this.onEvent(e); }, INTERP * 1000); break;
       case 'lb': this.lb = m; break;
-      case 'died':
-        this.death = m; this.deathTimer = 1.3; this.state = 'dying';
-        this.myId = 0; this.player = null;
-        this.buzz(90); this.showTouchUI(false); this.hideTaunts();
-        if (this.rec && this.rec.on) {   // keep filming ~1 s of the death itself, then keep the clip
-          const rec = this.rec;
-          setTimeout(() => {
-            if (this.state !== 'dying' && this.state !== 'dead') return;
-            rec.finish().then(b => { if (this.state === 'dead' || this.state === 'dying') this.addClip('💀 Last moments', b, true); });
-          }, 1000);
-        }
-        break;
+      case 'died': setTimeout(() => this.onDied(m), INTERP * 1000); break;
       case 'pong': this.ping = Math.round(performance.now() - m.c); break;
       case 'profile':
         try { localStorage.setItem('spearfish_token', m.token); } catch (e) { /* ignore */ }
@@ -802,6 +797,7 @@ class Game {
         const nm = this.names.get(id); if (nm) { f.name = nm.name; f.human = nm.human; f.cos = nm.cos; }
       }
       seen.add(id);
+      if (f.goneAt) { f.goneAt = 0; f.buf.length = 0; }   // came back into view: start a fresh track
       const x = v.getUint16(o + 2, true) / NET.POSQ, y = v.getUint16(o + 4, true) / NET.POSQ;
       const a = dqAng16(v.getUint16(o + 6, true)), R = v.getUint16(o + 8, true) / NET.RQ;
       f.buf.push({ t: st, x, y, a, R });
@@ -813,11 +809,11 @@ class Game {
       const flash = v.getUint8(o + 15) / 255 * 0.3; if (flash > f.flash) f.flash = flash;
       f.isPlayer = id === this.myId && id !== 0;
     }
-    if (this.fish.some(f => !seen.has(f.id))) {
-      this.fish = this.fish.filter(f => { if (seen.has(f.id)) return true; this.fishMap.delete(f.id); return false; });
-    }
+    // a fish missing from the snapshot (killed, or out of view) stays until the delayed picture reaches this
+    // moment (see updateEntities), so it doesn't vanish INTERP s before its death is drawn
+    for (const f of this.fish) if (!seen.has(f.id) && !f.goneAt) f.goneAt = st;
     this.player = this.myId ? this.fishMap.get(this.myId) || null : null;
-    if (this.player) { this.player.scales = myScales; this.player.progress = myProg; this.player.towed = myTow ? { value: myTow } : null; this.player.level = levelOf(myScales); this.player.stamina = (mySta & 127) / 127; this.player.boostLock = !!(mySta & 128); }
+    if (this.player) { this.player.scales = myScales; this.player.progress = myProg; this.player.towed = myTow ? { value: myTow } : null; this.player.level = levelOf(myScales); }
     // torpedoes
     const nT = v.getUint16(o, true); o += 2;
     const tseen = this._tseen || (this._tseen = new Set()); tseen.clear();
@@ -892,6 +888,10 @@ class Game {
   /* ---------- per-frame client state ---------- */
   updateEntities(dt) {
     const rt = performance.now() / 1000 - (this.toff || 0) - INTERP, s = this._s || (this._s = {});
+    if (this.fish.some(f => f.goneAt && rt >= f.goneAt)) {
+      this.fish = this.fish.filter(f => { if (!f.goneAt || rt < f.goneAt) return true; if (this.fishMap.get(f.id) === f) this.fishMap.delete(f.id); return false; });
+      if (this.player && !this.fishMap.has(this.player.id)) this.player = null;
+    }
     for (const f of this.fish) {
       if (!sampleBuf(f.buf, rt, s)) continue;
       const ox = f.x, oy = f.y, first = f.px === null;
@@ -970,7 +970,7 @@ class Game {
         else this.sfx('pop', e.x, e.y);
         break;
       case 'vanish': this.emit(e.x, e.y, 0, 0, 0.6, e.R * 0.5, e.h, 60, 80, 'ring', 0, 200); break;
-      case 'elim': this.myKills++; this.text(e.x, e.y - 30, 'ELIMINATED!', '#ffd35c', 26, 1.4); this.showTaunts(); break;
+      case 'elim': this.myKills++; this.lastKillT = performance.now(); this.text(e.x, e.y - 30, 'ELIMINATED!', '#ffd35c', 26, 1.4); this.showTaunts(); this.highlight('Kill', 0, true); break;
       case 'streak': {
         const st = STREAKS[e.k]; if (!st || !p) break;
         this.showBanner(st[0], st[1](e), st[2], true);
@@ -1083,7 +1083,7 @@ class Game {
     document.getElementById('deathBy').textContent = d.by ? `You were ${d.how} by ${d.by} (${d.bys} scales)` : '';
     document.getElementById('deathTitle').textContent = d.how === 'torpedoed' ? 'YOU WERE TORPEDOED' : 'YOU WERE SPEARED';
     this.updateDeathStars();
-    if (this.clips.length && this.clipSel < 0) this.selectClip(this.clips.length - 1);
+    if (this.clips.length && this.clipSel < 0) this.selectClip(this.bestClip());
     document.getElementById('death').classList.remove('hidden');
   }
   /* ---------- accounts: social login, history ---------- */
@@ -1123,29 +1123,56 @@ class Game {
         + `<td><a href="/s/${encodeURIComponent(r.rid)}" target="_blank" rel="noopener">share</a></td></tr>`).join('') + '</table>';
     if (!p.games) el.classList.add('hidden');
   }
+  // our fish died (called INTERP s after the message, when the delayed picture reaches the kill)
+  onDied(m) {
+    if (this.state !== 'playing') return;
+    this.death = m; this.deathTimer = 1.3; this.state = 'dying';
+    this.myId = 0; this.player = null;
+    this.buzz(90); this.showTouchUI(false); this.hideTaunts();
+    this._hl = null;   // a pending highlight is in the death clip anyway
+    if (this.rec && this.rec.on) {   // keep filming ~1 s of the death itself, then keep the clip
+      const rec = this.rec;
+      setTimeout(() => {
+        if (this.state !== 'dying' && this.state !== 'dead') return;
+        const killIn = this.lastKillT && performance.now() - this.lastKillT < 7000;   // the kill is in this clip too
+        rec.finish().then(b => { if (this.state === 'dead' || this.state === 'dying') this.addClip(killIn ? '⚔ Last kill + 💀' : '💀 Last moments', b, 'best', killIn, true); });
+      }, 1000);
+    }
+  }
   /* ---------- clips: highlights during the life + the death replay ---------- */
   // a highlight moment: wait ~1.8 s so the clip shows what happened next, merge moments that come close together
-  highlight(label, rank) {
+  highlight(label, rank, kill = false) {
     if (!this.rec || !this.rec.on) return;
-    if (this._hl) { if (rank > this._hl.rank) Object.assign(this._hl, { label, rank }); return; }
-    this._hl = { label, rank };
+    if (this._hl) { if (rank > this._hl.rank) Object.assign(this._hl, { label, rank }); this._hl.kill ||= kill; return; }
+    const h = this._hl = { label, rank, kill };
     setTimeout(() => {
-      const h = this._hl; this._hl = null;
+      if (this._hl !== h) return;   // dropped: we died and the death clip covers it
+      this._hl = null;
       if (!this.rec.on) return;
       this.rec.grab().then(b => {
         if (!b) return;
-        this.addClip(`🏆 ${h.label}`, b, false);
+        this.addClip(h.rank > 0 ? `🏆 ${h.label}` : '⚔ Kill', b, false, h.kill);
         if (this.player) this.text(this.player.x, this.player.y - this.player.R * 3, '🎬 Clip saved', '#8cf5ff', 16, 1.4);
       });
     }, 1800);
   }
-  addClip(label, blob, select) {
-    if (!blob || blob.size < 1000) { if (select && this.clips.length) this.selectClip(this.clips.length - 1); return; }
-    const highs = this.clips.filter(c => !c.death);
-    if (!label.startsWith('💀') && highs.length >= 4) { const old = highs[0]; URL.revokeObjectURL(old.url); this.clips.splice(this.clips.indexOf(old), 1); }
-    this.clips.push({ label, blob, url: URL.createObjectURL(blob), death: label.startsWith('💀') });
-    if (select || this.state === 'dead') this.selectClip(select ? this.clips.length - 1 : Math.max(0, this.clipSel));
+  // select: true = show this clip, 'best' = show bestClip(); kill = the clip shows one of our kills
+  addClip(label, blob, select, kill = false, death = false) {
+    if (!blob || blob.size < 1000) { if (select && this.clips.length) this.selectClip(this.bestClip()); return; }
+    const drop = c => { URL.revokeObjectURL(c.url); this.clips.splice(this.clips.indexOf(c), 1); };
+    if (!death) {
+      if (label === '⚔ Kill') for (const c of this.clips.filter(c => c.label === '⚔ Kill')) drop(c);   // plain kills: keep only the latest
+      const highs = this.clips.filter(c => !c.death);
+      if (highs.length >= 4) drop(highs[0]);
+    }
+    this.clips.push({ label, blob, url: URL.createObjectURL(blob), death, kill });
+    if (select || this.state === 'dead') this.selectClip(select === 'best' ? this.bestClip() : select ? this.clips.length - 1 : Math.max(0, this.clipSel));
     else this.renderClipTabs();
+  }
+  // the replay to open on the death screen: the latest kill, or the last moments if we killed nobody
+  bestClip() {
+    for (let i = this.clips.length - 1; i >= 0; i--) if (this.clips[i].kill) return i;
+    return this.clips.length - 1;
   }
   resetClips() {
     for (const c of this.clips) URL.revokeObjectURL(c.url);
@@ -1299,8 +1326,6 @@ class Game {
     compact(this.particles, p => p.life > 0);
     for (const t of this.texts) t.update(dt);
     compact(this.texts, t => t.life > 0);
-    for (const k of this.killFeed) k.t -= dt;
-    this.killFeed = this.killFeed.filter(k => k.t > 0);
     if (this.banner) { this.banner.t -= dt; if (this.banner.t <= 0) this.banner = null; }
     if (this.deathTimer > 0) { this.deathTimer -= dt; if (this.deathTimer <= 0) this.showDeath(); }
     const pl = this.player, boosting = this.state === 'playing' && pl && pl.dashing;
@@ -1413,13 +1438,8 @@ class Game {
     ctx.strokeStyle = 'rgba(120,230,255,0.45)'; ctx.lineWidth = 1.2;
     ctx.beginPath(); ctx.arc(ox + w.x * s, oy + w.y * s, w.r * s, 0, TAU); ctx.stroke();
     ctx.beginPath(); ctx.arc(ox + w.x * s, oy + w.y * s, w.r * s * 0.5, w.rot, w.rot + 4); ctx.stroke();
-    ctx.fillStyle = '#5b6f86';
-    for (const r of this.rocks) { ctx.beginPath(); ctx.arc(ox + r.x * s, oy + r.y * s, Math.max(2, r.r * s), 0, TAU); ctx.fill(); }
-    const p = this.player, mm = this.lb.mm || { f: [], t: [] };
-    for (const [tx, ty, v] of mm.t) {
-      ctx.fillStyle = p && p.scales >= v ? 'rgba(110,255,170,0.8)' : 'rgba(255,140,110,0.5)';
-      ctx.fillRect(ox + tx * 10 * s - 1, oy + ty * 10 * s - 1, 2.5, 2.5);
-    }
+    // fish only (the top 5 + you): no torpedo / food dots, they cost bandwidth and drawing for little use
+    const p = this.player, mm = this.lb.mm || { f: [] };
     mm.f.forEach(([fx, fy], i) => {
       ctx.fillStyle = i === 0 ? '#ffd35c' : '#ff9d7a';
       ctx.beginPath(); ctx.arc(ox + fx * s, oy + fy * s, i === 0 ? 3.8 : 3, 0, TAU); ctx.fill();
@@ -2115,11 +2135,12 @@ class Game {
     }
     ctx.fill();
     ctx.restore();
-    // pectoral fins
+    // default fins, left out on a side where the species has its own (marlin sail, lionfish spines, shark dorsal,
+    // betta / butterfly / arowana fins, dragon crest)
     const fw = Math.sin(f.swim * 0.5) * 0.15;
     ctx.fillStyle = fin;
-    ctx.beginPath(); ctx.moveTo(0.35 * R, -0.5 * R); ctx.lineTo(-0.25 * R, (-1.05 - fw) * R); ctx.lineTo(-0.1 * R, -0.45 * R); ctx.closePath(); ctx.fill();
-    ctx.beginPath(); ctx.moveTo(0.35 * R, 0.5 * R); ctx.lineTo(-0.25 * R, (1.05 + fw) * R); ctx.lineTo(-0.1 * R, 0.45 * R); ctx.closePath(); ctx.fill();
+    if (!OWN_FIN_TOP.has(tier)) { ctx.beginPath(); ctx.moveTo(0.35 * R, -0.5 * R); ctx.lineTo(-0.25 * R, (-1.05 - fw) * R); ctx.lineTo(-0.1 * R, -0.45 * R); ctx.closePath(); ctx.fill(); }
+    if (!OWN_FIN_BOTTOM.has(tier)) { ctx.beginPath(); ctx.moveTo(0.35 * R, 0.5 * R); ctx.lineTo(-0.25 * R, (1.05 + fw) * R); ctx.lineTo(-0.1 * R, 0.45 * R); ctx.closePath(); ctx.fill(); }
     // lionfish: fan of venomous spines with a thin membrane, top and bottom
     if (tier === 6 && !lite) {
       for (const sy of [-1, 1]) {
@@ -2294,7 +2315,13 @@ class Game {
     }
     // hit flash
     if (f.flash > 0) { bodyPath(); ctx.fillStyle = `rgba(255,255,255,${f.flash * 2.4})`; ctx.fill(); }
-    if (f.cos && f.cos.hat && !(lite && R * this.cam.zoom < 6)) drawHat(ctx, f.cos.hat, R, time);
+    // hat: worn on the back of the head (opposite the belly target), turning with the fish
+    if (f.cos && f.cos.hat && !(lite && R * this.cam.zoom < 6)) {
+      const hp = hatPlace(R);
+      ctx.save(); ctx.translate(hp.x, hp.y); ctx.rotate(hp.tilt);
+      drawHat(ctx, f.cos.hat, hp.s, time);
+      ctx.restore();
+    }
     ctx.restore();
   }
 
@@ -2307,7 +2334,7 @@ class Game {
       if (i >= n && !f.isPlayer) continue;
       if (!f.alive || !this.onScreen(f.x, f.y, 80)) continue;
       const [sx, sy] = this.w2s(f.x, f.y);
-      const y = sy - f.R * this.cam.zoom * 1.35 - 14;
+      const y = sy - f.R * 1.35 * this.cam.zoom - 14;   // above the hat if it has one
       ctx.font = `700 ${f.isPlayer ? 14 : 12}px "Segoe UI",sans-serif`;
       ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,10,25,0.75)';
       const label = `${f.name}  ${f.scales}`;
@@ -2359,9 +2386,8 @@ class Game {
   drawHUD(ctx) {
     const touch = this.input.touchMode, W = this.w, H = this.h;
     const small = W < 700;
-    this.drawLeaderboard(ctx, W - (small ? 170 : 216) - 12, 12, small ? 170 : 216, small ? 5 : 8);
+    this.drawLeaderboard(ctx, W - (small ? 170 : 216) - 12, 12, small ? 170 : 216, small || (touch && H < 520) ? 5 : 8);   // short touch screens: keep clear of FIRE
     const p = this.player, showStam = this.state === 'playing' && p && p.alive && !touch;   // on touch the ACTION stick's ring shows it
-    this.drawKillFeed(ctx, 14, touch ? (small ? 150 : 200) + (showStam ? 36 : 0) : 14);
     const mm = touch ? small ? 120 : 160 : 170;
     if (touch) this.drawMinimap(ctx, 12, 12, mm);
     else this.drawMinimap(ctx, W - 182, H - 182, mm);
@@ -2389,11 +2415,11 @@ class Game {
   }
   // height of the band the thumb sticks use at the bottom (CSS px); CSS gets it as --stickZone
   stickZone() {
-    const r = this.input.stickR, z = Math.round(r * 0.45 + 20 + 2 * r + 26);
+    const r = this.input.stickR, z = Math.round(r * 0.45 + 20 + 3.63 * r + 10);   // up to the top of the FIRE button
     if (z !== this._stickZone) { this._stickZone = z; document.body.style.setProperty('--stickZone', z + 'px'); }
     return z;
   }
-  // the two thumb sticks: MOVE (left) and ACTION (right: boost ring, torpedo, aim)
+  // touch controls: MOVE stick (left), BOOST button and FIRE button (right, FIRE only with a torpedo in tow)
   drawSticks(ctx, p) {
     this.stickZone();
     const inp = this.input, r = inp.stickR, W = this.w, H = this.h, pad = r * 0.45 + 20;
@@ -2404,7 +2430,7 @@ class Game {
     };
     ctx.save();
     // ---- left: move
-    const j = inp.joy, lb = j.active ? [j.bx, j.by] : [pad + r, H - pad - r];
+    const j = inp.joy, lb = [pad + r, H - pad - r];   // fixed in the corner
     const lk = j.active ? knob(j.bx, j.by, j.x, j.y) : lb;
     ctx.globalAlpha = j.active ? 0.38 : 0.2; ctx.fillStyle = '#9fe6ff';
     ctx.beginPath(); ctx.arc(lb[0], lb[1], r, 0, TAU); ctx.fill();
@@ -2412,44 +2438,48 @@ class Game {
     ctx.globalAlpha = j.active ? 0.85 : 0.5; ctx.fillStyle = '#e9fbff';
     ctx.beginPath(); ctx.arc(lk[0], lk[1], r * 0.42, 0, TAU); ctx.fill();
     if (!j.active) { ctx.globalAlpha = 0.75; label('MOVE', lb[0], lb[1] + r + 14, '#cfefff'); }
-    // ---- right: action
-    const rs = inp.rs, on = rs && rs.id !== null, rb = on ? [rs.bx, rs.by] : [W - pad - r, H - pad - r];
-    const rk = on ? knob(rs.bx, rs.by, rs.x, rs.y) : rb;
-    const aiming = inp.aim.active, boosting = p.dashing, can = p.canBoost();
-    ctx.globalAlpha = on ? 0.38 : 0.2; ctx.fillStyle = aiming ? '#ffb08a' : '#9fe6ff';
-    ctx.beginPath(); ctx.arc(rb[0], rb[1], r, 0, TAU); ctx.fill();
-    // boost reserve ring
+    // ---- right: BOOST button (hold) with the boost reserve ring
+    const btn = inp.buttons(), B = btn.boost, F = btn.fire;
+    const boosting = p.dashing, can = p.canBoost(), held = inp.bt.id !== null;
+    ctx.globalAlpha = held ? 0.45 : 0.22; ctx.fillStyle = boosting ? '#ffc58a' : '#9fe6ff';
+    ctx.beginPath(); ctx.arc(B.x, B.y, r, 0, TAU); ctx.fill();
+    ctx.globalAlpha = held ? 0.7 : 0.4; ctx.strokeStyle = '#d8f6ff'; ctx.lineWidth = 2; ctx.stroke();
     ctx.globalAlpha = 0.9; ctx.lineWidth = Math.max(4, r * 0.09); ctx.lineCap = 'round';
-    ctx.strokeStyle = 'rgba(255,255,255,.15)'; ctx.beginPath(); ctx.arc(rb[0], rb[1], r + 6, 0, TAU); ctx.stroke();
+    ctx.strokeStyle = 'rgba(255,255,255,.15)'; ctx.beginPath(); ctx.arc(B.x, B.y, r + 6, 0, TAU); ctx.stroke();
     ctx.strokeStyle = !can ? '#6b7f8c' : boosting ? '#ffb36b' : '#7fe3ff';
-    ctx.beginPath(); ctx.arc(rb[0], rb[1], r + 6, -Math.PI / 2, -Math.PI / 2 + TAU * clamp(p.fuel, 0, 1)); ctx.stroke();
-    // aim direction on the stick
-    if (aiming) {
-      const a = inp.aim.angle; ctx.globalAlpha = 0.9; ctx.strokeStyle = '#ff7a4a'; ctx.lineWidth = 4;
-      ctx.beginPath(); ctx.moveTo(rb[0], rb[1]); ctx.lineTo(rb[0] + Math.cos(a) * r * 1.25, rb[1] + Math.sin(a) * r * 1.25); ctx.stroke();
+    ctx.beginPath(); ctx.arc(B.x, B.y, r + 6, -Math.PI / 2, -Math.PI / 2 + TAU * clamp(p.fuel, 0, 1)); ctx.stroke();
+    ctx.globalAlpha = 1;
+    ctx.font = `900 ${Math.round(r * 0.26)}px "Segoe UI",sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,10,25,.6)'; ctx.strokeText('BOOST', B.x, B.y);
+    ctx.fillStyle = !can ? '#9fb0bb' : boosting ? '#ffd28a' : '#e9fbff'; ctx.fillText('BOOST', B.x, B.y);
+    label(!can ? `need ${BOOST_FLOOR}+ scales` : 'hold', B.x, B.y + r + 16, '#cfefff');
+    // ---- FIRE button: only while a torpedo is in tow (pops in)
+    const now = performance.now();
+    if (!F.show) this._fireAt = 0;
+    else {
+      if (!this._fireAt) this._fireAt = now;
+      const k = clamp((now - this._fireAt) / 220, 0, 1), pop = k < 1 ? 0.6 + 0.55 * Math.sin(k * Math.PI * 0.75) : 1;
+      const fr = F.r * pop, ft = inp.ft, aiming = inp.aim.active, on = ft.id !== null;
+      const tv = p.towed ? p.towed.value : 0;
+      if (on) {   // while held: the button's home ring, and the aim line out of it
+        ctx.globalAlpha = 0.35; ctx.strokeStyle = '#ffb08a'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(F.x, F.y, F.r, 0, TAU); ctx.stroke();
+      }
+      if (aiming) {
+        const a = inp.aim.angle; ctx.globalAlpha = 0.9; ctx.strokeStyle = '#ff7a4a'; ctx.lineWidth = 4; ctx.lineCap = 'round'; ctx.setLineDash([8, 7]);
+        ctx.beginPath(); ctx.moveTo(F.x, F.y); ctx.lineTo(F.x + Math.cos(a) * r * 2.4, F.y + Math.sin(a) * r * 2.4); ctx.stroke(); ctx.setLineDash([]);
+      }
+      const kx = on ? knob(F.x, F.y, ft.x, ft.y) : [F.x, F.y];
+      ctx.globalAlpha = on ? 0.95 : 0.8 + 0.15 * Math.sin(now / 180);
+      ctx.fillStyle = aiming ? '#ff5a2a' : '#ff7a3c';
+      ctx.beginPath(); ctx.arc(kx[0], kx[1], fr, 0, TAU); ctx.fill();
+      ctx.strokeStyle = '#ffe0c8'; ctx.lineWidth = 2.5; ctx.stroke();
+      ctx.globalAlpha = 1; ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.font = `900 ${Math.round(fr * 0.36)}px "Segoe UI",sans-serif`; ctx.fillText('FIRE', kx[0], kx[1] - fr * 0.14);
+      ctx.font = `800 ${Math.round(fr * 0.3)}px "Segoe UI",sans-serif`; ctx.fillText(`🚀${tv}`, kx[0], kx[1] + fr * 0.32);
+      label(aiming ? 'release to fire' : on ? 'drag to aim' : 'tap · drag to aim', F.x - F.r - r * 0.95, F.y, aiming ? '#ffcfb8' : '#ffe0c8');   // to its left
     }
-    ctx.globalAlpha = on ? 0.92 : 0.6;
-    ctx.fillStyle = aiming ? '#ff7a4a' : boosting ? '#ffd28a' : '#e9fbff';
-    ctx.beginPath(); ctx.arc(rk[0], rk[1], r * 0.46, 0, TAU); ctx.fill();
-    ctx.globalAlpha = 1;
-    const tv = p.towed ? p.towed.value : 0;
-    ctx.font = `900 ${Math.round(r * (tv ? 0.26 : 0.2))}px "Segoe UI",sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillStyle = aiming ? '#fff' : '#10324a';
-    ctx.fillText(aiming ? 'FIRE' : tv ? `🚀${tv}` : 'BOOST', rk[0], rk[1]);
-    label(aiming ? (tv ? 'release to fire' : 'no torpedo') : tv ? 'hold boost · drag fire' : !can ? 'recharging…' : 'hold to boost', rb[0], rb[1] + r + 16, aiming ? '#ffcfb8' : '#cfefff');
     ctx.restore();
-  }
-  drawKillFeed(ctx, x, y) {
-    ctx.textAlign = 'left'; ctx.textBaseline = 'top'; ctx.font = '600 12.5px "Segoe UI",sans-serif';
-    const maxLines = this.input.touchMode && this.h < 520 ? 3 : 5;   // short phone screens: keep clear of the MOVE stick
-    this.killFeed.slice(0, maxLines).forEach((k, i) => {
-      ctx.globalAlpha = clamp(k.t, 0, 1);
-      const tw = ctx.measureText(k.text).width;
-      this.roundRect(ctx, x, y + i * 24, tw + 16, 20, 8);
-      ctx.fillStyle = k.mine ? 'rgba(80,40,10,0.7)' : 'rgba(3,20,38,0.55)'; ctx.fill();
-      ctx.fillStyle = k.mine ? '#ffd35c' : '#cfe6f2'; ctx.fillText(k.text, x + 8, y + i * 24 + 3);
-    });
-    ctx.globalAlpha = 1;
   }
   // boost panel: whether you can boost, what it costs, and the current scale's progress (what boosting eats)
   drawStamina(ctx, p, x, y, w) {
@@ -2459,7 +2489,7 @@ class Game {
     const dark = !can ? '#a63a2e' : p.dashing ? '#d66a1e' : '#1d7fc4';
     ctx.textBaseline = 'middle'; ctx.font = '800 11px "Segoe UI",sans-serif';
     ctx.textAlign = 'left'; ctx.fillStyle = col;
-    ctx.fillText(!can ? 'BOOST · eat first' : p.dashing ? 'BOOSTING' : 'BOOST', x + 10, y + 11);
+    ctx.fillText(!can ? `BOOST · needs ${BOOST_FLOOR}+` : p.dashing ? 'BOOSTING' : 'BOOST', x + 10, y + 11);
     ctx.textAlign = 'right'; ctx.fillStyle = '#e8f7ff';
     ctx.fillText(`−${boostBurn(p.R).toFixed(1)} plankton/s`, x + w - 10, y + 11);
     this.bar(ctx, x + 10, y + 19, w - 20, 6, p.progress / scaleCost(p.scales), col, dark);
@@ -2492,7 +2522,7 @@ class Game {
     // boost: no time limit, it slowly eats plankton (bar = reserve before you hit the minimum size)
     const can = p.canBoost(), burn = boostBurn(p.R).toFixed(1);
     ctx.fillStyle = can ? (p.dashing ? '#ffb36b' : '#9fc3d6') : '#ff8a7a';
-    ctx.fillText(!can ? (!p.massOK ? 'BOOST · eat more first' : p.stamina * BOOST_TIME < BOOST_RESUME ? `BOOST · recharging ${Math.max(1, Math.ceil((BOOST_RESUME / BOOST_TIME - p.stamina) * BOOST_RECHARGE))} s` : 'BOOST · let go to recharge') : p.dashing ? `BOOSTING · −${burn} plankton/s` : (touch ? `BOOST · −${burn}/s` : `BOOST: hold click · −${burn}/s`), bx, y + 72);
+    ctx.fillText(!can ? `BOOST · needs ${BOOST_FLOOR}+ scales` : p.dashing ? `BOOSTING · −${burn} plankton/s` : (touch ? `BOOST · −${burn}/s` : `BOOST: hold click · −${burn}/s`), bx, y + 72);
     const sw = bwid * 0.45;
     this.bar(ctx, bx, y + 80, sw, 8, p.fuel, p.dashing ? '#ffc27a' : can ? '#6fd3ff' : '#ff7a6a', p.dashing ? '#d66a1e' : can ? '#1d7fc4' : '#a63a2e');
     // torpedo indicator
