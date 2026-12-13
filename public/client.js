@@ -209,59 +209,64 @@ class Input {
     window.addEventListener('keyup', e => { if (e.key === 'Shift') this.dashKey = false; });
     window.addEventListener('blur', () => { this.dashKey = this.dashMouse = this.dashTouch = false; });
 
-    // touch: virtual joystick anywhere on the canvas
+    // touch: two thumb sticks (the mouse keeps working as before on computers)
+    //   left half of the screen  = MOVE: the stick starts where the thumb lands; further = faster
+    //   right half of the screen = ACTION: hold = boost · drag + release = fire the towed torpedo that way
+    //                              quick tap = fire straight ahead · drag back to the centre + release = cancel
+    const rs = this.rs = { id: null, bx: 0, by: 0, x: 0, y: 0, t0: 0, hold: 0 };
+    const TAP_MS = 180;
     cv.addEventListener('touchstart', e => {
       e.preventDefault(); this.setTouchMode(true);
       for (const t of e.changedTouches) {
-        if (!this.joy.active) { this.joy.active = true; this.joy.id = t.identifier; this.joy.bx = this.joy.x = t.clientX; this.joy.by = this.joy.y = t.clientY; }
+        if (t.clientX < innerWidth / 2) {
+          if (!this.joy.active) Object.assign(this.joy, { active: true, id: t.identifier, bx: t.clientX, by: t.clientY, x: t.clientX, y: t.clientY });
+        } else if (rs.id === null) {
+          Object.assign(rs, { id: t.identifier, bx: t.clientX, by: t.clientY, x: t.clientX, y: t.clientY, t0: performance.now() });
+          this.aim.active = false;
+          clearTimeout(rs.hold);
+          rs.hold = setTimeout(() => { if (rs.id !== null && !this.aim.active) this.dashTouch = true; }, TAP_MS);   // held: boost
+        }
       }
     }, { passive: false });
     cv.addEventListener('touchmove', e => {
       e.preventDefault();
-      for (const t of e.changedTouches) if (t.identifier === this.joy.id) {
-        this.joy.x = t.clientX; this.joy.y = t.clientY;
-        const dx = this.joy.x - this.joy.bx, dy = this.joy.y - this.joy.by, d = Math.hypot(dx, dy), max = 70;
-        if (d > max) { this.joy.bx = this.joy.x - dx / d * max; this.joy.by = this.joy.y - dy / d * max; }
+      const max = this.stickR;
+      for (const t of e.changedTouches) {
+        if (t.identifier === this.joy.id) {
+          const j = this.joy; j.x = t.clientX; j.y = t.clientY;
+          const dx = j.x - j.bx, dy = j.y - j.by, d = Math.hypot(dx, dy);
+          if (d > max) { j.bx = j.x - dx / d * max; j.by = j.y - dy / d * max; }    // the base follows a long drag
+        } else if (t.identifier === rs.id) {
+          rs.x = t.clientX; rs.y = t.clientY;
+          const dx = rs.x - rs.bx, dy = rs.y - rs.by, d = Math.hypot(dx, dy);
+          if (d > max * 0.45) {                 // aiming: stop boosting, show the aim line
+            this.aim.active = true; this.aim.angle = Math.atan2(dy, dx);
+            this.dashTouch = false; clearTimeout(rs.hold);
+          } else if (this.aim.active && d < max * 0.3) this.aim.active = false;   // back to the centre: cancel
+        }
       }
     }, { passive: false });
-    const end = e => { for (const t of e.changedTouches) if (t.identifier === this.joy.id) { this.joy.active = false; this.joy.id = null; } };
-    cv.addEventListener('touchend', end); cv.addEventListener('touchcancel', end);
-
-    const fire = document.getElementById('btnFire'), dash = document.getElementById('btnDash');
-    // FIRE: tap = shoot along the heading; press, drag and release = shoot in the drag direction
-    const aim = this.aim, AIM_DEAD = 22;
-    fire.addEventListener('touchstart', e => {
-      e.preventDefault(); this.setTouchMode(true);
-      const t = e.changedTouches[0];
-      aim.id = t.identifier; aim.sx = t.clientX; aim.sy = t.clientY; aim.active = false;
-      fire.classList.add('on');
-    }, { passive: false });
-    fire.addEventListener('touchmove', e => {
-      e.preventDefault();
-      for (const t of e.changedTouches) if (t.identifier === aim.id) {
-        const dx = t.clientX - aim.sx, dy = t.clientY - aim.sy;
-        aim.active = dx * dx + dy * dy > AIM_DEAD * AIM_DEAD;
-        if (aim.active) aim.angle = Math.atan2(dy, dx);
-      }
-    }, { passive: false });
-    const fEnd = (e, shoot) => {
-      e.preventDefault();
-      for (const t of e.changedTouches) if (t.identifier === aim.id) {
-        if (shoot) { this.fireAim = aim.active ? aim.angle : null; this.firePressed = true; }
-        aim.id = null; aim.active = false; fire.classList.remove('on');
+    const end = (e, ok) => {
+      for (const t of e.changedTouches) {
+        if (t.identifier === this.joy.id) { this.joy.active = false; this.joy.id = null; }
+        else if (t.identifier === rs.id) {
+          clearTimeout(rs.hold);
+          if (ok && this.aim.active) { this.fireAim = this.aim.angle; this.firePressed = true; }
+          else if (ok && !this.dashTouch && performance.now() - rs.t0 < TAP_MS) this.firePressed = true;   // tap: fire ahead
+          this.dashTouch = false; this.aim.active = false; rs.id = null;
+        }
       }
     };
-    fire.addEventListener('touchend', e => fEnd(e, true), { passive: false });
-    fire.addEventListener('touchcancel', e => fEnd(e, false), { passive: false });
-    dash.addEventListener('touchstart', e => { e.preventDefault(); this.setTouchMode(true); this.dashTouch = true; dash.classList.add('on'); }, { passive: false });
-    const dEnd = e => { e.preventDefault(); this.dashTouch = false; dash.classList.remove('on'); };
-    dash.addEventListener('touchend', dEnd, { passive: false }); dash.addEventListener('touchcancel', dEnd, { passive: false });
+    cv.addEventListener('touchend', e => end(e, true)); cv.addEventListener('touchcancel', e => end(e, false));
   }
+  // thumb-stick radius in CSS px (bigger on tablets)
+  get stickR() { return clamp(Math.min(innerWidth, innerHeight) * 0.11, 46, 80); }
   setTouchMode(on) {
     if (this.touchMode === on) return;
     this.touchMode = on;
     this.joy.active = false; this.joy.id = null;
     this.aim.active = false; this.aim.id = null;
+    if (this.rs) { clearTimeout(this.rs.hold); this.rs.id = null; }
     this.dashTouch = false;
     this.g.showTouchUI(on);
   }
@@ -867,7 +872,7 @@ class Game {
       if (inp.joy.active) {
         const dx = inp.joy.x - inp.joy.bx, dy = inp.joy.y - inp.joy.by, d = Math.hypot(dx, dy);
         if (d > 6) c.angle = Math.atan2(dy, dx);
-        c.throttle = clamp(d / 55, 0.25, 1);
+        c.throttle = clamp(d / (inp.stickR * 0.8), 0.25, 1);
       } else c.throttle = 0.55;
       c.aim = inp.aim.active ? inp.aim.angle : p.angle;
     } else {
@@ -1298,7 +1303,6 @@ class Game {
     this.killFeed = this.killFeed.filter(k => k.t > 0);
     if (this.banner) { this.banner.t -= dt; if (this.banner.t <= 0) this.banner = null; }
     if (this.deathTimer > 0) { this.deathTimer -= dt; if (this.deathTimer <= 0) this.showDeath(); }
-    this.updateTouchButtons();
     const pl = this.player, boosting = this.state === 'playing' && pl && pl.dashing;
     this.sound.setBoost(boosting ? 1 : 0, pl ? pl.lastSpeed : 0);
     this.sound.ambient(dt, this.state === 'playing');
@@ -1524,24 +1528,8 @@ class Game {
       if (document.hidden) c.suspend().catch(() => {}); else c.resume().catch(() => {});
     });
   }
-  showTouchUI(show = true) { document.getElementById('touchUI').style.display = (show && this.state === 'playing') ? 'block' : 'none'; this.updateEmoteBar(this.state === 'playing'); }
-  // FIRE shows the towed torpedo's value (dim without one); BOOST shows the reserve ring (dim when it can't boost)
-  updateTouchButtons() {
-    const p = this.player;
-    if (!this.input.touchMode || this.state !== 'playing' || !p || !p.alive) return;
-    const fire = this.btnFire || (this.btnFire = document.getElementById('btnFire'));
-    const dash = this.btnDash || (this.btnDash = document.getElementById('btnDash'));
-    const fkey = p.towed ? p.towed.value : 0;
-    if (fkey !== this._fireKey) {
-      this._fireKey = fkey;
-      fire.innerHTML = fkey ? `FIRE<small>${fkey} · drag aim</small>` : 'FIRE<small>no torpedo</small>';
-      fire.classList.toggle('off', !fkey);
-    }
-    const can = p.canBoost();
-    if (can !== this._canBoost) { this._canBoost = can; dash.classList.toggle('off', !can); }
-    const fuel = Math.round(p.fuel * 60) / 60;
-    if (fuel !== this._fuel) { this._fuel = fuel; dash.style.setProperty('--fuel', `${(fuel * 360).toFixed(1)}deg`); }
-  }
+  // touch layout: thumb sticks are drawn on the canvas; the body class moves the DOM buttons out of their way
+  showTouchUI(show = true) { document.body.classList.toggle('touch', !!this.input.touchMode); this.updateEmoteBar(this.state === 'playing'); void show; }
   // play a sound; with a world position it fades with on-screen distance and pans left/right
   sfx(name, x, y) {
     const s = this.sound; if (!s.on) return;
@@ -2372,7 +2360,7 @@ class Game {
     const touch = this.input.touchMode, W = this.w, H = this.h;
     const small = W < 700;
     this.drawLeaderboard(ctx, W - (small ? 170 : 216) - 12, 12, small ? 170 : 216, small ? 5 : 8);
-    const p = this.player, showStam = this.state === 'playing' && p && p.alive;
+    const p = this.player, showStam = this.state === 'playing' && p && p.alive && !touch;   // on touch the ACTION stick's ring shows it
     this.drawKillFeed(ctx, 14, touch ? (small ? 150 : 200) + (showStam ? 36 : 0) : 14);
     const mm = touch ? small ? 120 : 160 : 170;
     if (touch) this.drawMinimap(ctx, 12, 12, mm);
@@ -2385,15 +2373,7 @@ class Game {
       ctx.fillStyle = this.perf.fps < 45 ? '#ff9d7a' : '#9fffc8';
       ctx.fillText(`${Math.round(this.perf.fps)} FPS (${this.perf.avg.toFixed(1)} ms) · ping ${this.ping} ms · ${this.drawList.length} fish on screen / ${this.lb.n} in room · ${this.lb.h} players · room ${this.roomId} · quality ${QUALITY.length - this.quality}/${QUALITY.length} · F to hide`, W / 2, touch ? 112 : 6);
     }
-    // joystick
-    const j = this.input.joy;
-    if (touch && j.active && this.state === 'playing') {
-      ctx.globalAlpha = 0.35; ctx.fillStyle = '#9fe6ff';
-      ctx.beginPath(); ctx.arc(j.bx, j.by, 70, 0, TAU); ctx.fill();
-      ctx.globalAlpha = 0.7; ctx.fillStyle = '#e9fbff';
-      ctx.beginPath(); ctx.arc(j.x, j.y, 30, 0, TAU); ctx.fill();
-      ctx.globalAlpha = 1;
-    }
+    if (touch && this.state === 'playing' && p && p.alive) this.drawSticks(ctx, p);
     // banner
     if (this.banner && this.state === 'playing') {
       const b = this.banner, a = clamp(b.t / 0.5, 0, 1) * clamp((2.6 - b.t) / 0.2, 0, 1);
@@ -2407,9 +2387,62 @@ class Game {
       ctx.globalAlpha = 1;
     }
   }
+  // height of the band the thumb sticks use at the bottom (CSS px); CSS gets it as --stickZone
+  stickZone() {
+    const r = this.input.stickR, z = Math.round(r * 0.45 + 20 + 2 * r + 26);
+    if (z !== this._stickZone) { this._stickZone = z; document.body.style.setProperty('--stickZone', z + 'px'); }
+    return z;
+  }
+  // the two thumb sticks: MOVE (left) and ACTION (right: boost ring, torpedo, aim)
+  drawSticks(ctx, p) {
+    this.stickZone();
+    const inp = this.input, r = inp.stickR, W = this.w, H = this.h, pad = r * 0.45 + 20;
+    const knob = (bx, by, x, y) => { const dx = x - bx, dy = y - by, d = Math.hypot(dx, dy), k = d > r ? r / d : 1; return [bx + dx * k, by + dy * k]; };
+    const label = (t, x, y, col) => {
+      ctx.font = `800 ${Math.round(r * 0.2)}px "Segoe UI",sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,10,25,.7)'; ctx.strokeText(t, x, y); ctx.fillStyle = col; ctx.fillText(t, x, y);
+    };
+    ctx.save();
+    // ---- left: move
+    const j = inp.joy, lb = j.active ? [j.bx, j.by] : [pad + r, H - pad - r];
+    const lk = j.active ? knob(j.bx, j.by, j.x, j.y) : lb;
+    ctx.globalAlpha = j.active ? 0.38 : 0.2; ctx.fillStyle = '#9fe6ff';
+    ctx.beginPath(); ctx.arc(lb[0], lb[1], r, 0, TAU); ctx.fill();
+    ctx.globalAlpha = j.active ? 0.6 : 0.35; ctx.strokeStyle = '#d8f6ff'; ctx.lineWidth = 2; ctx.stroke();
+    ctx.globalAlpha = j.active ? 0.85 : 0.5; ctx.fillStyle = '#e9fbff';
+    ctx.beginPath(); ctx.arc(lk[0], lk[1], r * 0.42, 0, TAU); ctx.fill();
+    if (!j.active) { ctx.globalAlpha = 0.75; label('MOVE', lb[0], lb[1] + r + 14, '#cfefff'); }
+    // ---- right: action
+    const rs = inp.rs, on = rs && rs.id !== null, rb = on ? [rs.bx, rs.by] : [W - pad - r, H - pad - r];
+    const rk = on ? knob(rs.bx, rs.by, rs.x, rs.y) : rb;
+    const aiming = inp.aim.active, boosting = p.dashing, can = p.canBoost();
+    ctx.globalAlpha = on ? 0.38 : 0.2; ctx.fillStyle = aiming ? '#ffb08a' : '#9fe6ff';
+    ctx.beginPath(); ctx.arc(rb[0], rb[1], r, 0, TAU); ctx.fill();
+    // boost reserve ring
+    ctx.globalAlpha = 0.9; ctx.lineWidth = Math.max(4, r * 0.09); ctx.lineCap = 'round';
+    ctx.strokeStyle = 'rgba(255,255,255,.15)'; ctx.beginPath(); ctx.arc(rb[0], rb[1], r + 6, 0, TAU); ctx.stroke();
+    ctx.strokeStyle = !can ? '#6b7f8c' : boosting ? '#ffb36b' : '#7fe3ff';
+    ctx.beginPath(); ctx.arc(rb[0], rb[1], r + 6, -Math.PI / 2, -Math.PI / 2 + TAU * clamp(p.fuel, 0, 1)); ctx.stroke();
+    // aim direction on the stick
+    if (aiming) {
+      const a = inp.aim.angle; ctx.globalAlpha = 0.9; ctx.strokeStyle = '#ff7a4a'; ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.moveTo(rb[0], rb[1]); ctx.lineTo(rb[0] + Math.cos(a) * r * 1.25, rb[1] + Math.sin(a) * r * 1.25); ctx.stroke();
+    }
+    ctx.globalAlpha = on ? 0.92 : 0.6;
+    ctx.fillStyle = aiming ? '#ff7a4a' : boosting ? '#ffd28a' : '#e9fbff';
+    ctx.beginPath(); ctx.arc(rk[0], rk[1], r * 0.46, 0, TAU); ctx.fill();
+    ctx.globalAlpha = 1;
+    const tv = p.towed ? p.towed.value : 0;
+    ctx.font = `900 ${Math.round(r * (tv ? 0.26 : 0.2))}px "Segoe UI",sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillStyle = aiming ? '#fff' : '#10324a';
+    ctx.fillText(aiming ? 'FIRE' : tv ? `🚀${tv}` : 'BOOST', rk[0], rk[1]);
+    label(aiming ? (tv ? 'release to fire' : 'no torpedo') : tv ? 'hold boost · drag fire' : !can ? 'recharging…' : 'hold to boost', rb[0], rb[1] + r + 16, aiming ? '#ffcfb8' : '#cfefff');
+    ctx.restore();
+  }
   drawKillFeed(ctx, x, y) {
     ctx.textAlign = 'left'; ctx.textBaseline = 'top'; ctx.font = '600 12.5px "Segoe UI",sans-serif';
-    this.killFeed.forEach((k, i) => {
+    const maxLines = this.input.touchMode && this.h < 520 ? 3 : 5;   // short phone screens: keep clear of the MOVE stick
+    this.killFeed.slice(0, maxLines).forEach((k, i) => {
       ctx.globalAlpha = clamp(k.t, 0, 1);
       const tw = ctx.measureText(k.text).width;
       this.roundRect(ctx, x, y + i * 24, tw + 16, 20, 8);
@@ -2435,7 +2468,9 @@ class Game {
     const W = this.w, H = this.h;
     const bw = Math.min(460, W - (touch ? 24 : 400));
     const w = Math.max(260, bw), h = 96;
-    const x = (W - w) / 2, y = touch ? 10 : H - h - 14;
+    // touch: top of the screen; on a phone held upright the top is crowded (minimap, leaderboard), so it sits above the sticks
+    const portrait = touch && W < 600 && H > W;
+    const x = (W - w) / 2, y = portrait ? H - this.stickZone() - h - 6 : touch ? 10 : H - h - 14;
     const tx = touch && W < 700 ? x : x;
     this.panel(ctx, tx, y, w, h);
     const L = p.level, tierCol = `hsl(${levelHue(L)},90%,70%)`;

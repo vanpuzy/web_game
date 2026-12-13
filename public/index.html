@@ -38,11 +38,6 @@
   .stat .l{font-size:11px;color:#9fc3d6;text-transform:uppercase;letter-spacing:1px}
   #deathTitle{font-size:30px;font-weight:900;color:#ff8a7a;margin:0}
   #deathBy{color:#cfe6f2;margin-top:4px;font-size:14px}
-  #touchUI{position:fixed;right:0;bottom:0;z-index:5;display:none;pointer-events:none}
-  .tbtn{position:fixed;border-radius:50%;display:flex;align-items:center;justify-content:center;font-weight:900;color:#fff;pointer-events:auto;border:2px solid rgba(255,255,255,.35);text-shadow:0 1px 3px rgba(0,0,0,.6);touch-action:none}
-  #btnFire{right:22px;bottom:30px;width:92px;height:92px;font-size:15px;background:radial-gradient(circle at 40% 35%,rgba(255,150,90,.85),rgba(200,60,30,.7))}
-  #btnDash{right:128px;bottom:24px;width:72px;height:72px;font-size:13px;background:radial-gradient(circle at 40% 35%,rgba(110,220,255,.85),rgba(20,110,200,.7))}
-  .tbtn.on{filter:brightness(1.4);transform:scale(.94)}
   /* speaker (sound on / off) buttons */
   .sndBtn{width:46px;height:46px;border-radius:50%;display:flex;align-items:center;justify-content:center;cursor:pointer;user-select:none;-webkit-user-select:none;touch-action:none;
     background:rgba(3,20,38,.72);border:1.5px solid rgba(120,220,255,.45);box-shadow:0 4px 14px rgba(0,0,0,.35);transition:transform .1s,background .15s}
@@ -56,15 +51,6 @@
   #menuSnd{position:absolute;z-index:2;top:14px;right:14px;width:40px;height:40px}
   #menuSnd svg{width:22px;height:22px}
   .panel{position:relative}
-  .tbtn{flex-direction:column;line-height:1.1;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;transition:opacity .15s,filter .15s}
-  .tbtn small{font-size:10px;font-weight:700;opacity:.9;margin-top:2px;white-space:nowrap}
-  .tbtn.off{opacity:.42;filter:grayscale(.75)}
-  .tbtn.off.on{filter:grayscale(.75) brightness(1.2)}
-  #btnDash::before{content:'';position:absolute;inset:-7px;border-radius:50%;pointer-events:none;
-    background:conic-gradient(#7fe3ff var(--fuel,0deg),rgba(255,255,255,.12) 0);
-    -webkit-mask:radial-gradient(closest-side,transparent calc(100% - 5px),#000 calc(100% - 4px));
-    mask:radial-gradient(closest-side,transparent calc(100% - 5px),#000 calc(100% - 4px))}
-  #btnDash.on::before{background:conic-gradient(#ffb36b var(--fuel,0deg),rgba(255,255,255,.12) 0)}
   /* shop: stars balance, locked species, unlock button */
   #starBal{margin:-8px 0 12px;font-size:14px;color:#ffd76a;font-weight:700}
   #starBal b{font-size:17px}
@@ -113,6 +99,13 @@
   #tauntPop button small{position:absolute;right:4px;bottom:2px;font-size:10px;color:#6b8799;font-weight:700}
   #tauntPop button:active{transform:scale(.9)}
   @media (pointer:coarse){#tauntPop{bottom:150px}}
+  /* touch: the thumb sticks sit in the bottom corners, so the sound / emote buttons move up */
+  body.touch #muteBtn{left:50%;bottom:10px;transform:translateX(-50%);width:40px;height:40px}
+  body.touch #emoteBar{left:50%;bottom:auto;top:132px;transform:translateX(-50%)}
+  @media (orientation:landscape){body.touch #emoteBar{top:auto;bottom:58px}}
+  @media (orientation:portrait) and (max-width:599px){body.touch #emoteBar{top:auto;bottom:calc(var(--stickZone,160px) + 110px)}}
+  body.touch #emoteBar button{height:38px;min-width:38px;font-size:17px}
+  body.touch #tauntPop{bottom:auto;top:30%}
   /* store */
   #store{z-index:15}
   .stp{width:min(760px,96vw);text-align:left;position:relative}
@@ -227,10 +220,6 @@
 <div id="muteBtn" class="sndBtn" role="button" aria-label="Toggle sound"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="spk" d="M4 9h4l5-4v14l-5-4H4z"/><path class="wave" d="M16 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12"/><path class="cross" d="M16.5 9.5l5 5M21.5 9.5l-5 5"/></svg></div>
 <div id="emoteBar"></div>
 <div id="tauntPop"></div>
-<div id="touchUI">
-  <div class="tbtn" id="btnDash">BOOST</div>
-  <div class="tbtn" id="btnFire">FIRE</div>
-</div>
 
 
 <script type="module" src="/client.js"></script>

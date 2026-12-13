@@ -84,6 +84,14 @@ Tỉ giá khoảng **1 USD ≈ 1.000 ★**. Tất cả giá nằm ở `public/sh
 3. Người chơi bấm gói ★ → trang thanh toán của Stripe (Visa, Mastercard, Apple Pay, Google Pay) → Stripe gọi webhook → server cộng ★ đúng một lần (đơn hàng lưu ở bảng `orders`), tab game đang mở thấy ★ ngay.
 4. Thử trên máy không cần Stripe: `PAYMENT_TEST=1` bật trang thanh toán giả (ghi rõ TEST MODE). **Không bao giờ bật trên server công khai.**
 
+## Điều khiển
+
+- **Máy tính:** chuột để lái (xa con cá = nhanh hơn), giữ chuột trái hoặc Shift để tăng tốc, chuột phải hoặc Space để bắn ngư lôi, phím 1–9 gửi emote, M bật/tắt tiếng.
+- **Điện thoại / iPad:** hai joystick ở hai góc đáy màn hình.
+  - **Trái (MOVE):** đặt ngón cái ở nửa trái màn hình để lái; kéo càng xa càng nhanh.
+  - **Phải (ACTION):** **giữ** = tăng tốc · **kéo ra một hướng rồi thả** = bắn ngư lôi theo hướng đó · **chạm nhanh** = bắn thẳng phía trước · kéo về giữa rồi thả = hủy. Vòng quanh joystick hiện lượng tăng tốc còn lại, giữa joystick hiện ngư lôi đang kéo.
+  - iPad có cắm chuột / trackpad thì tự chuyển sang điều khiển bằng chuột.
+
 ## Chơi cùng bạn bè, clip, thông báo
 
 - **Mời bạn:** nút *👥 Invite friends* (menu, màn hình chết) tạo link `/r/<mã phòng>`; ai mở link sẽ vào đúng phòng đó (nếu phòng đầy hoặc đã đóng thì vào phòng khác và được báo).

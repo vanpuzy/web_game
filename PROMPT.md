@@ -154,10 +154,10 @@ Kills add an entry to the kill feed and give the killer credit for kills and sca
     - **Boost aura:** every fish glows like the Leviathan while boosting: a big soft glow sprite in its own hue (5.6R × 3.8R, additive), alpha `boostGlow × (0.42 ± 0.08 flicker)`, so it fades in and out with the boost.
     - The camera pulls back about 7%.
 - **Fire:** right-click or Space.
-- **Touch:**
-  - Touching anywhere creates a floating virtual joystick.
-  - Round FIRE and DASH buttons sit at the bottom-right.
-  - The minimap moves to the top-left and the HUD bar to the top.
+- **Touch (phones / tablets; a real mouse or trackpad switches back to mouse controls):** two thumb sticks drawn on the canvas, radius `clamp(min(W,H) × 0.11, 46, 80)` px.
+  - **Left half = MOVE:** the stick starts where the thumb lands (the base follows long drags); direction = heading, distance = throttle (0.25–1).
+  - **Right half = ACTION:** hold (> 180 ms) = boost; drag past 45% of the radius = aim (boost stops, aim line shown), release = fire the towed torpedo that way; quick tap = fire straight ahead; drag back to the centre and release = cancel. A ring around it shows the boost reserve (grey when it can't boost); its knob shows the towed torpedo value.
+  - The minimap moves to the top-left and the HUD bar to the top (above the sticks on a phone held upright); the sound and emote buttons move to the bottom centre / above the bar.
 - Enter starts the game from the menu or the death screen. Releasing all keys on window blur stops dashing.
 
 ## AI bots (fill the room up to MAX_FISH)
