@@ -28,6 +28,17 @@ function flush() {
   out = []; transfer = [];
 }
 
+// radar: every living fish as 3 bytes (x, y on a 256 grid over the world; size bucket = round(log2(scales+1) x 18)),
+// base64 in the lb message (~2 KB for 500 fish, twice a second). The client colours each dot by size relative to you.
+function radarBytes(list) {
+  const b = Buffer.allocUnsafe(list.length * 3);
+  list.forEach((f, i) => {
+    b[i * 3] = clamp(Math.round(f.x / WORLD.w * 255), 0, 255);
+    b[i * 3 + 1] = clamp(Math.round(f.y / WORLD.h * 255), 0, 255);
+    b[i * 3 + 2] = Math.min(255, Math.round(Math.log2(f.scales + 1) * 18));
+  });
+  return b.toString('base64');
+}
 class Room {
   constructor(id) {
     this.id = id;
@@ -102,7 +113,7 @@ class Room {
     const t2 = performance.now();
     this.stepMs += (t1 - t0); this.snapMs += (t2 - t1);
   }
-  leaderboard() {
+  leaderboard() {   // sent to every client twice a second; built once per room
     const w = this.world;
     const sorted = w.fish.filter(f => f.alive).sort((a, b) => b.scales - a.scales || b.progress - a.progress);
     const _rank = new Map(); sorted.forEach((f, i) => _rank.set(f, i + 1));
@@ -113,7 +124,8 @@ class Room {
     return {
       t: 'lb', n: sorted.length, h: w.humanCount(), _rank,
       top: sorted.slice(0, 10).map(f => [f.id, f.name, f.scales, f.level, f.isPlayer ? 1 : 0]),
-      mm: { f: sorted.slice(0, 5).map(f => [Math.round(f.x), Math.round(f.y)]) },   // minimap: fish only
+      mm: { f: sorted.slice(0, 5).map(f => [Math.round(f.x), Math.round(f.y)]), a: radarBytes(sorted) },   // minimap: top 5 + radar of every fish
+
     };
   }
   // build one client's view of the world (binary), preceded by one JSON message holding its
@@ -203,9 +215,9 @@ class Room {
     for (const it of adds) {
       v.setUint32(o, it.id, true); v.setUint16(o + 4, qPos(it.x), true); v.setUint16(o + 6, qPos(it.y), true);
       const orb = it.kind === 'orb';
-      v.setUint8(o + 8, orb ? 2 : it.rich ? 1 : it.ttl ? 3 : 0);
+      v.setUint8(o + 8, orb ? 2 : it.rich ? 1 : 0);   // food never dissolves now, so dropped pellets look like any other
       v.setUint8(o + 9, qHue(it.h)); v.setUint8(o + 10, clamp(Math.round(it.size * 10), 0, 255));
-      v.setUint8(o + 11, clamp(Math.ceil(orb ? it.life - it.age : it.ttl || 0), 0, 255));
+      v.setUint8(o + 11, 255);                       // seconds left: 255 = until eaten (kept so the layout doesn't change)
       o += ADD_BYTES;
     }
     v.setUint16(o, moves.length, true); o += 2;

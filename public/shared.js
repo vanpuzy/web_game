@@ -44,24 +44,35 @@ export const FEED_MIN_SCALES = 80;                      // bot-vs-bot kills reac
 export const SCALE_PER = 10;              // plankton progress needed for +1 scale (at 0 scales)
 export const NIBBLE_CD = 0.35, NIBBLE_IFRAMES = 0.3;           // a nibble can repeat every ~0.35 s while the small fish stays on the belly
 export const NIBBLE_PCT = 0.12;                         // belly nibble on a bigger fish removes max(attacker scales, 12% of victim)
-// Boost (slither-style): no time limit, it costs your own mass while held; below BOOST_FLOOR scales you can't boost
+// Boost (slither-style): no time limit, it costs your own mass while held; below BOOST_FLOOR scales you can't boost.
 export const BOOST_FLOOR = 3;
 export const BOOST_MULT = 2.5;                          // boost speed multiplier
-export const HUMAN_SPEED_K = 1.08;                     // human players swim (and boost) 8% faster than bots
+export const HUMAN_SPEED_K = 1.12;                     // human players swim (and boost) 12% faster than bots
+// Boost stamina (cheetah vs deer): boosting costs mass (slither.io) AND drains a stamina bar (evowars / starve.io style).
+// A big fish sprints faster but tires sooner; a small fish that survives the burst gets away.
+// Full bar lasts boostTime(R): R=18 8.0 s · R=50 6.7 s · R=137 4.9 s · R=231 4.3 s (min 4 s).
+// It refills from empty in BOOST_REGEN s, starting BOOST_REGEN_DELAY s after you let go; once run dry it must
+// refill to BOOST_RESTART before boosting again (no stutter-boosting on an empty bar).
+// NOW OFF: boost has no time limit again (only the mass cost). Set a finite boostTime (e.g. R => 4 + 4 * Math.exp(-Math.max(0, R - 18) / 80))
+// to bring the stamina bar back; the HUD alerts ("OUT OF BREATH!", "BOOST READY") still work then.
+export const boostTime = () => Infinity;
+export const BOOST_REGEN = 5, BOOST_REGEN_DELAY = 0.6, BOOST_RESTART = 0.3;
 export const BOOST_FADE = 0.6;                         // s: boost speed fades out over this long after release / running out
 // Boost has no time limit: it burns plankton-progress (then whole scales) while held, so holding it all the
 // time costs real mass. Foraging fish eat about 7/s small, 14/s mid, 28/s big, 78/s giant.
-// R=20: 4.2/s · R=44: 5.6/s · R=132 (300 scales): 10.9/s (was 2.8 / 3.8 / 7.3)
-export const boostBurn = R => 3 + R * 0.06;             // plankton-progress points burned per second while boosting
-// Boost speed is the same for every fish, whatever its size or species: BASE_SPEED x BOOST_MULT (~412 px/s).
-// (It used to grow with size up to x1.6, which let giants and bosses run small fish down.)
-export const boostSizeK = () => 1;
+// R=20: 1.1/s · R=55 (60 scales): 3.0/s · R=122 (300 scales): 6.7/s · R=198 (700): 10.9/s
+export const boostBurn = R => R * 0.055;                // plankton-progress points burned per second while boosting: proportional to size
+// Boosting, a big fish is FASTER (up to x1.15): BASE_SPEED x BOOST_MULT x boostSizeK: R=18 363 px/s · R=50 377 · R=137 403 · R=231 410
+// (x HUMAN_SPEED_K for players) - but only while its (shorter) stamina lasts.
+export const boostSizeK = R => 1 + 0.15 * (1 - Math.exp(-Math.max(0, R - 18) / 90));
 // Normal swimming also gets faster with size, so a big fish out-swims a small one even without boost
 // (before, tier speeds fell with size and a 300-scale fish cruised slower than a 15-scale one).
 // R=14 (minnow): x1.02 · R=48: x1.29 · R=132 (300 scales): x1.96 · capped at x2.5
 // Big fish are heavy: cruise speed rises while small (to R=48) and then falls, so giants are slower than
 // small fish (who escape with agility) but win with reach. R=14: x1.02 · R=48: x1.29 · R=90: x1.12 · R=132: x0.95 · R>=170: x0.8
-export const swimSizeK = R => R <= 48 ? 1 + Math.max(0, R - 12) * 0.008 : Math.max(0.8, 1.288 - (R - 48) * 0.004);
+// Small fish are a little quicker AND turn a little faster than big ones (big fish win with reach, not speed).
+// Normal swimming: big fish are heavy and slower: R=18 x1.0 (145 px/s) · R=50 x0.95 · R=137 x0.89 · R=231 x0.86 · min x0.85
+export const swimSizeK = R => 1 - 0.15 * (1 - Math.exp(-Math.max(0, R - 18) / 90));
 // progress needed for +1 scale: grows faster than linear, so the bigger you are the more plankton each scale takes
 //   0 scales: 10 · 50: 24 · 100: 42 · 200: 88 · 300: 148 · 500: 309
 export const scaleCost = s => Math.round(SCALE_PER * (1 + s / 40 + (s / 120) ** 2));
@@ -75,11 +86,24 @@ export const PLANKTON_TARGET = Math.round(1800 * AREA_K / PLANKTON_K);   // ~13,
 const RICH_N = 0.28 * 1800;
 export const RICH_CHANCE = RICH_N / (RICH_N + (PLANKTON_TARGET - RICH_N) / 3.5);
 export const FOOD_MULT = 2;                              // value multiplier per pellet vs the original 1/2/3
+export const JACKPOT_PIECES = 150;                        // a death bursts one scale orb per scale, up to this many (values merge above)
 export const DROP_PIECES = 24;                           // max pellets / scale orbs per spill (was 48); values merge above this
 // Food dropped by boosting / spills dissolves over time; without this it piled up (3.9k -> 10k+ items in 5 min) and the game lagged
-export const DROP_TTL_BOOST = 35, DROP_TTL_SPILL = 50;
-export const DROP_HARD = Math.round(3000 * FISH_K);                           // no new boost-trail pellets while more than this many dropped pellets exist
-export const DROP_CAP = Math.round(2000 * FISH_K);                             // above this many dropped pellets, they dissolve 4x faster
+// px between trail pellets = 4680 / R: the number of pellets dropped is proportional to the fish's size R
+// a trail pellet is worth TRAIL_VALUE_K x the mass burnt to lay it: anyone who boosts along another fish's trail
+// gains more than they burn (even behind a fish their own size). The owner can never eat its own trail (no farming).
+// Extra value is fine for the economy: the plankton refill aims at a total food value, so it just spawns a bit less.
+export const TRAIL_VALUE_K = 1.6;
+export const boostTrailGap = R => clamp(4680 / R, 12, 120);
+export const BOOST_LIGHTS_SCALES = 200;                   // boost lights along the body (client look) only from this many scales
+export const BOOST_TRAIL_LEVEL = 5;                       // only fish from this level (48+ scales) leave a pellet trail; smaller ones just burn it
+// Food never dissolves: a pellet or scale only goes away when a fish eats it. The sea keeps a steady amount of food:
+// new plankton clumps spawn only while the total food VALUE in the sea (natural plankton + boost trails + death drops)
+// is below what PLANKTON_TARGET natural pellets are worth, so dropped food stands in for natural food by its value.
+// Safety valve: at FOOD_HARD items nothing new spawns and boost trails stop dropping (that burnt mass just dissolves),
+// so the item count can't run away.
+export const FOOD_HARD = Math.round(PLANKTON_TARGET * 2.2);                     // ≈ 29,000 items at 500 fish
+export const foodWorth = it => it.kind === 'orb' ? it.value * SCALE_PER : it.value;   // in plankton-progress points
 // Adaptive quality: drops a level when FPS sags, climbs back when there is headroom.
 //   dpr: max canvas pixel ratio · fish: fish drawn in full detail (the rest use a cheap silhouette)
 //   labels: name tags drawn · particles: particle cap · rays/caustics: decorative light layers
@@ -91,7 +115,19 @@ export const QUALITY = [
 ];
 export const TORPEDO_TARGET = 100;                         // idle torpedoes on the whole map (was ~460: lighter for the server)
 export const TORPEDO_REFILL = 8;                         // a missing idle torpedo comes back after ~8 s on average (more missing = faster refill)
-export const GENIUS_BOT_CHANCE = 0.05;             // ~1 bot in 20 is a lethal hunter that goes for the player
+// Bots come in 4 skill tiers (rolled once per bot):
+//   1 Easy   35%: harmless (15%: only eats and runs, can't hurt) + dumb (20%: slow, short-sighted, bad aim)
+//   2 Normal 45%: ordinary hunters
+//   3 Skilled 17%: quicker reactions, better aim, see further, a little bolder
+//   4 Expert  3%: "genius" - near-instant, perfect aim, hunts players and circles to their belly
+export const GENIUS_BOT_CHANCE = 0.03;             // tier 4
+export const SKILLED_BOT_CHANCE = 0.17;            // tier 3
+// Bots are a little softer on human players (bot-vs-bot fights are unchanged):
+// they notice a player's spear later, hunt players less eagerly and don't always turn to guard their belly.
+export const BOT_VS_HUMAN = { danger: 0.75, hunt: 0.7, guard: 0.45, geniusFocus: 1.6 };
+// Big bots are sluggish: their decisions come slower and they notice a striker at their belly less often, so small fish
+// can nibble a giant's belly. reactSizeK = how much longer each think takes: R=18 x1.0 · R=48 x1.16 · R=122 x1.42 · R=198 x1.52
+export const reactSizeK = R => 1 + 0.6 * (1 - Math.exp(-Math.max(0, R - 18) / 90));
 export const DUMB_BOT_CHANCE = 0.2;                // ~1 bot in 5 is a slow, short-sighted "easy" bot
 export const HARMLESS_BOT_CHANCE = 0.15;           // ~1 bot in 7 is harmless: it only eats and runs, and can't hurt anyone
 export const BOT_COUNT = MAX_FISH - 1;                  // one slot kept for the player
@@ -218,14 +254,19 @@ export const PALETTES = {
   19: h => [`hsl(${h},85%,62%)`, `hsl(${h},70%,42%)`, `hsl(${h},85%,58%)`, 'hsl(50,80%,88%)'],
   20: h => [`hsl(${h},35%,72%)`, `hsl(${h},40%,42%)`, `hsla(${h},55%,55%,0.9)`, `hsl(${h},25%,93%)`],   // arowana: metallic (gold hue = golden, red = red arowana)
 };
+// belly strikes made easier: a bigger zone (A), a looser angle (B) and, for human players, a light aim assist (C)
+export const BELLY_ZONE = { cy: 0.32, rx: 0.55, ry: 0.22 };   // the drawn belly patch (0.5R x 0.2R) + 10% leniency, inside the body   // long, flat strip hugging the belly inside the body outline (was 0.75 x 0.40)
+export const BELLY_DOT = -0.08;      // heading . belly normal must be below this: anything coming in from the belly side, up to ~85 deg off straight
+// aim assist: if your stick/cursor points within ASSIST.cone rad of a reachable belly, your heading is pulled ASSIST.pull of the way onto it
+export const ASSIST = { cone: 0.6, pull: 0.65, extra: 120 };
 export const SNOUT = 2.75;                               // spear length in R, the same for everyone
 // Unlimited levels from the score: level L starts at 3*(L-1)^2 scales  (L2: 3 · L3: 12 · L5: 48 · L10: 243 · L20: 1083)
 export const levelOf = s => 1 + Math.floor(Math.sqrt(Math.max(0, s) / 3));
 export const levelMin = L => 3 * (L - 1) * (L - 1);
 export const levelHue = L => (190 + L * 23) % 360;
 // Stats change smoothly with size instead of jumping per tier
-export const BASE_SPEED = 165;                           // px/s cruise for a fresh fish (x swimSizeK as it grows)
-export const fishTurn = R => clamp(7.2 / (1 + Math.max(0, R - 12) * 0.011), 2.4, 7.2);   // rad/s: R=19 6.7 · R=66 4.5 · R=132 3.1
+export const BASE_SPEED = 145;                           // px/s cruise for a fresh fish (x swimSizeK as it grows)
+export const fishTurn = R => clamp(9.5 / (1 + Math.max(0, R - 18) * 0.005), 6, 9.5);   // rad/s (~35% snappier than 7..4.5, so the fish keeps up with the mouse): R=18 9.5 · R=50 8.2 · R=137 6.4 · R>=200 6.0
 export const fishKB = R => 1 + clamp((R - 12) / 120, 0, 1) * 0.6;                         // knockback multiplier 1 .. 1.6
 // remove elements in place (no new array each frame = less garbage-collection stutter)
 export function compact(arr, keep) { let j = 0; for (let i = 0; i < arr.length; i++) { const v = arr[i]; if (keep(v)) arr[j++] = v; } arr.length = j; return arr; }
@@ -311,7 +352,7 @@ export class Plankton {
     this.age = 99; this.spill = false; this.from = null;
     this.vx = 0; this.vy = 0;
     this._gi = -1; this._gb = 0;   // grid bucket (see SpatialHash.add)
-    this.ttl = 0;   // 0 = natural plankton (lives forever); >0 = dropped food that dissolves after ttl seconds
+    this.ttl = 0;   // 0 = natural plankton; 1 = dropped food (boost trail / death drop). Neither dissolves any more.
   }
 }
 export class ScaleOrb extends Plankton {
@@ -321,7 +362,7 @@ export class ScaleOrb extends Plankton {
     this.size = 5 + Math.min(10, Math.sqrt(value) * 2.6);
     const a = rand(0, TAU), sp = rand(80, 300);
     this.vx = Math.cos(a) * sp; this.vy = Math.sin(a) * sp;
-    this.life = 40; this.age = 0; this.spin = rand(-1.6, 1.6); this.rot = rand(0, TAU);
+    this.life = Infinity; this.age = 0; this.spin = rand(-1.6, 1.6); this.rot = rand(0, TAU);
   }
 }
 
@@ -400,7 +441,16 @@ export function computeHB(f) {
     const b = BODY_CIRCLES[i]; L(b[0] * R, b[1] * R, hb.circles[i]); hb.circles[i].r = b[2] * R;
   }
 }
-export const fishRadius = (scales, progress) => 12 + 3.2 * Math.pow(scales + progress / scaleCost(scales), 0.62);   // no cap
+// end-of-tick copy of the spear and body circles: next tick's collision test uses it to catch a body that crossed
+// a spear shaft between two ticks (a big fish's spear tip sweeps ~25 px per tick when it turns, more than a small body)
+export function savePrevHB(f) {
+  const h = f.hb, p = f.phb || (f.phb = { bx: 0, by: 0, tx: 0, ty: 0, c: new Float64Array(BODY_CIRCLES.length * 2) });
+  p.bx = h.base.x; p.by = h.base.y; p.tx = h.tip.x; p.ty = h.tip.y;
+  for (let i = 0; i < h.circles.length; i++) { p.c[2 * i] = h.circles[i].x; p.c[2 * i + 1] = h.circles[i].y; }
+}
+// size spreads out more with growth (exponent 0.66, was 0.62) so a big fish is a much bigger target for small belly-strikers;
+// new fish unchanged: 3 scales R 18 · 12 → 27 · 50 → 50 · 300 → 137 · 700 → 231 (was 18 · 27 · 48 · 122 · 198), no cap
+export const fishRadius = (scales, progress) => 12 + 2.9 * Math.pow(scales + progress / scaleCost(scales), 0.66);
 export const torpedoRadius = v => 9 + Math.sqrt(v) * 2.6;
 
 export class Fish {
@@ -414,7 +464,7 @@ export class Fish {
     this.level = levelOf(this.scales);
     this.angle = rand(0, TAU); this.vx = 0; this.vy = 0;
     this.R = this.targetR();
-    this.dashing = false; this.boostDrop = 0; this.boostAmt = 0;
+    this.dashing = false; this.boostDrop = 0; this.boostAmt = 0; this.stamina = 1; this.tired = false; this.restT = 9;
     this.iframes = 2.0; this.attackCD = 0; this.flash = 0;
     this.towed = null; this.alive = true;
     this.peak = this.scales; this.kills = 0; this.extracted = 0; this.born = world.time;
@@ -427,18 +477,49 @@ export class Fish {
   get body() { return this.R * this.R; }
   computeHB() { computeHB(this); }
   bellyNormal() { return { x: -Math.sin(this.angle), y: Math.cos(this.angle) }; }
+  // light aim assist (human players only): when you steer roughly at a fish's belly that your spear can reach from the
+  // belly side, the heading is nudged onto the belly centre. You still have to get round to the belly and point at it.
+  aimAssist() {
+    const g = this.game, want = this.ctrl.angle;
+    if (!g.fishGrid) return want;
+    const reachBase = this.R * SNOUT + ASSIST.extra;
+    const near = g.fishGrid.query(this.x, this.y, reachBase + g.maxR * 1.2, this._assistTmp || (this._assistTmp = []));
+    let best = null, bestS = 1e9;
+    for (const B of near) {
+      if (B === this || !B.alive) continue;
+      const nx = -Math.sin(B.angle), ny = Math.cos(B.angle);
+      if ((this.x - B.x) * nx + (this.y - B.y) * ny < 0.2 * B.R) continue;          // must be on its belly side
+      const bx = B.x + nx * BELLY_ZONE.cy * B.R, by = B.y + ny * BELLY_ZONE.cy * B.R;
+      const dx = bx - this.x, dy = by - this.y, dist = Math.hypot(dx, dy), reach = reachBase + B.R * 0.9;
+      if (dist > reach) continue;
+      const a = Math.atan2(dy, dx), off = Math.abs(angDiff(want, a));
+      if (off > ASSIST.cone || Math.cos(a) * nx + Math.sin(a) * ny >= BELLY_DOT) continue;
+      const s = off + dist / reach * 0.3;
+      if (s < bestS) { bestS = s; best = a; }
+    }
+    return best === null ? want : want + angDiff(want, best) * ASSIST.pull;
+  }
 
   update(dt) {
     const g = this.game;
     this.iframes -= dt; this.attackCD -= dt; this.flash -= dt; this.needTextCD -= dt;
     // head follows the cursor: turn rate falls smoothly with size (a little slower while boosting)
-    const d = angDiff(this.angle, this.ctrl.angle);
+    const steer = this.isPlayer ? this.aimAssist() : this.ctrl.angle;
+    const d = angDiff(this.angle, steer);
     const maxTurn = fishTurn(this.R) * dt * (this.dashing ? 0.9 : 1);
     this.angle += clamp(d, -maxTurn, maxTurn);
     // boost: no time limit, only possible with mass above the floor. Starting needs a little more than
     // keeping it going, so a fish at the floor that eats a pellet doesn't stutter on and off
-    this.dashing = this.ctrl.dash && this.ctrl.throttle > 0.1 && this.mass > BOOST_FLOOR + (this.dashing ? 0.02 : 0.15);
-    if (this.dashing) this.burnForBoost(dt);
+    this.dashing = this.ctrl.dash && this.ctrl.throttle > 0.1 && this.canBoost();
+    if (this.dashing) {
+      this.burnForBoost(dt);
+      this.stamina -= dt / boostTime(this.R); this.restT = 0;
+      if (this.stamina <= 0) { this.stamina = 0; this.tired = true; }
+    } else {
+      this.restT += dt;
+      if (this.restT > BOOST_REGEN_DELAY) this.stamina = Math.min(1, this.stamina + dt / BOOST_REGEN);
+      if (this.stamina >= BOOST_RESTART) this.tired = false;
+    }
     // boostAmt eases the boost in fast and out over ~BOOST_FADE s, so stopping never feels like a lag spike
     const want = this.dashing ? 1 : 0;
     this.boostAmt += want > this.boostAmt ? Math.min(want - this.boostAmt, dt * 8) : Math.max(want - this.boostAmt, -dt / BOOST_FADE);
@@ -469,9 +550,9 @@ export class Fish {
   }
 
   get mass() { return this.scales + this.progress / scaleCost(this.scales); }
-  canBoost() { return this.mass > BOOST_FLOOR + (this.dashing ? 0.02 : 0.15); }
+  canBoost() { return this.mass > BOOST_FLOOR + (this.dashing ? 0.02 : 0.15) && !this.tired && this.stamina > 0; }
   // how much mass reserve a fish has for boosting (0..1); used by bots and the HUD
-  get fuel() { return clamp((this.mass - BOOST_FLOOR) / 12, 0, 1); }
+  get fuel() { return Math.min(this.tired ? 0 : this.stamina, clamp((this.mass - BOOST_FLOOR) / 12, 0, 1)); }   // stamina stays 1 while boostTime is Infinity
   // boosting burns progress first, then whole scales; all of it trickles out behind as small pellets
   burnForBoost(dt) {
     let burnt = boostBurn(this.R) * dt;
@@ -482,21 +563,23 @@ export class Fish {
       if (this.towed && this.towed.value > this.scales) this.game.detachTorpedo(this, true);
     }
     if (this.progress < 0) { burnt += this.progress; this.progress = 0; }
+    if (this.level < BOOST_TRAIL_LEVEL) { this.boostDrop = 0; this.trailDist = 0; return; }   // small fish: the burnt mass just dissolves
     this.boostDrop += Math.max(0, burnt);
+    // trail: ordinary pellets (same look and size as the others) dropped by DISTANCE, a fixed gap apart straight behind the tail,
+    // so they line up into one dotted line others can follow. Each pellet holds all the mass burnt since the previous one.
     const g = this.game, c = Math.cos(this.angle), s = Math.sin(this.angle);
-    // trail pellets are worth 1.5x a normal pellet, so the higher burn doesn't mean more items to simulate / send
-    const pv = FOOD_MULT * 1.5;
-    while (this.boostDrop >= pv) {
-      this.boostDrop -= pv;
-      if ((g.droppedCount || 0) > DROP_HARD) continue;                // too much loose food already: it just dissolves
-      const p = new Plankton(this.x - c * this.R * 1.6 + rand(-4, 4), this.y - s * this.R * 1.6 + rand(-4, 4), false);
-      p.value = pv; p.h = this.hue; p.size = 6.2; p.ttl = DROP_TTL_BOOST;
-      p.spill = true; p.age = 0; p.from = this;                       // the booster can't suck its own trail back in for 2 s
-      p.vx = -c * 60 + rand(-25, 25); p.vy = -s * 60 + rand(-25, 25);
-      g.addItem(p);
-    }
-  }
-  addProgress(v) {
+    const gap = boostTrailGap(this.R);
+    this.trailDist = (this.trailDist || 0) + this.lastSpeed * dt;
+    if (this.trailDist < gap) return;
+    this.trailDist %= gap;
+    const v = this.boostDrop; this.boostDrop = 0;
+    if (v <= 0 || g.itemCount > FOOD_HARD) return;                    // far too much food already: this bit just dissolves
+    const p = new Plankton(this.x - c * this.R * 1.35 + rand(-1.5, 1.5), this.y - s * this.R * 1.35 + rand(-1.5, 1.5), false);
+    p.value = v * TRAIL_VALUE_K; p.h = this.hue; p.size = rand(7.5, 9.5); p.ttl = 1; p.trail = true;
+    p.spill = true; p.born = g.time; p.from = this;                   // the booster can't suck its own trail back in for 2 s
+    p.vx = -c * 12; p.vy = -s * 12;                                    // barely drifts: the stripe stays where the fish swam
+    g.addItem(p);
+  }  addProgress(v) {
     this.progress += v;
     let c; while (this.progress >= (c = scaleCost(this.scales))) { this.progress -= c; this.gainScales(1); }
   }
@@ -534,17 +617,20 @@ export class BotController {
     const roll = Math.random();
     this.harmless = !fish.boss && roll < HARMLESS_BOT_CHANCE;
     if (this.harmless) {
-      this.dumb = true; this.genius = false; this.aggro = 0; this.reaction = rand(0.6, 1.0); this.aimErr = 0.5; this.sight = 300;
+      this.tier = 1; this.dumb = true; this.genius = false; this.aggro = 0; this.reaction = rand(0.6, 1.0); this.aimErr = 0.5; this.sight = 300;
       this.wanderA = rand(0, TAU); this.retreatT = 0; this.fleeFrom = null; this.near = []; this.items = []; this.mode = 'forage';
       return;
     }
     this.dumb = roll < HARMLESS_BOT_CHANCE + DUMB_BOT_CHANCE;
     this.genius = !this.dumb && roll >= 1 - GENIUS_BOT_CHANCE;
+    this.skilled = !this.dumb && !this.genius && roll >= 1 - GENIUS_BOT_CHANCE - SKILLED_BOT_CHANCE;
+    this.tier = this.dumb ? 1 : this.genius ? 4 : this.skilled ? 3 : 2;
     if (this.dumb) { this.aggro = rand(0.15, 0.4); this.reaction = rand(0.5, 0.9); this.aimErr = rand(0.3, 0.5); }
-    else if (this.genius) { this.aggro = rand(1.6, 2.0); this.reaction = rand(0.04, 0.07); this.aimErr = 0; }
-    else { this.aggro = rand(0.45, 1.1); this.reaction = rand(0.12, 0.26); this.aimErr = rand(0.0, 0.12); }
-    this.sight = this.dumb ? 360 : this.genius ? 1100 : 760;   // how far it notices other fish
-    if (fish.boss) { this.genius = false; this.reaction = rand(0.35, 0.55); this.aimErr = rand(0.1, 0.2); this.aggro = rand(0.5, 0.8); }   // beatable
+    else if (this.genius) { this.aggro = rand(1.4, 1.8); this.reaction = rand(0.08, 0.12); this.aimErr = 0.05; }
+    else if (this.skilled) { this.aggro = rand(0.9, 1.3); this.reaction = rand(0.12, 0.17); this.aimErr = rand(0.03, 0.08); }
+    else { this.aggro = rand(0.45, 0.95); this.reaction = rand(0.18, 0.3); this.aimErr = rand(0.06, 0.16); }
+    this.sight = this.dumb ? 360 : this.genius ? 1100 : this.skilled ? 920 : 720;   // how far it notices other fish
+    if (fish.boss) { this.genius = false; this.skilled = false; this.tier = 2; this.reaction = rand(0.35, 0.55); this.aimErr = rand(0.1, 0.2); this.aggro = rand(0.5, 0.8); }   // beatable
     this.wanderA = rand(0, TAU); this.retreatT = 0; this.fleeFrom = null; this.near = []; this.items = [];
     this.mode = 'forage';
   }
@@ -554,7 +640,7 @@ export class BotController {
     const f = this.f; if (!f.alive) return;
     this.t -= dt; this.retreatT -= dt; this.avT -= dt;
     let thought = false;
-    if (this.t <= 0) { this.t = this.reaction; this.think(); thought = true; }
+    if (this.t <= 0) { this.t = this.reaction * reactSizeK(f.R); this.think(); thought = true; }
     // steering (goal + rock / wall avoidance) is refreshed every 0.1 s or after a new decision, not every tick:
     // the rock search was ~10% of the whole simulation
     if (thought || !(this.avT > 0)) { this.avT = 0.1; this.avA = this.avoid(Math.atan2(this.goalY - f.y, this.goalX - f.x)); }
@@ -600,8 +686,10 @@ export class BotController {
       // bigger fish hunting me
       if (o.scales > f.scales && f.iframes < 0.3) {
         // vs the player, a genius only backs off when it is really inside the spear reach and in its line
-        const danger = genius && o.isPlayer ? (d < o.R * (SNOUT + 0.8) + f.R * 1.5 + 30 && oFacing > 0.75) || d < o.R * 1.6 + f.R * 1.6
-                              : (d < 200 + o.R * 3 && oFacing > 0.45) || d < o.R * 2 + f.R * 2 + 50;
+        // a player has to get a bit closer than a bot before it runs (BOT_VS_HUMAN.danger)
+        const dk = o.isPlayer ? BOT_VS_HUMAN.danger : 1;
+        const danger = genius && o.isPlayer ? (d < (o.R * (SNOUT + 0.8) + f.R * 1.5 + 30) * dk && oFacing > 0.75) || d < (o.R * 1.6 + f.R * 1.6) * dk
+                              : (d < (200 + o.R * 3) * dk && oFacing > 0.45) || d < (o.R * 2 + f.R * 2 + 50) * dk;
         if (danger && d < threatD) { threat = o; threatD = d; }
       }
       // anyone towing a torpedo pointed at me
@@ -609,7 +697,7 @@ export class BotController {
       if (this.harmless) continue;   // only notices threats
       // I'm bigger: hunt
       if (f.scales > o.scales && o.iframes <= 0.2) {
-        const s = (o.scales + 2) / (d + 60) * this.aggro * (genius && o.isPlayer ? 4 : 1);
+        const s = (o.scales + 2) / (d + 60) * this.aggro * (o.isPlayer ? (genius ? BOT_VS_HUMAN.geniusFocus : BOT_VS_HUMAN.hunt) : 1);
         if (s > preyS) { preyS = s; prey = o; }
       }
       // I'm smaller: opportunistic belly strike
@@ -618,7 +706,7 @@ export class BotController {
         const exposed = ((f.x - o.x) * bn.x + (f.y - o.y) * bn.y) / d;
         // a genius does not wait for the player to open up: it circles round to the belly (bellyApproach)
         if ((genius && o.isPlayer) || (exposed > 0.15 && oFacing < (genius ? 0.6 : 0.35))) {
-          const s = Math.min(f.scales, o.scales) / (d + 60) * this.aggro * (1 + Math.max(0, exposed)) * (genius && o.isPlayer ? 4 : 1);
+          const s = Math.min(f.scales, o.scales) / (d + 60) * this.aggro * (1 + Math.max(0, exposed)) * (o.isPlayer ? (genius ? BOT_VS_HUMAN.geniusFocus : BOT_VS_HUMAN.hunt) : 1);
           if (s > bellyS) { bellyS = s; belly = o; }
         }
       }
@@ -626,7 +714,9 @@ export class BotController {
       if (o.scales < f.scales && o.scales >= 1 && d < 320) {
         const bn = f.bellyNormal();
         const onBellySide = (dx * bn.x + dy * bn.y) / d;
-        if (onBellySide > 0.2 && oFacing > 0.5) bellyThreat = o;
+        // vs a player it only notices in time some of the time (checked again on each think)
+        // and the bigger it is, the more often it misses the striker (guard chance / reactSizeK: a 300-scale bot guards ~70% as often)
+        if (onBellySide > 0.2 && oFacing > 0.5 && Math.random() < (o.isPlayer ? BOT_VS_HUMAN.guard : 1) / reactSizeK(f.R)) bellyThreat = o;
       }
     }
     this.dash = false;
@@ -749,7 +839,7 @@ export class World {
     this.time = 0;
     this.fish = []; this.bots = []; this.items = []; this.torpedoes = []; this.rocks = []; this.respawns = [];
     this.fishGrid = new SpatialHash(256); this.itemGrid = new SpatialHash(128);
-    this.tmp = []; this.tmp2 = []; this.rockTmp = []; this.deadItems = 0; this.itemCount = 0; this.planktonCount = 0;
+    this.tmp = []; this.tmp2 = []; this.rockTmp = []; this.deadItems = 0; this.itemCount = 0; this.planktonCount = 0; this.foodValue = 0;
     this.maxR = 0; this.maxReach = 0;
     this.whirl = { x: WORLD.w / 2, y: WORLD.h / 2, r: 1300, rot: 0 };
     this.torpedoTimer = 0; this.tickN = 0; this.firedTorps = []; this.torpGrid = new SpatialHash(512); this.tmpT = [];
@@ -782,13 +872,14 @@ export class World {
   // this.items holds only the items that need a per-tick update (drifting, dissolving, spinning in the whirlpool).
   // Resting plankton (most of the 40k+) live only in itemGrid and cost nothing per tick.
   addItem(it) {
-    this.itemGrid.add(it); this.itemCount++;
+    this.itemGrid.add(it); this.itemCount++; this.foodValue += foodWorth(it);
+    if ((it.kind === 'orb' || it.spill) && it.born === undefined) it.born = this.time;
     if (it.kind !== 'orb' && !it.ttl) this.planktonCount++;
     const dx = it.x - this.whirl.x, dy = it.y - this.whirl.y, wr = this.whirl.r + 50;
     if (it.kind === 'orb' || it.ttl || it.vx || it.vy || dx * dx + dy * dy < wr * wr) { it.active = true; this.items.push(it); }
   }
   killItem(it) {
-    it.dead = true; this.itemGrid.remove(it); this.itemCount--;
+    it.dead = true; this.itemGrid.remove(it); this.itemCount--; this.foodValue -= foodWorth(it);
     if (it.kind !== 'orb' && !it.ttl) this.planktonCount--;
     if (it.active) this.deadItems++;
   }
@@ -813,6 +904,7 @@ export class World {
       this.rocks.push(new Rock(x, y, rand(140, 280), randi(1, 1e9))); extra--;
     }
     for (let tries = 0; this.planktonCount < PLANKTON_TARGET && tries < PLANKTON_TARGET * 2; tries++) this.spawnPlankton();
+    this.foodGoal = this.foodValue;                                   // the amount of food the sea keeps from now on
     for (let i = 0; i < TORPEDO_TARGET; i++) this.spawnTorpedo();
     // bots with a spread of starting sizes so the world feels alive immediately
     for (let i = 0; i < BOSS_COUNT; i++) this.spawnBoss();
@@ -952,6 +1044,13 @@ export class World {
     const big = count >= 60 ? Math.min(4, 1 + (count - 60) / 250) : 1;      // 1 (small fish) .. 4 (a boss): a sea of food
     const launch = (o, speedK) => {
       let px = x + rand(-8, 8), py = y + rand(-8, 8);
+      if (opts.jackpot) {
+        // death "jackpot": everything blasts out of the body in every direction, far enough to start a scramble
+        const a = rand(0, TAU), sp = (rand(180, 520) + R * 2.8) * speedK * rand(0.7, 1.15), r0 = rand(0, R * 0.8);
+        o.x = clamp(x + Math.cos(a) * r0, 10, WORLD.w - 10); o.y = clamp(y + Math.sin(a) * r0, 10, WORLD.h - 10);
+        o.vx = Math.cos(a) * sp; o.vy = Math.sin(a) * sp; o.from = opts.from || null;
+        this.addItem(o); return;
+      }
       if (opts.along) { const L = opts.along, k = rand(-0.5, 0.5) * L.len; px = L.x + Math.cos(L.a) * k + rand(-R, R) * 0.5; py = L.y + Math.sin(L.a) * k + rand(-R, R) * 0.5; }
       const a = opts.dir === undefined ? rand(0, TAU) : opts.dir + rand(-1, 1) * (opts.cone || 0.9);
       const sp = (rand(120, 340) + R * 2.2) * speedK * (big > 1 ? rand(0.6, Math.sqrt(big) * 1.25) : 1);
@@ -962,7 +1061,7 @@ export class World {
     // fewer, bigger pieces (each orb worth ~3 scales, each flesh pellet ~3 pellets) for the same total value:
     // fewer items to simulate, send and draw
     if (count > 0) {
-      const n = Math.min(Math.ceil(count / 3), Math.round(DROP_PIECES * big));
+      const n = opts.jackpot ? Math.min(count, JACKPOT_PIECES) : Math.min(Math.ceil(count / 3), Math.round(DROP_PIECES * big));
       const base = Math.floor(count / n); let rem = count - base * n;
       for (let i = 0; i < n; i++) {
         const v = base + (rem > 0 ? 1 : 0); if (rem > 0) rem--;
@@ -973,7 +1072,7 @@ export class World {
     const nf = Math.min(Math.round(DROP_PIECES * big), Math.ceil(fleshTotal / (FOOD_MULT * 3)));
     for (let i = 0; i < nf; i++) {
       const p = new Plankton(x, y, false);
-      p.value = Math.max(1, Math.round(fleshTotal / nf)); p.h = hue + rand(-15, 15); p.size = rand(6, 8) + Math.min(6, Math.sqrt(p.value) * 1.2); p.spill = true; p.age = 0; p.ttl = DROP_TTL_SPILL;
+      p.value = Math.max(1, Math.round(fleshTotal / nf)); p.h = hue + rand(-15, 15); p.size = rand(6, 8) + Math.min(6, Math.sqrt(p.value) * 1.2); p.spill = true; p.born = this.time; p.ttl = 1;
       launch(p, rand(0.5, 1.05));
     }
   }
@@ -981,7 +1080,7 @@ export class World {
     if (!victim.alive) return;
     const lost = victim.scales;
     victim.alive = false;
-    this.dropOrbs(victim.x, victim.y, lost, victim.hue, { R: victim.R, flesh: Math.max(4, lost * 1.5 + victim.progress / 2), along: { x: victim.x, y: victim.y, a: victim.angle, len: victim.R * (SNOUT + 1.3) } });
+    this.dropOrbs(victim.x, victim.y, lost, victim.hue, { R: victim.R, flesh: Math.max(4, lost * 1.5 + victim.progress / 2), jackpot: true });
     victim.scales = 0;
     if (victim.towed) this.detachTorpedo(victim, false);
     if (killer && killer !== victim) {
@@ -997,7 +1096,7 @@ export class World {
         if (k) this.tell(killer, 'streak', { k, n: killer.multi, kills: killer.kills, v: victim.name });
       }
     }
-    this.fx('kill', victim.x, victim.y, { v: victim.id, k: killer ? killer.id : 0, R: Math.round(victim.R), h: Math.round(victim.hue) });
+    this.fx('kill', victim.x, victim.y, { v: victim.id, k: killer ? killer.id : 0, R: Math.round(victim.R), h: Math.round(victim.hue), n: lost });
     if (lost >= FEAST_SCALES) this.fx('feast', victim.x, victim.y, { R: Math.round(victim.R), n: lost });
     // kill feed for the whole room: with hundreds of fish only kills that matter (a player involved, or a big fish down)
     if (victim.isPlayer || (killer && killer.isPlayer) || lost >= FEED_MIN_SCALES)
@@ -1058,18 +1157,19 @@ export class World {
     const c = Math.cos(B.angle), s = Math.sin(B.angle), dx = x - B.x, dy = y - B.y;
     return [dx * c + dy * s, -dx * s + dy * c];
   }
-  // inside B's drawn belly patch? (ellipse at (0, 0.32R), radii 0.42R x 0.24R, +10% leniency)
+  // inside B's belly zone? (ellipse BELLY_ZONE: centre (0, 0.32R), radii 0.55R x 0.22R: the drawn
+  // patch + 10%, about 20% longer and flatter than the original 0.46R x 0.27R, and it never sticks out of the body)
   inBelly(B, x, y) {
-    const R = B.R, [lx, ly] = this.toLocal(B, x, y), ex = lx / (0.46 * R), ey = (ly - 0.32 * R) / (0.27 * R);
+    const R = B.R, [lx, ly] = this.toLocal(B, x, y), ex = lx / (BELLY_ZONE.rx * R), ey = (ly - BELLY_ZONE.cy * R) / (BELLY_ZONE.ry * R);
     return ex * ex + ey * ey <= 1;
   }
   // true while A's spear point is legitimately on its way into B's belly patch: only then may it enter B's outline
   spearMayEnter(A, B) {
     if (A.attackCD > 0 || B.iframes > 0) return false;
     const n = B.bellyNormal();
-    if (Math.cos(A.angle) * n.x + Math.sin(A.angle) * n.y >= -0.25) return false;
+    if (Math.cos(A.angle) * n.x + Math.sin(A.angle) * n.y >= BELLY_DOT) return false;
     const [tlx, tly] = this.toLocal(B, A.hb.tip.x, A.hb.tip.y);
-    return tly > 0.0 && Math.abs(tlx) < 0.55 * B.R;
+    return tly > 0.0 && Math.abs(tlx) < (BELLY_ZONE.rx + 0.05) * B.R;
   }
   separate(A, B, nx, ny, depth) {
     const mA = A.body, mB = B.body, tot = mA + mB;
@@ -1095,6 +1195,25 @@ export class World {
         if (d > 0.001) { bnx = dx / d; bny = dy / d; }
         else { bnx = -ey / Math.sqrt(L2); bny = ex / Math.sqrt(L2); }
       }
+    }
+    // Did a body circle's centre cross the shaft since last tick? (a fast turn or a fast fish moves further in one
+    // step than a small body is thick). Then push it back to the side it came from: resolving by the nearest point
+    // instead would shove a deeply overlapped body out through the far side, i.e. let it pass through the spear.
+    const pa = A.phb, pb = B.phb;
+    if (pa && pb) {
+      const L = Math.sqrt(L2), pex = pa.tx - pa.bx, pey = pa.ty - pa.by, pL2 = pex * pex + pey * pey || 1;
+      let cross = 0, cnx = 0, cny = 0;
+      for (let i = 0; i < B.hb.circles.length; i++) {
+        const c = B.hb.circles[i], px = pb.c[2 * i], py = pb.c[2 * i + 1];
+        if (Math.abs(px - c.x) + Math.abs(py - c.y) > 300) continue;     // respawned / teleported: no history
+        const sNow = ex * (c.y - a.y) - ey * (c.x - a.x), sPrev = pex * (py - pa.by) - pey * (px - pa.bx);
+        if (sNow * sPrev >= 0) continue;                                   // still on the same side
+        const tNow = ((c.x - a.x) * ex + (c.y - a.y) * ey) / L2, tPrev = ((px - pa.bx) * pex + (py - pa.by) * pey) / pL2;
+        if ((tNow < 0 || tNow > 1) && (tPrev < 0 || tPrev > 1)) continue;   // went round the tip or behind the base
+        const depth = Math.abs(sNow) / L + c.r + 1.5;
+        if (depth > cross) { cross = depth; const sg = sPrev > 0 ? 1 : -1; cnx = -ey / L * sg; cny = ex / L * sg; }
+      }
+      if (cross > 0) { this.separate(A, B, cnx, cny, cross); return true; }
     }
     if (best <= 0) return false;
     this.separate(A, B, bnx, bny, best);
@@ -1122,7 +1241,7 @@ export class World {
   checkStrike(A, B) {
     const ha = A.hb, hb = B.hb;
     const fx = Math.cos(A.angle), fy = Math.sin(A.angle), n = B.bellyNormal();
-    const intoBelly = fx * n.x + fy * n.y < -0.25;
+    const intoBelly = fx * n.x + fy * n.y < BELLY_DOT;
     const canWound = A.attackCD <= 0 && B.iframes <= 0 && intoBelly;
     if (canWound) {
       for (let k = 0; k <= 3; k++) {
@@ -1131,7 +1250,7 @@ export class World {
       }
     }
     const [tlx, tly] = this.toLocal(B, ha.tip.x, ha.tip.y);
-    const approaching = canWound && tly > 0.25 * B.R && Math.abs(tlx) < 0.5 * B.R;
+    const approaching = canWound && tly > 0.2 * B.R && Math.abs(tlx) < BELLY_ZONE.rx * B.R;
     if (A.attackCD > 0 || approaching) return;
     for (const c of hb.circles) {
       if (segPointDist2(ha.mid.x, ha.mid.y, ha.tip.x, ha.tip.y, c.x, c.y) < c.r * c.r) {
@@ -1214,36 +1333,29 @@ export class World {
   updateItems(dt) {
     const w = this.whirl, wr2 = w.r * w.r;
     let dropped = 0;
-    const dropDecay = (this.droppedCount || 0) > DROP_CAP ? 2 : 1;
     const grid = this.itemGrid, decay = Math.exp(-3 * dt);
     for (const it of this.items) {
       if (it.dead) continue;
       if (it.kind === 'orb') {
-        it.age += dt;
-        if (it.age > it.life) { this.killItem(it); continue; }
         it.vx *= decay; it.vy *= decay;
         it.x += it.vx * dt; it.y += it.vy * dt;
         it.x = clamp(it.x, 10, WORLD.w - 10); it.y = clamp(it.y, 10, WORLD.h - 10);
         grid.move(it);
+        if (Math.abs(it.vx) + Math.abs(it.vy) < 1) { it.vx = it.vy = 0; it.active = false; this.deadItems++; }   // settled: stays until eaten
       } else {
-        if (it.ttl) {
-          it.ttl -= dt * dropDecay;
-          if (it.ttl <= 0) { this.killItem(it); continue; }
-          dropped++;
-        }
+        if (it.ttl) dropped++;
         let moved = false;
         const dx = it.x - w.x, dy = it.y - w.y, d2 = dx * dx + dy * dy;
         if (d2 < wr2) {
           const d = Math.sqrt(d2) || 1, f = 1 - d / w.r;
           it.x += (-dy / d) * 55 * f * dt; it.y += (dx / d) * 55 * f * dt; moved = true;
         }
-        if (it.spill) it.age += dt;
         if (it.vx || it.vy) {
           it.vx *= decay; it.vy *= decay; it.x += it.vx * dt; it.y += it.vy * dt; moved = true;
           if (Math.abs(it.vx) + Math.abs(it.vy) < 1) it.vx = it.vy = 0;
         }
         if (moved) grid.move(it);
-        else if (!it.ttl && d2 >= wr2) { it.active = false; this.deadItems++; }   // came to rest: leaves the update list
+        else if (d2 >= wr2) { it.active = false; this.deadItems++; }   // came to rest: leaves the update list (it stays until eaten)
       }
     }
     this.droppedCount = dropped;
@@ -1254,13 +1366,14 @@ export class World {
       const cand = this.itemGrid.query(m.x, m.y, magR, this.tmp2);
       for (const it of cand) {
         if (it.dead) continue;
+        const age = it.born === undefined ? 99 : this.time - it.born;
         const dx = m.x - it.x, dy = m.y - it.y, d2 = dx * dx + dy * dy;
         if (d2 < (eatR + it.size) ** 2) {
-          if ((it.kind === 'orb' || it.spill) && (it.age < 0.55 || (it.from === f && it.age < 2))) continue;
+          if ((it.kind === 'orb' || it.spill) && (age < 0.55 || (it.from === f && (age < 2 || it.trail)))) continue;
           this.killItem(it); it.eatenBy = f.id;
           f.addProgress(it.kind === 'orb' ? it.value * SCALE_PER : it.value);
           if (f.isPlayer) this.tell(f, 'ate', { o: it.kind === 'orb' ? 1 : 0 });
-        } else if (d2 < magR * magR && ((it.kind !== 'orb' && !it.spill) || (it.age > 0.45 && (it.from !== f || it.age > 2)))) {
+        } else if (d2 < magR * magR && ((it.kind !== 'orb' && !it.spill) || (age > 0.45 && (it.from !== f || (age > 2 && !it.trail))))) {
           const d = Math.sqrt(d2) || 1, pull = (1 - d / magR) * 520 * dt;
           it.x += dx / d * pull; it.y += dy / d * pull;
           grid.move(it);
@@ -1269,8 +1382,8 @@ export class World {
     }
     // dead items are skipped everywhere, so the 40k+ array is only compacted once enough of them pile up
     if (this.deadItems > 300) { compact(this.items, it => it.active && !it.dead); this.deadItems = 0; }
-    // refill whole clumps, up to ~25 pellets per tick
-    for (let tries = 0, budget = 25; budget > 0 && this.planktonCount < PLANKTON_TARGET && tries < 12; tries++) budget -= this.spawnPlankton();
+    // refill whole clumps (up to ~25 pellets per tick) while the sea holds less food (by value) than at the start
+    for (let tries = 0, budget = 25; budget > 0 && this.foodValue < this.foodGoal && this.itemCount < FOOD_HARD && tries < 12; tries++) budget -= this.spawnPlankton();
   }
   updateTorpedoes(dt) {
     let idle = 0;
@@ -1338,7 +1451,7 @@ export class World {
     for (const f of this.fish) if (f.alive) { f.computeHB(); this.fishGrid.insert(f); if (f.R > this.maxR) this.maxR = f.R; const rc = f.R * (SNOUT + 1.5); if (rc > this.maxReach) this.maxReach = rc; }
     this.rockCollisions();
     this.fishCombat();
-    for (const f of this.fish) if (f.alive) f.computeHB();
+    for (const f of this.fish) if (f.alive) { f.computeHB(); savePrevHB(f); }
     this.updateItems(dt);
     this.updateTorpedoes(dt);
     // cleanup dead fish / bots
@@ -1385,8 +1498,8 @@ export const ADD_BYTES = 12;
 export const MOVE_BYTES = 8;
 export const GONE_BYTES = 4;
 export const SNAP_HEADER = 1 + 8 + 2 + 4 + 4 + 4 + 4 + 1 + 1;
-// own stamina byte: unused since boost has no time limit (kept so the snapshot layout doesn't change)
-export const qStamina = () => 127;
+// own stamina byte: bits 0-6 = stamina x 127, bit 7 = tired (ran dry, waiting for BOOST_RESTART)
+export const qStamina = f => Math.round(clamp(f.stamina, 0, 1) * 127) | (f.tired ? 128 : 0);
 export const qAng16 = a => Math.round((((a % TAU) + TAU) % TAU) / TAU * 65535);
 export const dqAng16 = v => v / 65535 * TAU;
 export const qAng8 = a => Math.round((((a % TAU) + TAU) % TAU) / TAU * 255);
