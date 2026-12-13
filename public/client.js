@@ -6,6 +6,20 @@ import { Store } from './store.js';
 const { EMOTES, TAUNTS, COS,
   ITEM_ID, TAU, rand, randi, clamp, lerp, pick, angDiff, dist2, segPointDist2, segSegDist2, WORLD, AREA_K, SCALE_PER, NIBBLE_PCT, SPECIES_PRICE, SPECIES_TIER, FREE_SPECIES, BOOST_FLOOR, BOOST_MULT, boostBurn, boostSizeK, swimSizeK, scaleCost, PLANKTON_TARGET, RICH_CHANCE, FOOD_MULT, DROP_PIECES, DROP_TTL_BOOST, DROP_HARD, DROP_CAP, QUALITY, TORPEDO_TARGET, MAX_FISH, GENIUS_BOT_CHANCE, DUMB_BOT_CHANCE, BOT_COUNT, TORPEDO_SPEED, TORPEDO_RANGE, TORPEDO_LIFE, TORPEDO_VALUES, PLANKTON_HUES, STYLES, TAILS, PALETTES, SNOUT, levelOf, levelMin, levelHue, BASE_SPEED, fishTurn, fishKB, compact, SKIN_HUES, BOT_NAMES, SpatialHash, Plankton, ScaleOrb, Rock, Torpedo, BODY_CIRCLES, makeHB, computeHB, fishRadius, torpedoRadius, Fish, BotController, World, NET, MSG_SNAP, FISH_BYTES, TORP_BYTES, ADD_BYTES, MOVE_BYTES, GONE_BYTES, SNAP_HEADER, qAng16, dqAng16, qAng8, dqAng8, qHue, dqHue, qPos, sanitizeName,
 } = SH;
+// The game server. The website is served by the server itself (same origin); the iOS / Android app
+// loads these files from inside the app, so mobile/www/config.js sets window.SPEARFISH_SERVER to the server's address.
+const APP_SERVER = String(window.SPEARFISH_SERVER || '').replace(/\/+$/, '');
+const SERVER_ORIGIN = APP_SERVER || location.origin;
+// already full screen: the native app, a home-screen install, or the Fullscreen API
+const isStandalone = () => !!APP_SERVER || !!navigator.standalone || matchMedia('(display-mode: fullscreen), (display-mode: standalone)').matches;
+function goFullscreen() {
+  const d = document, el = d.documentElement;
+  if (isStandalone() || d.fullscreenElement || d.webkitFullscreenElement) return;
+  const rq = el.requestFullscreen || el.webkitRequestFullscreen;
+  if (!rq) return;   // iPhone Safari has no full screen for pages
+  try { const r = rq.call(el, { navigationUI: 'hide' }); if (r && r.catch) r.catch(() => {}); } catch (e) { /* ignore */ }
+}
+const isIPhoneBrowser = () => /iPhone|iPod/.test(navigator.userAgent) && !isStandalone();
 
 /* =====================================================================
    Sprite cache (pre-rendered radial glows: much faster than shadowBlur)
@@ -297,6 +311,10 @@ class Sound {
   // browsers only allow audio after a user gesture: call from click / touchend / keydown
   unlock() {
     if (!this.ctx) {
+      // iPhone: Web Audio is "ambient" by default, so the ring/silent switch mutes the game. "playback" plays
+      // like a video does (iOS 17+); older iOS gets the same effect from a looping silent <audio> started here.
+      if (navigator.audioSession) { try { navigator.audioSession.type = 'playback'; } catch (e) { /* ignore */ } }
+      else if (/iPhone|iPad|iPod/.test(navigator.userAgent)) this.silentKick();
       const AC = window.AudioContext || window.webkitAudioContext;
       if (!AC) return;
       try { this.ctx = new AC(); } catch (e) { return; }
@@ -316,7 +334,23 @@ class Sound {
       this.noiseBuf = buf;
       this.startLoops();
     }
-    if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
+    // 'suspended' before the first gesture, 'interrupted' on iOS after a call / app switch
+    if (this.ctx.state !== 'running' && !document.hidden) {
+      this.ctx.resume().catch(() => {});
+      // iOS only really unlocks once a sound starts inside the gesture: play one silent sample
+      try { const s = this.ctx.createBufferSource(); s.buffer = this.ctx.createBuffer(1, 1, 22050); s.connect(this.ctx.destination); s.start(0); } catch (e) { /* ignore */ }
+    }
+  }
+  // old iOS: a looping silent <audio> element switches the page to the "playback" audio category
+  silentKick() {
+    if (this.kick) return;
+    try {
+      const n = 4410, b = new ArrayBuffer(44 + n * 2), v = new DataView(b), w = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+      w(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); w(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+      v.setUint32(24, 44100, true); v.setUint32(28, 88200, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, 'data'); v.setUint32(40, n * 2, true);
+      const a = this.kick = new Audio(URL.createObjectURL(new Blob([b], { type: 'audio/wav' })));
+      a.loop = true; a.setAttribute('playsinline', ''); a.play().catch(() => { this.kick = null; });
+    } catch (e) { this.kick = null; }
   }
   // stereo impulse: decaying noise that gets darker over time (big soft "ocean" space)
   makeImpulse(sec) {
@@ -690,8 +724,8 @@ class Game {
 
   /* ---------- networking ---------- */
   connect() {
-    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = this.ws = new WebSocket(`${proto}//${location.host}/ws${this.roomCode ? '?r=' + this.roomCode : ''}`);
+    const base = SERVER_ORIGIN.replace(/^http/, 'ws');   // http → ws, https → wss
+    const ws = this.ws = new WebSocket(`${base}/ws${this.roomCode ? '?r=' + this.roomCode : ''}`);
     ws.binaryType = 'arraybuffer';
     this.setNet('Connecting…');
     ws.onopen = () => {
@@ -1120,7 +1154,7 @@ class Game {
     const ago = ms => { const d = (Date.now() - ms) / 1000; return d < 3600 ? `${Math.max(1, Math.round(d / 60))}m ago` : d < 86400 ? `${Math.round(d / 3600)}h ago` : `${Math.round(d / 86400)}d ago`; };
     el.innerHTML = `<div class="sum">🏆 Best ${p.best ? p.best.peak.toLocaleString() : 0} scales · ${p.games} games · ${p.kills} kills</div><table>`
       + p.runs.map(r => `<tr><td>${ago(r.at)}</td><td>${escHTML(STYLES[r.style] || '')}</td><td class="n">${r.peak}</td><td class="n">${r.kills} ⚔</td><td class="n">${mmss(r.secs)}</td>`
-        + `<td><a href="/s/${encodeURIComponent(r.rid)}" target="_blank" rel="noopener">share</a></td></tr>`).join('') + '</table>';
+        + `<td><a href="${SERVER_ORIGIN}/s/${encodeURIComponent(r.rid)}" target="_blank" rel="noopener">share</a></td></tr>`).join('') + '</table>';
     if (!p.games) el.classList.add('hidden');
   }
   // our fish died (called INTERP s after the message, when the delayed picture reaches the kill)
@@ -1197,7 +1231,7 @@ class Game {
     this.renderClipTabs(); this.updateShareUI();
   }
   /* ---------- invite friends: /r/<room code> ---------- */
-  inviteURL() { return `${location.origin}/r/${this.roomCode || ''}`; }
+  inviteURL() { return `${SERVER_ORIGIN}/r/${this.roomCode || ''}`; }
   updateRoomInfo(players) {
     const el = document.getElementById('roomInfo');
     if (el && this.roomCode) el.textContent = `Room ${this.roomCode}${players !== undefined ? ` · ${players + 1} online` : ''}`;
@@ -1239,7 +1273,7 @@ class Game {
       el.innerHTML = list.slice(0, 9).map((i, n) => `<button data-emote="${n}" title="Key ${n + 1}">${EMOTES[i]}<small>${n + 1}</small></button>`).join('');
     }
   }
-  shareURL() { return this.lastRid ? `${location.origin}/s/${this.lastRid}` : location.origin + '/'; }
+  shareURL() { return this.lastRid ? `${SERVER_ORIGIN}/s/${this.lastRid}` : SERVER_ORIGIN + '/'; }
   shareText() {
     const d = this.death || {};
     if (this.replayLabel && this.replayLabel.startsWith('🏆')) return `${this.replayLabel.slice(2).trim()}! ${d.peak || 0} scales, ${d.kills || 0} kills in Spearfish.io. Can you beat me?`;
@@ -1342,7 +1376,8 @@ class Game {
   }
   updateCamera(dt) {
     const cam = this.cam, p = this.player;
-    const base = clamp(Math.min(this.w, this.h) / 820, 0.55, 1.35);
+    // touch screens use the screen's area (not its short side), so a phone held sideways zooms in and fish stay readable
+    const base = this.input.touchMode ? clamp(Math.sqrt(this.w * this.h) / 660, 0.7, 1.3) : clamp(Math.min(this.w, this.h) / 820, 0.55, 1.35);
     let zt = base, tx = null, ty = null, follow = 6;
     if (p) { tx = p.x; ty = p.y; zt = base / (1 + (p.R - 12) * 0.012) * (1 - 0.07 * p.boostGlow); }
     else if (this.camTarget) { tx = this.camTarget.x; ty = this.camTarget.y; follow = this.state === 'menu' ? 1.5 : 3; zt = base * (this.state === 'menu' ? 0.8 : 0.9); }
@@ -1497,8 +1532,15 @@ class Game {
     this.updateShopUI();
     const ni = document.getElementById('nameInput');
     try { ni.value = localStorage.getItem('spearfish_name') || ''; } catch (e) { /* ignore */ }
-    document.getElementById('playBtn').onclick = () => this.start();
-    document.getElementById('againBtn').onclick = () => this.start();
+    // phones / tablets in the browser: PLAY also switches to full screen (Android, iPad). An iPhone can't,
+    // so it gets a one-line tip to add the game to the home screen, which opens it full screen.
+    const play = () => { if (this.input.touchMode) goFullscreen(); this.start(); };
+    document.getElementById('playBtn').onclick = play;
+    document.getElementById('againBtn').onclick = play;
+    const tip = document.getElementById('homeTip');
+    let tipOff = false; try { tipOff = localStorage.getItem('spearfish_hometip') === '0'; } catch (e) { /* ignore */ }
+    if (tip && !tipOff && isIPhoneBrowser()) tip.classList.remove('hidden');
+    document.getElementById('homeTipX').onclick = () => { tip.classList.add('hidden'); try { localStorage.setItem('spearfish_hometip', '0'); } catch (e) { /* ignore */ } };
     // accounts + sharing
     document.getElementById('acct').onclick = e => {
       const b = e.target.closest('button'); if (!b) return;
@@ -2385,11 +2427,16 @@ class Game {
   }
   drawHUD(ctx) {
     const touch = this.input.touchMode, W = this.w, H = this.h;
-    const small = W < 700;
-    this.drawLeaderboard(ctx, W - (small ? 170 : 216) - 12, 12, small ? 170 : 216, small || (touch && H < 520) ? 5 : 8);   // short touch screens: keep clear of FIRE
+    const small = W < 700, phone = touch && Math.min(W, H) < 500;
     const p = this.player, showStam = this.state === 'playing' && p && p.alive && !touch;   // on touch the ACTION stick's ring shows it
-    const mm = touch ? small ? 120 : 160 : 170;
-    if (touch) this.drawMinimap(ctx, 12, 12, mm);
+    const mm = phone ? 78 : touch ? small ? 120 : 160 : 170;
+    if (phone) {
+      // phones: small HUD in the corners so the sea and the fish get the screen
+      ctx.save(); ctx.translate(W - 8, 8); ctx.scale(0.8, 0.8);
+      this.drawLeaderboard(ctx, -160, 0, 160, 3);
+      ctx.restore();
+    } else this.drawLeaderboard(ctx, W - (small ? 170 : 216) - 12, 12, small ? 170 : 216, small || (touch && H < 520) ? 5 : 8);   // short touch screens: keep clear of FIRE
+    if (touch) this.drawMinimap(ctx, phone ? 8 : 12, phone ? 8 : 12, mm);
     else this.drawMinimap(ctx, W - 182, H - 182, mm);
     // boost panel: right above the minimap (below it on touch, where the minimap sits top-left)
     if (showStam) this.drawStamina(ctx, p, touch ? 12 : W - 182, touch ? 12 + mm + 6 : H - 182 - 36, mm);
@@ -2491,11 +2538,12 @@ class Game {
     ctx.textAlign = 'left'; ctx.fillStyle = col;
     ctx.fillText(!can ? `BOOST · needs ${BOOST_FLOOR}+` : p.dashing ? 'BOOSTING' : 'BOOST', x + 10, y + 11);
     ctx.textAlign = 'right'; ctx.fillStyle = '#e8f7ff';
-    ctx.fillText(`−${boostBurn(p.R).toFixed(1)} plankton/s`, x + w - 10, y + 11);
+    ctx.fillText(`−${boostBurn(p.R).toFixed(1)}/s`, x + w - 10, y + 11);
     this.bar(ctx, x + 10, y + 19, w - 20, 6, p.progress / scaleCost(p.scales), col, dark);
   }
   drawBottomBar(ctx, p, touch) {
     const W = this.w, H = this.h;
+    if (touch && Math.min(W, H) < 500) return this.drawPhoneBar(ctx, p);
     const bw = Math.min(460, W - (touch ? 24 : 400));
     const w = Math.max(260, bw), h = 96;
     // touch: top of the screen; on a phone held upright the top is crowded (minimap, leaderboard), so it sits above the sticks
@@ -2540,6 +2588,20 @@ class Game {
       ctx.fillStyle = '#8fb3c6'; ctx.font = '600 11.5px "Segoe UI",sans-serif'; ctx.textAlign = 'center';
       ctx.fillText(`No torpedo · tow one ≤ ${p.scales}`, ix + iw / 2, y + 77);
     }
+  }
+  // phone version of the bottom bar: one slim strip (level, scales, progress). Boost and torpedo show on their buttons.
+  drawPhoneBar(ctx, p) {
+    const W = this.w, H = this.h, portrait = H > W;
+    const w = Math.min(250, W - 190), h = 34, x = (W - w) / 2, y = portrait ? H - this.stickZone() - h - 6 : 8;
+    this.panel(ctx, x, y, w, h);
+    const L = p.level;
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left'; ctx.font = '800 11px "Segoe UI",sans-serif'; ctx.fillStyle = `hsl(${levelHue(L)},90%,70%)`;
+    ctx.fillText(`LV ${L} · ${STYLES[p.style].toUpperCase()}`, x + 10, y + 12);
+    ctx.textAlign = 'right'; ctx.font = '900 15px "Segoe UI",sans-serif'; ctx.fillStyle = '#fff';
+    ctx.fillText(`${p.scales}`, x + w - 48, y + 12);
+    ctx.font = '700 9px "Segoe UI",sans-serif'; ctx.fillStyle = '#9fc3d6'; ctx.fillText('SCALES', x + w - 10, y + 13);
+    this.bar(ctx, x + 10, y + 23, w - 20, 6, p.progress / scaleCost(p.scales), '#5cffb0', '#1fae74');
   }
   bar(ctx, x, y, w, h, v, c1, c2) {
     this.roundRect(ctx, x, y, w, h, h / 2); ctx.fillStyle = 'rgba(0,10,20,0.6)'; ctx.fill();

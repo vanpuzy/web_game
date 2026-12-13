@@ -93,9 +93,10 @@ export class Store {
 
   starsTab(p) {
     const packs = STAR_PACKS.filter(k => !(k.once && p.starter));
-    const off = !p.pay;
+    // inside the iOS / Android app, money purchases must go through App Store / Google Play billing (not wired yet)
+    const inApp = !!window.SPEARFISH_SERVER, off = !p.pay || inApp;
     return `<p class="stnote">Stars ★ buy everything in the game: fish, styles, VIP and the season pass. 1 USD ≈ 1,000 ★.</p>
-      ${off ? '<p class="stwarn">Payments are not switched on for this server yet.</p>' : ''}
+      ${inApp ? '<p class="stwarn">Buying ★ inside the app is coming soon. You can still earn ★ by playing.</p>' : off ? '<p class="stwarn">Payments are not switched on for this server yet.</p>' : ''}
       ${p.pay === 'test' ? '<p class="stwarn">TEST MODE: no real money is charged.</p>' : ''}
       <div class="packs">${packs.map(k => `
         <div class="pack${k.once ? ' starter' : ''}">

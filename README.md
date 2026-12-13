@@ -127,6 +127,24 @@ Không đăng nhập vẫn chơi được (tài khoản khách gắn với trìn
 - Màn hình chết: xem lại video, **Share** (điện thoại: mở bảng chia sẻ của hệ điều hành, gửi thẳng video sang TikTok, Facebook, Messenger, Zalo…), **Save video**, **Copy link**, **Facebook** (chia sẻ link).
 - Facebook và TikTok không cho web tự đăng video lên tường người dùng nếu app chưa được duyệt quyền đặc biệt, nên trên máy tính người chơi tải video về rồi tự đăng.
 
+## App iOS và Android (Capacitor)
+Thư mục `mobile/` đóng gói chính client web trong `public/` thành app điện thoại. Game không phải viết lại: app chỉ chứa các file của client, và kết nối tới server game qua mạng.
+
+1. Ghi địa chỉ server vào `mobile/server.txt`, một dòng duy nhất.
+   - Thử trên Wi-Fi nhà: `http://<IP-laptop>:3000`.
+   - Bản phát hành: `https://ten-mien-cua-ban`, bắt buộc https.
+   - Có thể dùng biến `SPEARFISH_SERVER` thay cho file này.
+2. Chạy `cd mobile && npm install` (chỉ cần một lần).
+3. Mỗi lần sửa `public/`, chạy `npm run sync` để copy client vào `mobile/www` và vào cả hai project native.
+4. **Android** (làm được trên Windows):
+   - Cài Android Studio (đã kèm JDK).
+   - Chạy `npm run android`, Android Studio sẽ mở project. Bấm Run để cài lên điện thoại hoặc máy ảo.
+   - Để lên Google Play: vào **Build → Generate Signed App Bundle** để tạo file `.aab`.
+5. **iOS** (bắt buộc dùng máy Mac có Xcode):
+   - Chạy `npm run ios`, Xcode sẽ mở project.
+   - Chọn tài khoản Apple Developer, bấm Run để thử, hoặc **Product → Archive** để gửi lên App Store.
+
+Trong app, các gói mua ★ bằng tiền thật đang bị tắt: App Store và Google Play bắt buộc dùng hệ thống thanh toán trong app của họ, phần này chưa làm. Mua bằng ★ kiếm được khi chơi vẫn dùng bình thường.
 ## Triển khai lên mạng
 
 Bất kỳ nơi nào chạy được Node.js lâu dài (VPS, Render, Railway, Fly.io…; **không** dùng được hosting tĩnh hay serverless vì cần WebSocket luôn mở):

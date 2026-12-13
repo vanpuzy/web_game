@@ -1,0 +1,21 @@
+{
+  "name": "spearfish-mobile",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "iOS / Android app for Spearfish.io (Capacitor wrapping the web client in ../public)",
+  "scripts": {
+    "web": "node build-web.mjs",
+    "sync": "node build-web.mjs && cap sync",
+    "android": "node build-web.mjs && cap sync android && cap open android",
+    "ios": "node build-web.mjs && cap sync ios && cap open ios"
+  },
+  "dependencies": {
+    "@capacitor/android": "^9.2.0",
+    "@capacitor/core": "^9.2.0",
+    "@capacitor/ios": "^9.2.0"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^9.2.0"
+  }
+}

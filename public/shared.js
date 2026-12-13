@@ -46,13 +46,14 @@ export const NIBBLE_CD = 0.35, NIBBLE_IFRAMES = 0.3;           // a nibble can r
 export const NIBBLE_PCT = 0.12;                         // belly nibble on a bigger fish removes max(attacker scales, 12% of victim)
 // Boost (slither-style): no time limit, it costs your own mass while held; below BOOST_FLOOR scales you can't boost
 export const BOOST_FLOOR = 3;
-export const BOOST_MULT = 2.1;                          // boost speed multiplier
+export const BOOST_MULT = 2.5;                          // boost speed multiplier
+export const HUMAN_SPEED_K = 1.08;                     // human players swim (and boost) 8% faster than bots
 export const BOOST_FADE = 0.6;                         // s: boost speed fades out over this long after release / running out
 // Boost has no time limit: it burns plankton-progress (then whole scales) while held, so holding it all the
 // time costs real mass. Foraging fish eat about 7/s small, 14/s mid, 28/s big, 78/s giant.
 // R=20: 4.2/s · R=44: 5.6/s · R=132 (300 scales): 10.9/s (was 2.8 / 3.8 / 7.3)
 export const boostBurn = R => 3 + R * 0.06;             // plankton-progress points burned per second while boosting
-// Boost speed is the same for every fish, whatever its size or species: BASE_SPEED x BOOST_MULT (~346 px/s).
+// Boost speed is the same for every fish, whatever its size or species: BASE_SPEED x BOOST_MULT (~412 px/s).
 // (It used to grow with size up to x1.6, which let giants and bosses run small fish down.)
 export const boostSizeK = () => 1;
 // Normal swimming also gets faster with size, so a big fish out-swims a small one even without boost
@@ -65,8 +66,14 @@ export const swimSizeK = R => R <= 48 ? 1 + Math.max(0, R - 12) * 0.008 : Math.m
 //   0 scales: 10 · 50: 24 · 100: 42 · 200: 88 · 300: 148 · 500: 309
 export const scaleCost = s => Math.round(SCALE_PER * (1 + s / 40 + (s / 120) ** 2));
 // slither-style food: fewer, chunkier pellets (half the count, double the value = same food overall, far fewer draws)
-export const PLANKTON_TARGET = Math.round(1800 * AREA_K);   // same food density as before (~8600)
-export const RICH_CHANCE = 0.28 * 1800 / PLANKTON_TARGET;   // gold plankton stay as dense in the whirlpool as before
+// Natural plankton grows in slither.io-style clumps of 2-5 big pellets touching each other. Each pellet is worth
+// PLANKTON_K (3) of the old ones and there are 3x fewer, so the food in the sea is unchanged but the server
+// simulates / sends ~3x fewer items and the browser draws fewer.
+export const PLANKTON_K = 3;
+export const PLANKTON_TARGET = Math.round(1800 * AREA_K / PLANKTON_K);   // ~13,200 at 500 fish (was ~39,500)
+// chance a spawn is one gold pellet (else a clump of ~5): keeps ~504 gold pellets in the whirlpool, as before
+const RICH_N = 0.28 * 1800;
+export const RICH_CHANCE = RICH_N / (RICH_N + (PLANKTON_TARGET - RICH_N) / 3.5);
 export const FOOD_MULT = 2;                              // value multiplier per pellet vs the original 1/2/3
 export const DROP_PIECES = 24;                           // max pellets / scale orbs per spill (was 48); values merge above this
 // Food dropped by boosting / spills dissolves over time; without this it piled up (3.9k -> 10k+ items in 5 min) and the game lagged
@@ -82,7 +89,7 @@ export const QUALITY = [
   { dpr: 1,    fish: 6,  labels: 9,  particles: 650,  rays: false, caustics: true },
   { dpr: 0.75, fish: 4,  labels: 7,  particles: 400,  rays: false, caustics: false },
 ];
-export const TORPEDO_TARGET = Math.round(100 * AREA_K / 4.79);  // idle torpedoes on the whole map (big map, so more of them; 500 fish: ~460)
+export const TORPEDO_TARGET = 100;                         // idle torpedoes on the whole map (was ~460: lighter for the server)
 export const TORPEDO_REFILL = 8;                         // a missing idle torpedo comes back after ~8 s on average (more missing = faster refill)
 export const GENIUS_BOT_CHANCE = 0.05;             // ~1 bot in 20 is a lethal hunter that goes for the player
 export const DUMB_BOT_CHANCE = 0.2;                // ~1 bot in 5 is a slow, short-sighted "easy" bot
@@ -297,9 +304,9 @@ export class Plankton {
     this.x = x; this.y = y; this.kind = 'plankton'; this.dead = false;
     this.rich = rich;
     const big = !rich && Math.random() < 0.18;
-    this.value = (rich ? 3 : big ? 2 : 1) * FOOD_MULT;
+    this.value = rich ? 3 * FOOD_MULT : (big ? 2 : 1) * FOOD_MULT * PLANKTON_K;   // spills / trails set their own value and size
     this.h = rich ? rand(38, 55) : pick(PLANKTON_HUES) + rand(-8, 8);
-    this.size = rich ? rand(8, 9.5) : big ? rand(7, 8.5) : rand(4.8, 6.2);
+    this.size = rich ? rand(8, 9.5) : big ? rand(10, 11.5) : rand(7.5, 9);
     this.phase = rand(0, TAU);
     this.age = 99; this.spill = false; this.from = null;
     this.vx = 0; this.vy = 0;
@@ -346,7 +353,8 @@ export class Torpedo {
       this.x += this.vx * dt; this.y += this.vy * dt;
       this.angle += dt * 0.3;
       this.x = clamp(this.x, 60, WORLD.w - 60); this.y = clamp(this.y, 60, WORLD.h - 60);
-      for (const r of world.rocksNear(this.x, this.y, this.r)) {
+      // a resting torpedo only drifts: push it out of rocks when it is moving, else every 8th tick
+      if (this.vx * this.vx + this.vy * this.vy > 4 || (world.tickN + this.id) % 8 === 0) for (const r of world.rocksNear(this.x, this.y, this.r)) {
         const dx = this.x - r.x, dy = this.y - r.y, d = Math.hypot(dx, dy) || 1, m = r.hitR + this.r;
         if (d < m) { this.x = r.x + dx / d * m; this.y = r.y + dy / d * m; }
       }
@@ -435,7 +443,7 @@ export class Fish {
     const want = this.dashing ? 1 : 0;
     this.boostAmt += want > this.boostAmt ? Math.min(want - this.boostAmt, dt * 8) : Math.max(want - this.boostAmt, -dt / BOOST_FADE);
     const cruise = swimSizeK(this.R), boost = BOOST_MULT * boostSizeK(this.R);
-    let speed = BASE_SPEED * this.ctrl.throttle * (cruise + (Math.max(cruise, boost) - cruise) * this.boostAmt);
+    let speed = BASE_SPEED * (this.isPlayer ? HUMAN_SPEED_K : 1) * this.ctrl.throttle * (cruise + (Math.max(cruise, boost) - cruise) * this.boostAmt);
     if (this.towed) speed *= 1 - 0.32 * clamp(this.towed.value / Math.max(1, this.scales), 0, 1);
     const k = Math.min(1, dt * (this.dashing ? 7 : 5));     // follows the (already smoothed) target speed closely
     // split velocity into along-heading and sideways parts; while shoved, the sideways slide is damped ~3x harder
@@ -544,11 +552,13 @@ export class BotController {
   onStrike(victim) { if (this.f.scales < victim.scales) { this.retreatT = this.genius ? rand(0.3, 0.5) : rand(1.2, 2.0); this.fleeFrom = victim; } }
   update(dt) {
     const f = this.f; if (!f.alive) return;
-    this.t -= dt; this.retreatT -= dt;
-    if (this.t <= 0) { this.t = this.reaction; this.think(); }
-    let a = Math.atan2(this.goalY - f.y, this.goalX - f.x);
-    a = this.avoid(a);
-    f.ctrl.angle = a; f.ctrl.throttle = 1; f.ctrl.dash = this.dash; f.ctrl.aim = f.angle;
+    this.t -= dt; this.retreatT -= dt; this.avT -= dt;
+    let thought = false;
+    if (this.t <= 0) { this.t = this.reaction; this.think(); thought = true; }
+    // steering (goal + rock / wall avoidance) is refreshed every 0.1 s or after a new decision, not every tick:
+    // the rock search was ~10% of the whole simulation
+    if (thought || !(this.avT > 0)) { this.avT = 0.1; this.avA = this.avoid(Math.atan2(this.goalY - f.y, this.goalX - f.x)); }
+    f.ctrl.angle = this.avA; f.ctrl.throttle = 1; f.ctrl.dash = this.dash; f.ctrl.aim = f.angle;
   }
   // where to steer to stab o's belly: straight at it when already on the belly side,
   // otherwise to a point out past the belly side first (a stab through the back no longer counts)
@@ -621,7 +631,7 @@ export class BotController {
     }
     this.dash = false;
     // 1) dodge incoming torpedoes (dumb bots don't)
-    if (!dumb) for (const t of g.torpedoes) {
+    if (!dumb) for (const t of g.firedTorps) {
       if (t.state !== 'FIRED' || t.owner === f) continue;
       const dx = f.x - t.x, dy = f.y - t.y; if (dx * dx + dy * dy > 480 * 480) continue;
       const sp = Math.hypot(t.vx, t.vy) || 1;
@@ -697,8 +707,8 @@ export class BotController {
     // 8) grab a torpedo we can tow
     if (!f.towed && f.scales >= 2 && !this.harmless) {
       let best = null, bs = 0;
-      for (const t of g.torpedoes) {
-        if (t.state !== 'IDLE' || t.value > f.scales) continue;
+      for (const t of g.torpGrid.query(f.x, f.y, 950, g.tmpT)) {
+        if (t.dead || t.state !== 'IDLE' || t.value > f.scales) continue;
         const d = Math.hypot(t.x - f.x, t.y - f.y); if (d > 950) continue;
         const s = (t.value + 4) / (d + 120);
         if (s > bs) { bs = s; best = t; }
@@ -742,7 +752,7 @@ export class World {
     this.tmp = []; this.tmp2 = []; this.rockTmp = []; this.deadItems = 0; this.itemCount = 0; this.planktonCount = 0;
     this.maxR = 0; this.maxReach = 0;
     this.whirl = { x: WORLD.w / 2, y: WORLD.h / 2, r: 1300, rot: 0 };
-    this.torpedoTimer = 0;
+    this.torpedoTimer = 0; this.tickN = 0; this.firedTorps = []; this.torpGrid = new SpatialHash(512); this.tmpT = [];
     this.events = [];       // visual / audio events produced this tick (cleared by the server after sending)
     this.feed = [];         // kill feed entries produced this tick (broadcast to the whole room)
     this.deaths = [];       // humans that died this tick: { fish, killer, how }
@@ -802,7 +812,7 @@ export class World {
       if (this.rocks.some(r => dist2(x, y, r.x, r.y) < 1100 * 1100)) continue;
       this.rocks.push(new Rock(x, y, rand(140, 280), randi(1, 1e9))); extra--;
     }
-    for (let i = 0; i < PLANKTON_TARGET; i++) this.spawnPlankton();
+    for (let tries = 0; this.planktonCount < PLANKTON_TARGET && tries < PLANKTON_TARGET * 2; tries++) this.spawnPlankton();
     for (let i = 0; i < TORPEDO_TARGET; i++) this.spawnTorpedo();
     // bots with a spread of starting sizes so the world feels alive immediately
     for (let i = 0; i < BOSS_COUNT; i++) this.spawnBoss();
@@ -824,12 +834,26 @@ export class World {
     }
     return { x: rand(margin, WORLD.w - margin), y: rand(margin, WORLD.h - margin) };
   }
+  // one gold pellet in the whirlpool, or a clump of 2-5 big pellets touching each other; returns how many were added
   spawnPlankton() {
-    let x, y; const rich = Math.random() < RICH_CHANCE;
-    if (rich) { const a = rand(0, TAU), d = Math.sqrt(Math.random()) * this.whirl.r * 0.95; x = this.whirl.x + Math.cos(a) * d; y = this.whirl.y + Math.sin(a) * d; }
-    else { x = rand(30, WORLD.w - 30); y = rand(30, WORLD.h - 30); }
-    if (this.rocksNear(x, y, 0).some(r => dist2(x, y, r.x, r.y) < r.hitR * r.hitR)) return;
-    this.addItem(new Plankton(x, y, rich));
+    const inRock = (x, y) => this.rocksNear(x, y, 0).some(r => dist2(x, y, r.x, r.y) < r.hitR * r.hitR);
+    if (Math.random() < RICH_CHANCE) {
+      const a = rand(0, TAU), d = Math.sqrt(Math.random()) * this.whirl.r * 0.95, x = this.whirl.x + Math.cos(a) * d, y = this.whirl.y + Math.sin(a) * d;
+      if (inRock(x, y)) return 0;
+      this.addItem(new Plankton(x, y, true)); return 1;
+    }
+    const cx = rand(80, WORLD.w - 80), cy = rand(80, WORLD.h - 80);
+    if (inRock(cx, cy)) return 0;
+    const n = randi(2, 5), spread = 8 + n * 4, hue = pick(PLANKTON_HUES);
+    let added = 0;
+    for (let i = 0; i < n; i++) {
+      const a = rand(0, TAU), d = i === 0 ? 0 : Math.sqrt(Math.random()) * spread;
+      const x = cx + Math.cos(a) * d, y = cy + Math.sin(a) * d;
+      if (inRock(x, y)) continue;
+      const p = new Plankton(x, y, false); p.h = hue + rand(-10, 10);   // a clump shares a colour
+      this.addItem(p); added++;
+    }
+    return added;
   }
   spawnTorpedo() {
     const tot = TORPEDO_VALUES.reduce((s, v) => s + v[1], 0);
@@ -1245,16 +1269,22 @@ export class World {
     }
     // dead items are skipped everywhere, so the 40k+ array is only compacted once enough of them pile up
     if (this.deadItems > 300) { compact(this.items, it => it.active && !it.dead); this.deadItems = 0; }
-    const need = PLANKTON_TARGET - this.planktonCount;
-    for (let i = 0; i < Math.min(need, 25); i++) this.spawnPlankton();
+    // refill whole clumps, up to ~25 pellets per tick
+    for (let tries = 0, budget = 25; budget > 0 && this.planktonCount < PLANKTON_TARGET && tries < 12; tries++) budget -= this.spawnPlankton();
   }
   updateTorpedoes(dt) {
     let idle = 0;
+    // for the bots: resting torpedoes in a grid, and the list of fired ones (they used to scan every torpedo)
+    if (!this.torpGrid) this.torpGrid = new SpatialHash(512);
+    this.torpGrid.clear(); this.firedTorps.length = 0;
     for (const t of this.torpedoes) {
       if (t.dead) continue;
       t.update(dt, this);
+      if (t.state === 'FIRED') this.firedTorps.push(t);
       if (t.state === 'IDLE') {
         idle++;
+        this.torpGrid.insert(t);
+        if ((this.tickN + t.id) % 3) continue;   // hooking is checked every 3rd tick per torpedo (50 ms): ~3x fewer wide searches
         const near = this.fishGrid.query(t.x, t.y, t.r + Math.max(320, this.maxR * 2.2), this.tmp);
         for (const f of near) {
           if (!f.alive) continue;
@@ -1297,7 +1327,7 @@ export class World {
 
   /* ---------- one fixed simulation step ---------- */
   update(dt) {
-    this.time += dt;
+    this.time += dt; this.tickN = (this.tickN + 1) % 1e9;
     this.whirl.rot += dt * 0.55;
     for (const b of this.bots) b.update(dt);
     for (const f of this.fish) if (f.alive) f.update(dt);

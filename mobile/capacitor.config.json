@@ -1,0 +1,12 @@
+{
+  "appId": "io.spearfish.game",
+  "appName": "Spearfish.io",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "https",
+    "cleartext": true
+  },
+  "android": {
+    "allowMixedContent": true
+  }
+}
