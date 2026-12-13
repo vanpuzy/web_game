@@ -60,6 +60,38 @@ curl -X POST http://localhost:3000/admin/grant -H "Authorization: Bearer mat-kha
 
 `id` là mã người chơi hiện dưới số sao ở menu.
 
+## Kinh tế trong game: mọi thứ mua bằng ★, tiền thật chỉ để nạp ★
+
+Tỉ giá khoảng **1 USD ≈ 1.000 ★**. Tất cả giá nằm ở `public/shared.js` (`STAR_PACKS`, `PREMIUM_PRICE`, `COSMETICS`, `EMOTE_PRICE`).
+
+| Món | Giá |
+|---|---|
+| Gói nạp ★ | 1.000 ★ $0,99 · 5.500 ★ $4,99 (+10%) · 12.000 ★ $9,99 (+20%) · 26.000 ★ $19,99 (+30%) · 70.000 ★ $49,99 (+40%) |
+| Gói khởi đầu (1 lần) | $1,99: 5.000 ★ + mũ Captain + 3 ngày VIP |
+| Remove ads | 2.990 ★, vĩnh viễn |
+| VIP 30 ngày | 4.990 ★: không quảng cáo, +50% ★ mỗi ván, 1 món VIP độc quyền mỗi tháng, huy hiệu VIP |
+| Season pass (nhánh premium) | 4.990 ★ mỗi mùa (1 mùa = 1 tháng, 30 bậc; ★ kiếm được khi chơi = điểm mùa) |
+| Đồ trang trí | vệt bong bóng khi tăng tốc, kiểu giáo, hiệu ứng hạ địch, màu tên, mũ: 300–4.000 ★; emote 300–600 ★ (👋, GG, HAHA miễn phí) |
+
+Đồ trang trí chỉ để nhìn, không tăng sức mạnh. Một số bot cũng mặc đồ trong shop, boss đội vương miện, để người chơi thấy và muốn mua.
+
+**Chưa có quảng cáo:** "Remove ads" và VIP mới chỉ lưu quyền lợi (`noAds` trong profile). Khi gắn mạng quảng cáo (AdinPlay, Google H5 Games Ads…) thì kiểm tra cờ này trước khi hiện quảng cáo. Đừng bán "Remove ads" cho khách thật trước khi game có quảng cáo.
+
+## Nạp tiền (Stripe)
+
+1. Tạo tài khoản stripe.com, lấy *Secret key* (`sk_test_…` khi thử, `sk_live_…` khi chạy thật) → `STRIPE_SECRET_KEY`.
+2. *Developers → Webhooks → Add endpoint*: `https://<tên-miền>/pay/webhook/stripe`, sự kiện `checkout.session.completed` → lấy *Signing secret* (`whsec_…`) → `STRIPE_WEBHOOK_SECRET`.
+3. Người chơi bấm gói ★ → trang thanh toán của Stripe (Visa, Mastercard, Apple Pay, Google Pay) → Stripe gọi webhook → server cộng ★ đúng một lần (đơn hàng lưu ở bảng `orders`), tab game đang mở thấy ★ ngay.
+4. Thử trên máy không cần Stripe: `PAYMENT_TEST=1` bật trang thanh toán giả (ghi rõ TEST MODE). **Không bao giờ bật trên server công khai.**
+
+## Chơi cùng bạn bè, clip, thông báo
+
+- **Mời bạn:** nút *👥 Invite friends* (menu, màn hình chết) tạo link `/r/<mã phòng>`; ai mở link sẽ vào đúng phòng đó (nếu phòng đầy hoặc đã đóng thì vào phòng khác và được báo).
+- **Thông báo giết liên tiếp:** Double kill, Triple kill, Rampage, Unstoppable (giết liên tiếp trong 6 giây), Killing spree / Dominating / Godlike / Legendary (5/10/20/30 mạng trong một đời), Giant slayer, Boss slayer, King of the sea (lên #1). Có chữ lớn, âm thanh, rung màn hình.
+- **Clip huy hoàng:** mỗi lần có thông báo trên, game tự giữ lại clip (tối đa 4 clip mỗi đời + clip lúc chết); màn hình chết có tab để chọn clip rồi Share / Save. Chọn khung **9:16 (TikTok)** ở menu để có video dọc 720×1280, có logo, tên, số vảy, số mạng hạ.
+- **Biển thức ăn:** cá từ 150 vảy trở lên chết thì nổ thành rất nhiều mảnh thức ăn bay xa (boss: ~400 mảnh), kèm hiệu ứng "FEEDING FRENZY!".
+- **Emote:** phím 1–9 hoặc thanh emote góc dưới trái; ngay sau khi hạ một con cá sẽ hiện bảng *Taunt them!* (HAHA, 😂, EZ, GG…) trong 4 giây.
+
 ## Database
 
 - Một file SQLite: `DATA_DIR/game.db` (kèm `game.db-wal`, `game.db-shm` khi đang chạy). Bảng `accounts` (sao, loài cá, tên, id Facebook / TikTok) và `runs` (mỗi lượt chơi: điểm cao nhất, số mạng hạ, thời gian sống, chết vì ai; giữ 50 lượt gần nhất mỗi người).

@@ -11,7 +11,7 @@ import { performance } from 'node:perf_hooks';
 import {
   World, WORLD, STYLES, TAU, clamp, sanitizeName,
   NET, MSG_SNAP, FISH_BYTES, TORP_BYTES, ADD_BYTES, MOVE_BYTES, GONE_BYTES, SNAP_HEADER,
-  qAng16, qAng8, qHue, qPos, qStamina,
+  qAng16, qAng8, qHue, qPos, qStamina, COS, COS_SLOTS, EMOTES,
 } from '../public/shared.js';
 
 const STEP = 1 / NET.TICK_HZ;
@@ -107,6 +107,10 @@ class Room {
     const w = this.world;
     const sorted = w.fish.filter(f => f.alive).sort((a, b) => b.scales - a.scales || b.progress - a.progress);
     const _rank = new Map(); sorted.forEach((f, i) => _rank.set(f, i + 1));
+    // a player just took #1 of the whole room
+    const top = sorted[0];
+    if (top && top !== this.king && top.isPlayer && !top.wasKing) { top.wasKing = true; w.tell(top, 'streak', { k: 'king' }); }
+    this.king = top;
     return {
       t: 'lb', n: sorted.length, h: w.humanCount(), _rank,
       top: sorted.slice(0, 10).map(f => [f.id, f.name, f.scales, f.level, f.isPlayer ? 1 : 0]),
@@ -132,7 +136,7 @@ class Room {
     if (me && !fishList.includes(me)) fishList.push(me);
     // names of fish this client hasn't seen yet
     const names = [];
-    for (const f of fishList) if (c.names.get(f.id) !== f) { c.names.set(f.id, f); names.push([f.id, f.name, f.isPlayer ? 1 : 0]); }
+    for (const f of fishList) if (c.names.get(f.id) !== f) { c.names.set(f.id, f); names.push(f.cos ? [f.id, f.name, f.isPlayer ? 1 : 0, f.cos] : [f.id, f.name, f.isPlayer ? 1 : 0]); }
     if (names.length) parts.push(JSON.stringify({ t: 'names', l: names }));
     // torpedoes in view
     const torps = [];
@@ -232,6 +236,12 @@ class Room {
         const name = sanitizeName(m.name);
         const hue = clamp(num(m.hue, 190), 0, 360), style = clamp(Math.floor(num(m.style, 0)), 0, STYLES.length - 1);
         const f = w.addHuman(name, hue, style);
+        // equipped cosmetics, already checked against the account by the main thread
+        if (m.cos && typeof m.cos === 'object') {
+          const cos = {};
+          for (const slot of COS_SLOTS) { const id = m.cos[slot]; if (typeof id === 'string' && COS[id] && COS[id].slot === slot) cos[slot] = id; }
+          if (Object.keys(cos).length) f.cos = cos;
+        }
         f.client = c; c.fish = f; c.lastFishId = f.id; c.spectate = null; c.joinedOnce = true;
         c.camX = f.x; c.camY = f.y;
         send(c, { t: 'joined', id: f.id });
@@ -249,6 +259,13 @@ class Room {
       }
       case 'view': c.hw = clamp(num(m.hw, c.hw), 300, 3600); c.hh = clamp(num(m.hh, c.hh), 300, 2400); break;
       case 'ping': send(c, { t: 'pong', c: num(m.c, 0) }); break;
+      case 'emote': {       // already checked against the account; at most one every 1.5 s
+        const f = c.fish, i = Math.floor(num(m.i, -1));
+        if (!f || !f.alive || !(i >= 0 && i < EMOTES.length) || w.time - (f.emoteT ?? -9) < 1.5) break;
+        f.emoteT = w.time;
+        w.fx('emote', f.x, f.y, { id: f.id, i });
+        break;
+      }
     }
   }
   stats() {

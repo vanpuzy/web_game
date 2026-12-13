@@ -89,11 +89,76 @@
   #hist table{width:100%;border-collapse:collapse}#hist td{padding:3px 4px;border-top:1px solid rgba(120,220,255,.1);color:#cfe6f2}
   #hist td.n{text-align:right;font-weight:700;color:#7fe7ff}#hist a{color:#8cf5ff}
   #replay{margin:0 0 8px}
-  #replayVid{width:100%;max-height:34vh;border-radius:12px;background:#000;border:1px solid rgba(120,220,255,.25)}
+  #replayVid{width:100%;max-height:38vh;object-fit:contain;border-radius:12px;background:#000;border:1px solid rgba(120,220,255,.25)}
   .shareRow{display:flex;gap:8px;flex-wrap:wrap}.shareRow .lbtn{flex:1}
   #shareMsg{min-height:16px;font-size:12px;color:#7dffb0;margin:4px 0 8px}
   .rec{display:flex;align-items:center;justify-content:center;gap:6px;margin:10px 0 0;font-size:12px;color:#9fc3d6;cursor:pointer}
   .rec input{width:auto;margin:0}
+  /* invite + store buttons, clip tabs, emote bar */
+  .invrow{display:flex;gap:8px;margin-top:10px}.invrow .lbtn{flex:1;padding:10px;font-size:14px}
+  #roomInfo{font-size:11.5px;color:#7fa9bf;margin-top:6px;letter-spacing:.5px}
+  .rec select{background:rgba(0,15,30,.7);color:#cfe6f2;border:1px solid rgba(120,220,255,.3);border-radius:8px;padding:3px 4px;font-size:12px}
+  #clipTabs{display:flex;gap:6px;flex-wrap:wrap;justify-content:center;margin:0 0 6px}#clipTabs .lbtn{padding:5px 9px;font-size:12px}
+  #starBal .plus{margin-left:4px;border:none;border-radius:50%;width:22px;height:22px;font-weight:900;cursor:pointer;background:#ffd76a;color:#3a2600;line-height:22px;padding:0}
+  .vipb{background:linear-gradient(90deg,#ffd76a,#ff9f3f);color:#3a1d00;font-size:11px;font-weight:900;padding:2px 7px;border-radius:8px;letter-spacing:1px}
+  #emoteBar{position:fixed;left:66px;bottom:12px;z-index:20;display:none;gap:6px}
+  #emoteBar button{position:relative;min-width:42px;padding:0 7px;height:42px;font-weight:900;border-radius:12px;border:1px solid rgba(120,220,255,.35);background:rgba(3,20,38,.72);font-size:20px;cursor:pointer;color:#fff;padding:0}
+  #emoteBar button small{position:absolute;right:3px;bottom:1px;font-size:9px;color:#9fc3d6}
+  #emoteBar button:active{transform:scale(.92)}
+  #tauntPop{position:fixed;left:50%;bottom:120px;z-index:21;transform:translate(-50%,30px) scale(.9);opacity:0;pointer-events:none;transition:transform .18s,opacity .18s;
+    display:flex;gap:8px;align-items:center;padding:8px 12px;border-radius:18px;background:rgba(3,20,38,.82);border:1px solid rgba(255,210,90,.5);box-shadow:0 8px 30px rgba(0,0,0,.45)}
+  #tauntPop.on{transform:translate(-50%,0) scale(1);opacity:1;pointer-events:auto}
+  #tauntPop .tp-t{font-weight:900;color:#ffd76a;font-size:13px;margin-right:4px;white-space:nowrap}
+  #tauntPop button{position:relative;min-width:52px;height:52px;padding:0 10px;border-radius:14px;border:1px solid rgba(255,255,255,.3);background:#fff;color:#e8364f;font-size:24px;font-weight:900;cursor:pointer}
+  #tauntPop button small{position:absolute;right:4px;bottom:2px;font-size:10px;color:#6b8799;font-weight:700}
+  #tauntPop button:active{transform:scale(.9)}
+  @media (pointer:coarse){#tauntPop{bottom:150px}}
+  /* store */
+  #store{z-index:15}
+  .stp{width:min(760px,96vw);text-align:left;position:relative}
+  .stx{position:absolute;top:12px;right:12px;width:36px;height:36px;border-radius:50%;border:1px solid rgba(120,220,255,.3);background:rgba(0,15,30,.6);color:#cfe6f2;font-size:16px;cursor:pointer}
+  .sth{font-size:22px;margin:0 0 12px;color:#e8f7ff}.sth span{font-size:17px;color:#ffd76a;margin-left:10px}
+  .sttabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:14px}
+  .sttabs button,.stslots button{flex:1;padding:9px 6px;border-radius:10px;border:1px solid rgba(120,220,255,.25);background:rgba(120,220,255,.08);color:#bfefff;font-weight:800;font-size:13px;cursor:pointer}
+  .sttabs button.on,.stslots button.on{background:rgba(120,220,255,.3);color:#fff;border-color:#bff6ff}
+  #stMsg{min-height:18px;margin-top:10px;font-size:13px;font-weight:700;text-align:center}#stMsg.good{color:#7dffb0}#stMsg.bad{color:#ffab8a}
+  .lbtn.buyb{background:linear-gradient(180deg,#ffe58a,#ffb21f);color:#3a2600}.lbtn:disabled{opacity:.45;cursor:not-allowed}
+  .stnote,.stfine{font-size:12.5px;color:#9fc3d6}.stwarn{font-size:13px;font-weight:800;color:#ffcf6a;background:rgba(255,200,60,.1);padding:6px 10px;border-radius:8px}
+  .packs{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
+  .pack{position:relative;background:rgba(0,20,40,.6);border:1px solid rgba(120,220,255,.2);border-radius:14px;padding:16px 10px 10px;text-align:center}
+  .pack.starter{border-color:#ffd76a;box-shadow:0 0 18px rgba(255,210,90,.25)}
+  .pack .tag{position:absolute;top:-9px;left:50%;transform:translateX(-50%);background:#ff8a3f;color:#fff;font-size:10px;font-weight:900;padding:2px 8px;border-radius:8px;white-space:nowrap}
+  .pk-name{font-weight:800;color:#cfe6f2;font-size:13px}.pk-st{font-size:22px;font-weight:900;color:#ffd76a;margin:6px 0}
+  .pk-note{font-size:11px;color:#9fc3d6;margin-bottom:6px}.pack .lbtn{width:100%;font-size:16px}
+  .prem{display:flex;flex-direction:column;gap:10px}
+  .pcard{display:flex;align-items:center;gap:12px;background:rgba(0,20,40,.6);border:1px solid rgba(120,220,255,.2);border-radius:14px;padding:12px}
+  .pcard.vip{border-color:#ffd76a}.pcard.gift{border-color:#7dffb0}.pcard.starter{border-color:#ff8a3f}
+  .pc-i{font-size:30px;width:44px;text-align:center}.pc-t{flex:1;color:#e8f7ff}.pc-t small{color:#9fc3d6}.pc-t small.good{color:#7dffb0}
+  .own{color:#7dffb0;font-weight:800;font-size:13px}.src{color:#ffcf6a;font-weight:800;font-size:13px}
+  .sshead{color:#e8f7ff;margin-bottom:10px}.sshead small{color:#9fc3d6;font-size:11.5px}
+  .sxp{height:10px;border-radius:6px;background:rgba(255,255,255,.1);margin:6px 0 4px;overflow:hidden}.sxp div{height:100%;background:linear-gradient(90deg,#3fd0ff,#7dffb0)}
+  .passbuy{display:flex;align-items:center;gap:10px;justify-content:space-between;background:rgba(255,200,60,.1);border:1px solid rgba(255,210,90,.35);border-radius:12px;padding:8px 12px;margin-bottom:10px;font-size:13px;color:#ffe7a8}
+  .strack{display:flex;gap:6px}.scols{display:flex;gap:6px;overflow-x:auto;padding-bottom:6px}
+  .slabels,.scol{display:flex;flex-direction:column;gap:6px;flex:none}.scol{width:74px}
+  .sn{height:18px;text-align:center;font-size:12px;font-weight:800;color:#7fa9bf}.scol.done .sn{color:#7dffb0}
+  .sl{height:74px;display:flex;align-items:center;font-size:12px;font-weight:800;color:#9fc3d6;width:58px}.sl.prem{color:#ffd76a}
+  .sc{height:74px;border-radius:10px;background:rgba(0,20,40,.6);border:1px solid rgba(120,220,255,.15);display:flex;flex-direction:column;align-items:center;justify-content:center;font-size:20px;color:#ffd76a;position:relative;text-align:center}
+  .sc small{font-size:10px;color:#cfe6f2;line-height:1.1;padding:0 2px}.sc i{font-style:normal;font-size:10px;font-weight:900;margin-top:2px}
+  .sc.empty{background:transparent;border-style:dashed;opacity:.3}
+  .sc.ready{border-color:#7dffb0;box-shadow:0 0 10px rgba(125,255,176,.35);cursor:pointer}.sc.ready i{color:#7dffb0}
+  .sc.got{opacity:.55}.sc.got i{color:#7dffb0}.sc.lock,.sc.need{opacity:.6}.sc.item{background:rgba(80,40,120,.45)}
+  .sty{display:grid;grid-template-columns:240px 1fr;gap:12px;align-items:start}.stright{min-width:0}
+  @media (max-width:620px){.sty{grid-template-columns:1fr}}
+  .stprev{background:radial-gradient(ellipse at center,rgba(30,90,140,.5),rgba(0,15,30,.6));border:1px solid rgba(120,220,255,.2);border-radius:14px;padding:8px;text-align:center}
+  .stprev canvas{position:static;display:block;width:100%;height:140px;cursor:default}
+  .stsel{min-height:36px;color:#e8f7ff;font-size:14px}.stsel small{display:block;color:#9fc3d6;font-size:11.5px}
+  .stact{margin-top:6px;min-height:34px}.stact .lbtn{width:100%}
+  .stslots{display:flex;gap:5px;flex-wrap:wrap;margin-bottom:10px}.stslots button{flex:1 1 30%;font-size:12px;padding:7px 4px}
+  .stgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(98px,1fr));gap:8px;max-height:46vh;overflow-y:auto}
+  .ci{background:rgba(0,20,40,.6);border:1px solid rgba(120,220,255,.18);border-radius:12px;padding:8px 4px;text-align:center;cursor:pointer;transition:transform .1s}
+  .ci:hover{transform:translateY(-2px)}.ci.sel{border-color:#bff6ff;box-shadow:0 0 12px rgba(120,230,255,.35)}.ci.on{border-color:#7dffb0}
+  .cic{font-size:28px;line-height:1.2}.cin{font-size:11.5px;font-weight:700;color:#cfe6f2;margin:2px 0}
+  .ci em{font-style:normal;font-size:11px;font-weight:800;color:#ffd76a}.ci em.ok{color:#9fe8ff}.ci em.eq{color:#7dffb0}.ci em.sp{color:#ffb36b;font-size:10px}
   #net{position:fixed;left:50%;top:12px;transform:translateX(-50%);z-index:30;display:none;padding:8px 16px;border-radius:12px;font-size:13px;font-weight:700;
     background:rgba(60,20,10,.85);border:1px solid rgba(255,150,120,.45);color:#ffd9c9}
 </style>
@@ -115,11 +180,18 @@
     <div class="styles" id="styles"></div>
     <div id="shopMsg"></div>
     <button class="btn" id="playBtn">PLAY</button>
-    <label class="rec"><input type="checkbox" id="recToggle"> 🎬 Record my last seconds (to share a replay when I die)</label>
+    <div class="invrow">
+      <button class="lbtn ghost" id="inviteBtn">👥 Invite friends</button>
+      <button class="lbtn buyb" id="storeBtn">🛒 Store</button>
+    </div>
+    <div id="roomInfo"></div>
+    <label class="rec"><input type="checkbox" id="recToggle"> 🎬 Record clips (best moments + last seconds)
+      <select id="recFmt" aria-label="Clip shape"><option value="wide">Wide</option><option value="tall">9:16 (TikTok)</option></select></label>
     <div class="tips">
       🐟 Eat <b>plankton</b> to grow. ~5 plankton = <b>+1 Scale</b> (more as you grow). Gold plankton swirl in the whirlpool.<br>
       🗡️ Spear the <b>glowing belly</b> of other fish. Bigger fish: you steal your scales' worth. Smaller fish: they're done.<br>
-      ⭐ Every life earns <b>stars</b> (size, kills, time survived). Spend them to unlock new fish.<br>
+      ⭐ Every life earns <b>stars</b> (size, kills, time survived). Spend them on new fish, styles, VIP and the season pass.<br>
+      😀 Keys <b>1–9</b> send emotes. Chain kills for <b>Double kill, Rampage, Boss slayer</b>: your best moments are clipped automatically.<br>
       🚀 Swim over a <b>torpedo</b> with value ≤ your scales to tow it. <b>Right-click / Space</b> fires it.<br>
       💨 <b>Hold left mouse / Shift</b> to boost (up to 10 s, recharges in 5 s): it burns your own scales, so eat first. Keep your own belly away from spears.
     </div>
@@ -136,6 +208,7 @@
       <div class="stat"><div class="v" id="stExtract">0</div><div class="l">Scales Extracted</div></div>
     </div>
     <div id="deathStars"></div>
+    <div id="clipTabs"></div>
     <div id="replay" class="hidden"><video id="replayVid" muted loop playsinline autoplay></video></div>
     <div class="shareRow">
       <button class="lbtn ghost" id="shareBtn">📤 Share</button>
@@ -144,6 +217,7 @@
       <button class="lbtn facebook" id="fbBtn">Facebook</button>
     </div>
     <div id="shareMsg"></div>
+    <button class="lbtn ghost" id="inviteBtn2" style="width:100%;margin-bottom:12px">👥 Invite friends to this room</button>
     <button class="btn" id="againBtn">PLAY AGAIN</button>
     <button class="btn alt" id="menuBtn">Change name / skin</button>
   </div>
@@ -151,12 +225,14 @@
 
 <div id="net"></div>
 <div id="muteBtn" class="sndBtn" role="button" aria-label="Toggle sound"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="spk" d="M4 9h4l5-4v14l-5-4H4z"/><path class="wave" d="M16 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12"/><path class="cross" d="M16.5 9.5l5 5M21.5 9.5l-5 5"/></svg></div>
+<div id="emoteBar"></div>
+<div id="tauntPop"></div>
 <div id="touchUI">
   <div class="tbtn" id="btnDash">BOOST</div>
   <div class="tbtn" id="btnFire">FIRE</div>
 </div>
 
 
-<script type="module" src="client.js"></script>
+<script type="module" src="/client.js"></script>
 </body>
 </html>

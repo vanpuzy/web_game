@@ -10,7 +10,10 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
-import { STYLES, SPECIES_PRICE, FREE_SPECIES } from '../public/shared.js';
+import {
+  STYLES, SPECIES_PRICE, FREE_SPECIES, COS, COS_SLOTS, FREE_COSMETICS, PREMIUM_PRICE, VIP_DAYS, STAR_PACKS,
+  monthIndex, vipItemFor, seasonNumber, seasonEnds, seasonReward, SEASON_TIERS, SEASON_XP_PER_TIER,
+} from '../public/shared.js';
 
 const DATA_DIR = process.env.DATA_DIR || path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'data');
 fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -26,6 +29,12 @@ db.exec(`
     secs INTEGER, stars INTEGER, how TEXT, by_name TEXT);
   CREATE INDEX IF NOT EXISTS runs_by_account ON runs (account_id, at DESC);
 `);
+// columns added after the first release
+const cols = new Set(db.prepare('PRAGMA table_info(accounts)').all().map(c => c.name));
+if (!cols.has('extra')) db.exec('ALTER TABLE accounts ADD COLUMN extra TEXT');   // JSON: cosmetics, loadout, VIP, season pass...
+db.exec(`CREATE TABLE IF NOT EXISTS orders (
+  id TEXT PRIMARY KEY, account_id TEXT NOT NULL, pack TEXT NOT NULL, usd_cents INTEGER NOT NULL, stars INTEGER NOT NULL,
+  status TEXT NOT NULL, provider TEXT NOT NULL, ref TEXT, created INTEGER NOT NULL, paid INTEGER)`);
 const RUNS_KEPT = 50;      // per account
 
 const q = {
@@ -33,10 +42,14 @@ const q = {
   byId: db.prepare('SELECT * FROM accounts WHERE id = ?'),
   byFb: db.prepare('SELECT * FROM accounts WHERE fb_id = ?'),
   byTt: db.prepare('SELECT * FROM accounts WHERE tt_id = ?'),
-  upsert: db.prepare(`INSERT INTO accounts (id, token, stars, earned, owned, name, fb_id, tt_id, created, seen)
-    VALUES (:id, :token, :stars, :earned, :owned, :name, :fb, :tt, :created, :seen)
+  upsert: db.prepare(`INSERT INTO accounts (id, token, stars, earned, owned, name, fb_id, tt_id, created, seen, extra)
+    VALUES (:id, :token, :stars, :earned, :owned, :name, :fb, :tt, :created, :seen, :extra)
     ON CONFLICT(id) DO UPDATE SET token = :token, stars = :stars, earned = :earned, owned = :owned, name = :name,
-      fb_id = :fb, tt_id = :tt, seen = :seen`),
+      fb_id = :fb, tt_id = :tt, seen = :seen, extra = :extra`),
+  addOrder: db.prepare('INSERT INTO orders (id, account_id, pack, usd_cents, stars, status, provider, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'),
+  order: db.prepare('SELECT * FROM orders WHERE id = ?'),
+  payOrder: db.prepare("UPDATE orders SET status = 'paid', paid = ?, ref = ? WHERE id = ? AND status = 'pending'"),
+  setOrderRef: db.prepare('UPDATE orders SET ref = ? WHERE id = ?'),
   del: db.prepare('DELETE FROM accounts WHERE id = ?'),
   moveRuns: db.prepare('UPDATE runs SET account_id = ? WHERE account_id = ?'),
   addRun: db.prepare(`INSERT INTO runs (rid, account_id, at, name, style, peak, kills, secs, stars, how, by_name)
@@ -59,14 +72,25 @@ function fromRow(r) {
   const cached = cache.get(r.token); if (cached) return cached;
   const a = { id: r.id, token: r.token, stars: r.stars, earned: r.earned, owned: new Set(JSON.parse(r.owned)), name: r.name || '',
     fb: r.fb_id || null, tt: r.tt_id || null, created: r.created, seen: r.seen, saved: true };
+  readExtra(a, r.extra);
   cache.set(a.token, a);
   return a;
 }
-function worthSaving(a) { return a.saved || a.stars > 0 || a.earned > 0 || a.owned.size > FREE_SPECIES.length || a.fb || a.tt; }
+// cosmetics, loadout, VIP, season pass, starter pack: one JSON column
+function readExtra(a, json) {
+  let x = {}; try { x = json ? JSON.parse(json) : {}; } catch { x = {}; }
+  a.cos = new Set([...FREE_COSMETICS, ...(x.cos || [])].filter(id => COS[id]));
+  a.load = {}; for (const k of COS_SLOTS) if (x.load && COS[x.load[k]] && a.cos.has(x.load[k])) a.load[k] = x.load[k];
+  a.noAds = !!x.noAds; a.vipUntil = x.vipUntil || 0; a.vipClaimed = x.vipClaimed || 0; a.starter = !!x.starter;
+  a.season = x.season && x.season.m ? x.season : null;
+}
+const writeExtra = a => JSON.stringify({ cos: [...a.cos].filter(id => !FREE_COSMETICS.includes(id)), load: a.load, noAds: a.noAds,
+  vipUntil: a.vipUntil, vipClaimed: a.vipClaimed, starter: a.starter, season: a.season });
+function worthSaving(a) { return a.saved || a.stars > 0 || a.earned > 0 || a.owned.size > FREE_SPECIES.length || a.fb || a.tt || a.cos.size > FREE_COSMETICS.length; }
 function save(a) {
   if (!worthSaving(a)) return;
   q.upsert.run({ id: a.id, token: a.token, stars: a.stars, earned: a.earned, owned: JSON.stringify([...a.owned]), name: a.name || null,
-    fb: a.fb, tt: a.tt, created: a.created, seen: a.seen });
+    fb: a.fb, tt: a.tt, created: a.created, seen: a.seen, extra: writeExtra(a) });
   a.saved = true;
 }
 export function flush() { /* every change is written right away; kept for callers */ }
@@ -77,7 +101,7 @@ export function flush() { /* every change is written right away; kept for caller
   if (!fs.existsSync(old) || q.count.get().n > 0) return;
   try {
     const list = JSON.parse(fs.readFileSync(old, 'utf8'));
-    for (const a of list) save({ ...a, owned: new Set(a.owned), name: '', fb: null, tt: null, saved: true });
+    for (const a of list) { const b = { ...a, owned: new Set(a.owned), name: '', fb: null, tt: null, saved: true }; readExtra(b, null); save(b); }
     fs.renameSync(old, old + '.imported');
     console.log(`accounts: imported ${list.length} from accounts.json`);
   } catch (e) { console.error('accounts: import failed', e.message); }
@@ -92,6 +116,7 @@ export function getOrCreate(token) {
   }
   const a = { id: newId(), token: newToken(), stars: 0, earned: 0, owned: new Set(FREE_SPECIES), name: '', fb: null, tt: null,
     created: Date.now(), seen: Date.now(), saved: false };
+  readExtra(a, null);
   while (q.byId.get(a.id)) a.id = newId();
   cache.set(a.token, a);
   return a;
@@ -110,6 +135,8 @@ export function profile(a) {
     best: best ? { rid: best.rid, peak: best.peak, kills: best.kills, secs: best.secs, at: best.at } : null,
     games: st.games, kills: st.kills,
     runs: a.saved ? q.recent.all(a.id).map(r => ({ rid: r.rid, at: r.at, style: r.style, peak: r.peak, kills: r.kills, secs: r.secs, stars: r.stars, how: r.how, by: r.by_name })) : [],
+    cos: [...a.cos], load: a.load, noAds: a.noAds || vipActive(a), vipUntil: a.vipUntil, vipGift: vipGift(a), starter: a.starter,
+    season: seasonState(a), now: Date.now(),
   };
 }
 
@@ -165,6 +192,11 @@ export function linkIdentity(a, provider, ext, displayName) {
     if (a) {
       owner.stars += a.stars; owner.earned += a.earned;
       for (const s of a.owned) owner.owned.add(s);
+      for (const c of a.cos) owner.cos.add(c);
+      owner.noAds = owner.noAds || a.noAds; owner.starter = owner.starter || a.starter;
+      owner.vipUntil = Math.max(owner.vipUntil, a.vipUntil);
+      if (a.season && (!owner.season || owner.season.m < a.season.m)) owner.season = a.season;
+      else if (a.season && owner.season.m === a.season.m) { owner.season.xp += a.season.xp; owner.season.prem = owner.season.prem || a.season.prem; }
       if (a.saved) { q.moveRuns.run(owner.id, a.id); q.del.run(a.id); }
       cache.delete(a.token);
       a.stars = 0; a.earned = 0; a.saved = false;
@@ -176,6 +208,116 @@ export function linkIdentity(a, provider, ext, displayName) {
   }
   a[col] = ext;
   if (!a.name && displayName) a.name = displayName;
+  a.saved = true; save(a);
+  return a;
+}
+
+/* ---------------- store: cosmetics, VIP, season pass (all paid with ★) ---------------- */
+export const vipActive = a => !!a && a.vipUntil > Date.now();
+// this month's VIP item, if the account is VIP and hasn't taken it yet
+function vipGift(a) {
+  const m = monthIndex(), id = vipItemFor(m);
+  return vipActive(a) && a.vipClaimed !== m && !a.cos.has(id) ? id : null;
+}
+function season(a) {
+  const m = monthIndex();
+  if (!a.season || a.season.m !== m) a.season = { m, xp: 0, prem: false, cf: [], cp: [] };
+  return a.season;
+}
+function seasonState(a) {
+  const s = season(a), tier = Math.min(SEASON_TIERS, Math.floor(s.xp / SEASON_XP_PER_TIER));
+  return { m: s.m, n: seasonNumber(s.m), ends: seasonEnds(s.m), xp: s.xp, tier, prem: s.prem, cf: s.cf, cp: s.cp };
+}
+// ★ for one finished life: VIP adds 50%; season XP counts the ★ before the bonus
+export function rewardRun(a, base, vipBonus) {
+  if (!a || !(base > 0)) return { stars: 0, bonus: 0 };
+  const bonus = vipActive(a) ? Math.floor(base * vipBonus) : 0;
+  season(a).xp += base;
+  a.stars += base + bonus; a.earned += base + bonus; save(a);
+  return { stars: base + bonus, bonus };
+}
+// buy with ★: 'cos:<id>' | 'noAds' | 'vip' | 'pass'. Returns an error code or null.
+export function storeBuy(a, item) {
+  if (!a) return 'no-account';
+  item = String(item || '');
+  let price, apply;
+  if (item.startsWith('cos:')) {
+    const c = COS[item.slice(4)];
+    if (!c || c.src || !(c.price > 0)) return 'not-for-sale';
+    if (a.cos.has(c.id)) return 'owned';
+    price = c.price; apply = () => a.cos.add(c.id);
+  } else if (item === 'noAds') {
+    if (a.noAds) return 'owned';
+    price = PREMIUM_PRICE.noAds; apply = () => { a.noAds = true; };
+  } else if (item === 'vip') {
+    price = PREMIUM_PRICE.vip; apply = () => { a.vipUntil = Math.max(Date.now(), a.vipUntil) + VIP_DAYS * 86400000; };
+  } else if (item === 'pass') {
+    if (season(a).prem) return 'owned';
+    price = PREMIUM_PRICE.pass; apply = () => { season(a).prem = true; };
+  } else return 'not-for-sale';
+  if (a.stars < price) return 'not-enough-stars';
+  a.stars -= price; apply(); a.saved = true; save(a);
+  return null;
+}
+export function equip(a, slot, id) {
+  if (!a || !COS_SLOTS.includes(slot)) return 'bad-slot';
+  if (!id) { delete a.load[slot]; save(a); return null; }
+  const c = COS[id];
+  if (!c || c.slot !== slot) return 'bad-item';
+  if (!a.cos.has(id)) return 'not-owned';
+  a.load[slot] = id; save(a);
+  return null;
+}
+export function claimVip(a) {
+  const id = a && vipGift(a); if (!id) return 'nothing';
+  a.cos.add(id); a.vipClaimed = monthIndex(); save(a);
+  return null;
+}
+// claim one season tier on the free or premium track
+export function claimPass(a, tier, premium) {
+  if (!a) return 'no-account';
+  const s = season(a); tier = Math.floor(Number(tier));
+  if (!(tier >= 1 && tier <= SEASON_TIERS)) return 'bad-tier';
+  if (Math.floor(s.xp / SEASON_XP_PER_TIER) < tier) return 'locked';
+  if (premium && !s.prem) return 'need-pass';
+  const list = premium ? s.cp : s.cf;
+  if (list.includes(tier)) return 'claimed';
+  const r = seasonReward(s.m, tier, premium); if (!r) return 'nothing';
+  if (r.stars) { a.stars += r.stars; a.earned += r.stars; }
+  if (r.cos) a.cos.add(r.cos);
+  list.push(tier); a.saved = true; save(a);
+  return null;
+}
+// the parts of an account a room needs: its equipped cosmetics (only what it owns)
+export function loadout(a) {
+  const l = {}; if (!a) return l;
+  for (const k of COS_SLOTS) if (a.load[k] && a.cos.has(a.load[k])) l[k] = a.load[k];
+  return l;
+}
+export const ownsEmote = (a, i) => !!a && a.cos.has('emote_' + i);
+
+/* ---------------- orders: real money -> ★ (see payments.js) ---------------- */
+export function createOrder(a, packId, provider) {
+  const pack = STAR_PACKS.find(p => p.id === packId);
+  if (!a || !pack) return { err: 'bad-pack' };
+  if (pack.once && a.starter) return { err: 'once' };
+  a.saved = true; save(a);
+  const id = 'o_' + crypto.randomBytes(9).toString('base64url');
+  q.addOrder.run(id, a.id, pack.id, Math.round(pack.usd * 100), pack.stars, 'pending', provider, Date.now());
+  return { id, pack };
+}
+export const getOrder = id => (typeof id === 'string' && id.length < 40 ? q.order.get(id) || null : null);
+export const setOrderRef = (id, ref) => q.setOrderRef.run(String(ref), id);
+// mark an order paid and give its contents; safe to call twice (only the first call gives anything)
+export function fulfilOrder(id, ref) {
+  const o = getOrder(id); if (!o) return null;
+  if (q.payOrder.run(Date.now(), String(ref || ''), id).changes !== 1) return null;   // already paid
+  const a = findById(o.account_id); if (!a) return null;
+  const pack = STAR_PACKS.find(p => p.id === o.pack) || { stars: o.stars };
+  a.stars += o.stars; a.earned += o.stars;
+  if (pack.once) a.starter = true;
+  if (pack.vipDays) a.vipUntil = Math.max(Date.now(), a.vipUntil) + pack.vipDays * 86400000;
+  if (pack.cos) a.cos.add(pack.cos);
   a.saved = true; save(a);
   return a;
 }

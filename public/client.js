@@ -1,7 +1,9 @@
 // Spearfish.io browser client: renders the server's world, sends controls, plays sounds. No game rules here.
 
 import * as SH from './shared.js';
-const {
+import { drawHat, spearLook, nameColor, trailParticle, killBurst, drawShapeParticle } from './cosmetics.js';
+import { Store } from './store.js';
+const { EMOTES, TAUNTS, COS,
   ITEM_ID, TAU, rand, randi, clamp, lerp, pick, angDiff, dist2, segPointDist2, segSegDist2, WORLD, AREA_K, SCALE_PER, NIBBLE_PCT, SPECIES_PRICE, SPECIES_TIER, FREE_SPECIES, BOOST_FLOOR, BOOST_MULT, BOOST_TIME, BOOST_RECHARGE, BOOST_RESUME, boostBurn, boostSizeK, swimSizeK, scaleCost, PLANKTON_TARGET, RICH_CHANCE, FOOD_MULT, DROP_PIECES, DROP_TTL_BOOST, DROP_HARD, DROP_CAP, QUALITY, TORPEDO_TARGET, MAX_FISH, GENIUS_BOT_CHANCE, DUMB_BOT_CHANCE, BOT_COUNT, TORPEDO_SPEED, TORPEDO_RANGE, TORPEDO_LIFE, TORPEDO_VALUES, PLANKTON_HUES, STYLES, TAILS, PALETTES, SNOUT, levelOf, levelMin, levelHue, BASE_SPEED, fishTurn, fishKB, compact, SKIN_HUES, BOT_NAMES, SpatialHash, Plankton, ScaleOrb, Rock, Torpedo, BODY_CIRCLES, makeHB, computeHB, fishRadius, torpedoRadius, Fish, BotController, World, NET, MSG_SNAP, FISH_BYTES, TORP_BYTES, ADD_BYTES, MOVE_BYTES, GONE_BYTES, SNAP_HEADER, qAng16, dqAng16, qAng8, dqAng8, qHue, dqHue, qPos, sanitizeName,
 } = SH;
 
@@ -146,6 +148,9 @@ class Particle {
       ctx.strokeStyle = `hsl(${this.h},${this.s}%,${this.l}%)`;
       ctx.lineWidth = Math.max(0.5, 6 * a);
       ctx.beginPath(); ctx.arc(this.x, this.y, Math.max(0.1, this.size), 0, TAU); ctx.stroke();
+    } else if (this.type === 'heart' || this.type === 'star' || this.type === 'coin') {
+      ctx.globalAlpha = a;
+      drawShapeParticle(ctx, this.type, this.x, this.y, this.size, `hsl(${this.h},${this.s}%,${this.l}%)`);
     } else { // bubble
       ctx.globalAlpha = a * 0.55;
       ctx.strokeStyle = `hsl(${this.h},${this.s}%,${this.l}%)`;
@@ -198,6 +203,7 @@ class Input {
       if (e.key === 'Shift') this.dashKey = true;
       if (e.code === 'KeyF') game.perf.showFps = !game.perf.showFps;   // FPS / quality readout
       if (e.code === 'KeyM') game.toggleMute();
+      if (/^Digit[1-9]$/.test(e.code) && game.state === 'playing') game.sendEmote(+e.code.slice(5) - 1);
       if (e.code === 'Enter' && game.state !== 'playing') game.start();
     });
     window.addEventListener('keyup', e => { if (e.key === 'Shift') this.dashKey = false; });
@@ -442,6 +448,12 @@ class Sound {
       case 'deny': if (!this.ok(name, 0.35)) return; this.pluck(noteHz(-17), 0.18, 0.13 * v, pan); this.pluck(noteHz(-18), 0.2, 0.11 * v, pan, 0.09); break;   // dull double knock
       case 'blocked': if (!this.ok(name, 0.12)) return; this.tone(1318, 1300, 0.4, 'sine', 0.09 * v, pan); this.tone(1975, 0, 0.25, 'sine', 0.05 * v, pan); break;
       case 'click': this.bubble(600, 0.07, 0.1 * v, pan); break;
+      case 'streak': [0, 4, 7, 12, 16].forEach((s, i) => this.pluck(noteHz(s + 5), 0.5, 0.13 * v, pan, i * 0.05)); this.tone(110, 55, 0.5, 'sine', 0.35 * v, pan); break;
+      case 'streak2': [0, 4, 7, 12, 16, 19, 24].forEach((s, i) => this.pluck(noteHz(s + 7), 0.6, 0.14 * v, pan, i * 0.045)); this.tone(90, 45, 0.7, 'sine', 0.45 * v, pan); this.bubbles(12, 500, 1100, 0.07 * v, pan, 0.6, 0.2); break;
+      case 'boss':
+        this.tone(70, 30, 1.2, 'sine', 0.6 * v, pan, 0, 0.005); this.noise(1.2, 'lowpass', 500, 60, 0.4 * v, pan, 0.8);
+        [0, 7, 12, 16, 19, 24, 28].forEach((s, i) => this.pluck(noteHz(s), 0.8, 0.15 * v, pan, 0.25 + i * 0.07)); this.bubbles(24, 300, 1200, 0.09 * v, pan, 1.2, 0.3); break;
+      case 'feast': this.tone(160, 60, 0.6, 'sine', 0.3 * v, pan); this.bubbles(30, 200, 900, 0.1 * v, pan, 1.2, 0.05); break;
     }
   }
 }
@@ -501,10 +513,15 @@ class ReplayRecorder {
     this.cv = document.createElement('canvas'); this.cx = this.cv.getContext('2d');
     this.mime = ReplayRecorder.mime(); this.recs = []; this.on = false; this.lastFrame = 0;
   }
-  start(src) {
+  // fmt: 'wide' (the screen's shape, 960 px wide) or 'tall' (720 x 1280, 9:16 for TikTok / Reels / Shorts)
+  start(src, fmt = 'wide') {
     this.stop();
-    const k = Math.min(1, REC_W / Math.max(1, src.width));
-    this.cv.width = Math.max(2, Math.round(src.width * k / 2) * 2); this.cv.height = Math.max(2, Math.round(src.height * k / 2) * 2);
+    this.fmt = fmt;
+    if (fmt === 'tall') { this.cv.width = 720; this.cv.height = 1280; }
+    else {
+      const k = Math.min(1, REC_W / Math.max(1, src.width));
+      this.cv.width = Math.max(2, Math.round(src.width * k / 2) * 2); this.cv.height = Math.max(2, Math.round(src.height * k / 2) * 2);
+    }
     this.on = true; this.frame(src, performance.now(), true);
     try {
       this.stream = this.cv.captureStream(REC_FPS);
@@ -526,16 +543,51 @@ class ReplayRecorder {
     try { r.mr.stop(); } catch (e) { /* ignore */ }
     const i = this.recs.indexOf(r); if (i >= 0) this.recs[i] = this.seg();
   }
-  // copy the game canvas (throttled to REC_FPS) and stamp the watermark
-  frame(src, now, force) {
+  // copy the game canvas (throttled to REC_FPS), then the overlay: logo, player name, scales, kills, rank
+  frame(src, now, force, info) {
     if (!this.on || (!force && now - this.lastFrame < 1000 / REC_FPS - 2)) return;
     this.lastFrame = now;
+    if (info) this.info = info;
     const c = this.cx, w = this.cv.width, h = this.cv.height;
-    c.drawImage(src, 0, 0, w, h);
-    c.font = `900 ${Math.round(h * 0.035)}px "Segoe UI",system-ui,sans-serif`;
-    c.textAlign = 'right'; c.textBaseline = 'bottom';
-    c.fillStyle = 'rgba(0,0,0,.45)'; c.fillText('Spearfish.io', w - 10, h - 8);
-    c.fillStyle = 'rgba(140,240,255,.9)'; c.fillText('Spearfish.io', w - 12, h - 10);
+    if (this.fmt === 'tall') {     // centre crop to 9:16 (the camera keeps the player in the middle)
+      let sw = Math.min(src.width, src.height * 9 / 16), sh = sw * 16 / 9;
+      if (sh > src.height) { sh = src.height; sw = sh * 9 / 16; }
+      c.drawImage(src, (src.width - sw) / 2, (src.height - sh) / 2, sw, sh, 0, 0, w, h);
+    } else c.drawImage(src, 0, 0, w, h);
+    const tall = this.fmt === 'tall', u = tall ? w / 720 : h / 540, ii = this.info || {};
+    c.textBaseline = 'middle';
+    if (tall) {
+      let g = c.createLinearGradient(0, 0, 0, 150 * u); g.addColorStop(0, 'rgba(1,10,24,.85)'); g.addColorStop(1, 'rgba(1,10,24,0)');
+      c.fillStyle = g; c.fillRect(0, 0, w, 150 * u);
+      g = c.createLinearGradient(0, h - 230 * u, 0, h); g.addColorStop(0, 'rgba(1,10,24,0)'); g.addColorStop(1, 'rgba(1,10,24,.9)');
+      c.fillStyle = g; c.fillRect(0, h - 230 * u, w, 230 * u);
+      c.textAlign = 'center';
+      c.font = `900 ${52 * u}px "Segoe UI",system-ui,sans-serif`; c.fillStyle = '#7fe7ff'; c.fillText('SPEARFISH.IO', w / 2, 62 * u);
+      c.font = `700 ${22 * u}px "Segoe UI",system-ui,sans-serif`; c.fillStyle = '#ffb36b'; c.fillText('play free in your browser', w / 2, 104 * u);
+      if (ii.name) {
+        c.font = `900 ${46 * u}px "Segoe UI",system-ui,sans-serif`; c.fillStyle = '#ffffff'; c.fillText(ii.name, w / 2, h - 140 * u);
+        c.font = `800 ${32 * u}px "Segoe UI",system-ui,sans-serif`; c.fillStyle = '#ffd76a';
+        c.fillText(`⚖ ${ii.scales || 0} scales   ⚔ ${ii.kills || 0} kills${ii.rank ? `   #${ii.rank}` : ''}`, w / 2, h - 82 * u);
+      }
+    } else {
+      if (ii.name) {
+        c.textAlign = 'left'; c.font = `800 ${16 * u}px "Segoe UI",system-ui,sans-serif`;
+        const t = `${ii.name} · ⚖ ${ii.scales || 0} · ⚔ ${ii.kills || 0}${ii.rank ? ` · #${ii.rank}` : ''}`;
+        const tw = c.measureText(t).width;
+        c.fillStyle = 'rgba(1,10,24,.65)'; c.fillRect(10 * u, h - 40 * u, tw + 20 * u, 30 * u);
+        c.fillStyle = '#ffffff'; c.fillText(t, 20 * u, h - 25 * u);
+      }
+      c.textAlign = 'right'; c.font = `900 ${Math.round(h * 0.035)}px "Segoe UI",system-ui,sans-serif`;
+      c.fillStyle = 'rgba(0,0,0,.45)'; c.fillText('Spearfish.io', w - 10, h - 20 * u);
+      c.fillStyle = 'rgba(140,240,255,.9)'; c.fillText('Spearfish.io', w - 12, h - 22 * u);
+    }
+  }
+  // a highlight: hand back the longest running segment and keep recording (that slot restarts)
+  grab() {
+    if (!this.on) return Promise.resolve(null);
+    const best = this.recs.filter(Boolean).sort((a, b) => a.t0 - b.t0)[0];
+    if (!best || performance.now() - best.t0 < 1500) return Promise.resolve(null);
+    return new Promise(res => { best.keep = res; clearTimeout(best.timer); this.roll(best); });
   }
   // stop and hand back the longest recent segment (resolves null if there is none)
   finish() {
@@ -563,6 +615,20 @@ class ReplayRecorder {
   }
 }
 const PROVIDER_NAME = { facebook: 'Facebook', tiktok: 'TikTok' };
+// kill-streak announcements: [title, subtitle(e), hue, highlight rank (bigger = better clip), sound]
+const STREAKS = {
+  double: ['DOUBLE KILL!', () => 'Two in a row', 45, 1, 'streak'],
+  triple: ['TRIPLE KILL!', () => 'Three in a row', 30, 2, 'streak2'],
+  rampage: ['RAMPAGE!', () => 'Four in a row', 12, 3, 'streak2'],
+  unstoppable: ['UNSTOPPABLE!', e => `${e.n} kills in a row`, 330, 4, 'streak2'],
+  spree: ['KILLING SPREE!', () => '5 kills this life', 50, 1, 'streak'],
+  dominating: ['DOMINATING!', () => '10 kills this life', 280, 2, 'streak2'],
+  godlike: ['GODLIKE!', () => '20 kills this life', 300, 3, 'streak2'],
+  legendary: ['LEGENDARY!', () => '30 kills this life', 320, 4, 'streak2'],
+  giant: ['GIANT SLAYER!', e => `${e.v} was twice your size`, 20, 2, 'streak2'],
+  boss: ['BOSS SLAYER!', e => `You took down ${e.v}`, 48, 5, 'boss'],
+  king: ['KING OF THE SEA!', () => 'You are #1 in this ocean', 48, 4, 'streak2'],
+};
 const escHTML = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
 /* =====================================================================
@@ -593,7 +659,14 @@ class Game {
     this.input = new Input(this);
     this.rec = ReplayRecorder.supported() ? new ReplayRecorder() : null;
     try { this.recOn = !!this.rec && localStorage.getItem('spearfish_rec') !== '0'; } catch (e) { this.recOn = !!this.rec; }
+    try { this.recFmt = localStorage.getItem('spearfish_recfmt') === 'tall' ? 'tall' : 'wide'; } catch (e) { this.recFmt = 'wide'; }
+    this.clips = []; this.clipSel = -1; this.myKills = 0;
+    // invite link /r/<code>: join that room (the address bar goes back to / so a refresh doesn't stick to it)
+    const inv = location.pathname.match(/^\/r\/([A-Za-z0-9]{3,12})$/);
+    this.roomCode = inv ? inv[1].toUpperCase() : null; this.invited = !!inv;
+    if (inv) try { history.replaceState(null, '', '/' + location.search + location.hash); } catch (e) { /* ignore */ }
     this.readLoginReturn();
+    this.store = new Store(this);
     this.setupUI();
     this.connect();
     this.last = performance.now();
@@ -603,7 +676,7 @@ class Game {
   /* ---------- networking ---------- */
   connect() {
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = this.ws = new WebSocket(`${proto}//${location.host}/ws`);
+    const ws = this.ws = new WebSocket(`${proto}//${location.host}/ws${this.roomCode ? '?r=' + this.roomCode : ''}`);
     ws.binaryType = 'arraybuffer';
     this.setNet('Connecting…');
     ws.onopen = () => {
@@ -637,12 +710,26 @@ class Game {
       case 'joined':
         this.myId = m.id; this.state = 'playing'; this.deathTimer = -1; this.death = null;
         this.input.firePressed = false;
-        this.setReplay(null); this.lastRid = null; this.updateShareUI();
-        if (this.rec && this.recOn) this.rec.start(this.canvas);
+        this.resetClips(); this.lastRid = null; this.myKills = 0; this.updateShareUI();
+        if (this.rec && this.recOn) this.rec.start(this.canvas, this.recFmt);
         this.showBanner('DIVE IN!', 'Spear bellies, tow torpedoes, grow huge', 195);
         this.showTouchUI(this.input.touchMode);
         break;
-      case 'names': for (const [id, name, human] of m.l) { this.names.set(id, { name, human: !!human }); const f = this.fishMap.get(id); if (f) { f.name = name; f.human = !!human; } } break;
+      case 'names':
+        for (const [id, name, human, cos] of m.l) {
+          this.names.set(id, { name, human: !!human, cos: cos || null });
+          const f = this.fishMap.get(id); if (f) { f.name = name; f.human = !!human; f.cos = cos || null; }
+        }
+        break;
+      case 'room':
+        this.roomCode = m.code;
+        if (m.want && !m.ok && this.invited) this.shopMsg('That room is full or closed, so you are in a new one. Invite your friends again!', false);
+        else if (m.want && m.ok && this.invited) this.shopMsg('You joined your friend\'s room 🎉', true);
+        this.invited = false;
+        this.updateRoomInfo(m.players);
+        break;
+      case 'storeRes': this.store.onResult(m); break;
+      case 'checkoutRes': this.store.onCheckout(m); break;
       case 'ev': for (const e of m.e) this.onEvent(e); break;
       case 'kf':
         for (const k of m.l) {
@@ -654,12 +741,12 @@ class Game {
       case 'died':
         this.death = m; this.deathTimer = 1.3; this.state = 'dying';
         this.myId = 0; this.player = null;
-        this.buzz(90); this.showTouchUI(false);
+        this.buzz(90); this.showTouchUI(false); this.hideTaunts();
         if (this.rec && this.rec.on) {   // keep filming ~1 s of the death itself, then keep the clip
           const rec = this.rec;
           setTimeout(() => {
             if (this.state !== 'dying' && this.state !== 'dead') return;
-            rec.finish().then(b => { if (this.state === 'dead' || this.state === 'dying') this.setReplay(b); });
+            rec.finish().then(b => { if (this.state === 'dead' || this.state === 'dying') this.addClip('💀 Last moments', b, true); });
           }, 1000);
         }
         break;
@@ -672,7 +759,10 @@ class Game {
         };
         if (m.gained !== undefined) { this.lastGain = m.gained; this.updateDeathStars(); }
         if (m.rid) { this.lastRid = m.rid; this.updateShareUI(); }
-        this.updateShopUI(); this.updateAcctUI();
+        this.prof = { ...m, stars: m.stars };
+        if (m.vipBonus) this.lastGainVip = m.vipBonus;
+        if (m.paid) { this.sfx('evolve'); this.shopMsg(`Payment received: you now have ${m.stars.toLocaleString()} ★`, true); this.store.msg('Payment received, thank you! ★ added.', true); }
+        this.updateShopUI(); this.updateAcctUI(); this.store.render(); this.updateEmoteBar();
         if (this.loginNote) { this.shopMsg(...this.loginNote); this.loginNote = null; }
         break;
       case 'loginUrl':
@@ -704,7 +794,7 @@ class Game {
       let f = this.fishMap.get(id);
       if (!f) {
         f = new CFish(id); this.fishMap.set(id, f); this.fish.push(f);
-        const nm = this.names.get(id); if (nm) { f.name = nm.name; f.human = nm.human; }
+        const nm = this.names.get(id); if (nm) { f.name = nm.name; f.human = nm.human; f.cos = nm.cos; }
       }
       seen.add(id);
       const x = v.getUint16(o + 2, true) / NET.POSQ, y = v.getUint16(o + 4, true) / NET.POSQ;
@@ -841,7 +931,10 @@ class Game {
       const c = Math.cos(f.angle), s = Math.sin(f.angle);
       const tx = f.x - c * f.R * 1.6, ty = f.y - s * f.R * 1.6;
       this.emit(tx + rand(-3, 3), ty + rand(-3, 3), -c * 30 + rand(-15, 15), -s * 30 + rand(-15, 15), rand(0.6, 1.1), rand(1.5, 3.5) * (f.R / 16), 195, 70, 85, 'bubble', 1.5, 2);
-      if (f.dashing) for (let i = 0; i < 3; i++) this.emit(tx + rand(-0.3, 0.3) * f.R, ty + rand(-0.3, 0.3) * f.R, -c * rand(40, 130) + rand(-45, 45), -s * rand(40, 130) + rand(-45, 45), rand(0.5, 1.2), 0.6 + rand(1, 3.5) * f.R / 16, 195, 35, 92, 'bubble', 2.4, rand(1, 4));
+      if (f.dashing && f.cos && f.cos.trail) {
+        const emit = (...a) => this.emit(...a);
+        for (let i = 0; i < 2; i++) trailParticle(emit, f.cos.trail, tx + rand(-0.3, 0.3) * f.R, ty + rand(-0.3, 0.3) * f.R, -c * rand(40, 130) + rand(-45, 45), -s * rand(40, 130) + rand(-45, 45), f.R, this.time);
+      } else if (f.dashing) for (let i = 0; i < 3; i++) this.emit(tx + rand(-0.3, 0.3) * f.R, ty + rand(-0.3, 0.3) * f.R, -c * rand(40, 130) + rand(-45, 45), -s * rand(40, 130) + rand(-45, 45), rand(0.5, 1.2), 0.6 + rand(1, 3.5) * f.R / 16, 195, 35, 92, 'bubble', 2.4, rand(1, 4));
     }
     f.ghostT -= dt;
     if (f.boostGlow > 0.05 && f.ghostT <= 0) { f.ghostT = 0.04; f.trail.push({ x: f.x, y: f.y, a: f.angle, w: Math.sin(f.swim) }); if (f.trail.length > 4) f.trail.shift(); }
@@ -866,12 +959,31 @@ class Game {
         for (let i = 0; i < 40; i++) { const a = rand(0, TAU), sp = rand(60, 380); this.emit(e.x, e.y, Math.cos(a) * sp, Math.sin(a) * sp, rand(0.4, 1.1), rand(4, 12) * (e.R / 18), e.h, 90, 60, i % 3 ? 'glow' : 'spark', 3); }
         this.emit(e.x, e.y, 0, 0, 0.6, e.R * 0.5, e.h, 100, 75, 'ring', 0, 320);
         this.shake(14, e.x, e.y);
+        { const kf = e.k && this.fishMap.get(e.k); if (kf && kf.cos && kf.cos.kill && this.onScreen(e.x, e.y, 300)) killBurst((...a) => this.emit(...a), kf.cos.kill, e.x, e.y, e.R); }
         if (e.v === me || (this.state === 'dying' && this.death && !this._deathSfx)) { this.sfx('death'); this._deathSfx = true; }
         else if (me && e.k === me) { this.sfx('pop'); this.sfx('kill'); }
         else this.sfx('pop', e.x, e.y);
         break;
       case 'vanish': this.emit(e.x, e.y, 0, 0, 0.6, e.R * 0.5, e.h, 60, 80, 'ring', 0, 200); break;
-      case 'elim': this.text(e.x, e.y - 30, 'ELIMINATED!', '#ffd35c', 26, 1.4); break;
+      case 'elim': this.myKills++; this.text(e.x, e.y - 30, 'ELIMINATED!', '#ffd35c', 26, 1.4); this.showTaunts(); break;
+      case 'streak': {
+        const st = STREAKS[e.k]; if (!st || !p) break;
+        this.showBanner(st[0], st[1](e), st[2], true);
+        this.sfx(st[4]); this.shake(st[3] >= 4 ? 16 : 9); this.buzz(st[3] >= 4 ? 120 : 60);
+        for (let i = 0; i < 30; i++) { const a = rand(0, TAU), sp = rand(120, 420); this.emit(p.x, p.y, Math.cos(a) * sp, Math.sin(a) * sp, rand(0.6, 1.2), rand(4, 9), st[2], 100, 65, i % 2 ? 'glow' : 'star', 2); }
+        this.highlight(st[0].replace('!', ''), st[3]);
+        break;
+      }
+      case 'feast': {     // a big fish burst: feeding frenzy
+        if (!this.onScreen(e.x, e.y, e.R * 6 + 600)) break;
+        this.emit(e.x, e.y, 0, 0, 1.2, e.R, 48, 100, 70, 'ring', 0, 700);
+        this.emit(e.x, e.y, 0, 0, 0.9, e.R * 0.6, 30, 100, 70, 'ring', 0, 500);
+        for (let i = 0; i < 50; i++) { const a = rand(0, TAU), sp = rand(200, 700); this.emit(e.x, e.y, Math.cos(a) * sp, Math.sin(a) * sp, rand(0.8, 1.6), rand(5, 12), rand(30, 60), 100, 65, i % 3 ? 'glow' : 'star', 1.6); }
+        this.text(e.x, e.y - e.R * 2, 'FEEDING FRENZY!', '#ffd35c', 30, 2);
+        this.sfx('feast', e.x, e.y); this.shake(10, e.x, e.y);
+        break;
+      }
+      case 'emote': { const f = this.fishMap.get(e.id); if (f) f.emote = { i: e.i, t: this.time }; if (f && f === p) this.sfx('click'); break; }
       case 'slip': this.text(e.x, e.y - 20, 'Torpedo slipped!', '#ff9f80', 16, 1.2); break;
       case 'notorp': if (p) { this.text(p.x, p.y - p.R * 2, 'No torpedo in tow', '#9fd8ff', 14, 0.9); this.sfx('deny'); } break;
       case 'fire': {
@@ -940,7 +1052,7 @@ class Game {
     if (this.state === 'playing' || this.state === 'joining') return;
     if (!this.ws || this.ws.readyState !== 1) { this.setNet('Not connected to the server yet…'); return; }
     if (!this.owns(this.selectedStyle)) { this.buySelected(); return; }      // PLAY button reads "UNLOCK" for a locked species
-    this.lastGain = undefined;
+    this.lastGain = undefined; this.lastGainVip = 0;
     const ni = document.getElementById('nameInput');
     ni.blur();
     const name = sanitizeName(ni.value);
@@ -966,11 +1078,18 @@ class Game {
     document.getElementById('deathBy').textContent = d.by ? `You were ${d.how} by ${d.by} (${d.bys} scales)` : '';
     document.getElementById('deathTitle').textContent = d.how === 'torpedoed' ? 'YOU WERE TORPEDOED' : 'YOU WERE SPEARED';
     this.updateDeathStars();
+    if (this.clips.length && this.clipSel < 0) this.selectClip(this.clips.length - 1);
     document.getElementById('death').classList.remove('hidden');
   }
   /* ---------- accounts: social login, history ---------- */
   // back from Facebook / TikTok: the server put our account token in the URL fragment (never sent to any server)
   readLoginReturn() {
+    if (location.hash.startsWith('#paid=')) {
+      const v = location.hash.slice(6);
+      this.loginNote = v === 'cancel' ? ['Payment cancelled, nothing was charged.', false] : ['Thank you! Your ★ arrive as soon as the payment is confirmed.', true];
+      try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { /* ignore */ }
+      return;
+    }
     if (!location.hash.startsWith('#login=')) return;
     const h = new URLSearchParams(location.hash.slice(1)), who = h.get('login'), tk = h.get('tk');
     if (tk) try { localStorage.setItem('spearfish_token', tk); } catch (e) { /* ignore */ }
@@ -999,21 +1118,102 @@ class Game {
         + `<td><a href="/s/${encodeURIComponent(r.rid)}" target="_blank" rel="noopener">share</a></td></tr>`).join('') + '</table>';
     if (!p.games) el.classList.add('hidden');
   }
-  /* ---------- death screen: replay video + share ---------- */
-  setReplay(blob) {
+  /* ---------- clips: highlights during the life + the death replay ---------- */
+  // a highlight moment: wait ~1.8 s so the clip shows what happened next, merge moments that come close together
+  highlight(label, rank) {
+    if (!this.rec || !this.rec.on) return;
+    if (this._hl) { if (rank > this._hl.rank) Object.assign(this._hl, { label, rank }); return; }
+    this._hl = { label, rank };
+    setTimeout(() => {
+      const h = this._hl; this._hl = null;
+      if (!this.rec.on) return;
+      this.rec.grab().then(b => {
+        if (!b) return;
+        this.addClip(`🏆 ${h.label}`, b, false);
+        if (this.player) this.text(this.player.x, this.player.y - this.player.R * 3, '🎬 Clip saved', '#8cf5ff', 16, 1.4);
+      });
+    }, 1800);
+  }
+  addClip(label, blob, select) {
+    if (!blob || blob.size < 1000) { if (select && this.clips.length) this.selectClip(this.clips.length - 1); return; }
+    const highs = this.clips.filter(c => !c.death);
+    if (!label.startsWith('💀') && highs.length >= 4) { const old = highs[0]; URL.revokeObjectURL(old.url); this.clips.splice(this.clips.indexOf(old), 1); }
+    this.clips.push({ label, blob, url: URL.createObjectURL(blob), death: label.startsWith('💀') });
+    if (select || this.state === 'dead') this.selectClip(select ? this.clips.length - 1 : Math.max(0, this.clipSel));
+    else this.renderClipTabs();
+  }
+  resetClips() {
+    for (const c of this.clips) URL.revokeObjectURL(c.url);
+    this.clips = []; this.clipSel = -1; this.setReplay(null);
+  }
+  selectClip(i) {
+    const c = this.clips[i]; if (!c) return;
+    this.clipSel = i; this.setReplay(c);
+  }
+  renderClipTabs() {
+    const el = document.getElementById('clipTabs'); if (!el) return;
+    el.innerHTML = this.clips.length > 1 ? this.clips.map((c, i) => `<button class="lbtn ${i === this.clipSel ? '' : 'ghost'}" data-clip="${i}">${escHTML(c.label)}</button>`).join('') : '';
+  }
+  setReplay(clip) {
     const vid = document.getElementById('replayVid'), box = document.getElementById('replay');
-    if (this.replayURL) { URL.revokeObjectURL(this.replayURL); this.replayURL = null; }
-    this.replay = blob && blob.size > 1000 ? blob : null;
+    this.replay = clip ? clip.blob : null; this.replayURL = clip ? clip.url : null; this.replayLabel = clip ? clip.label : '';
     if (vid) {
-      if (this.replay) { this.replayURL = URL.createObjectURL(this.replay); vid.src = this.replayURL; vid.play().catch(() => {}); }
+      if (this.replay) { vid.src = this.replayURL; vid.play().catch(() => {}); }
       else { vid.removeAttribute('src'); vid.load(); }
     }
     if (box) box.classList.toggle('hidden', !this.replay);
-    this.updateShareUI();
+    this.renderClipTabs(); this.updateShareUI();
+  }
+  /* ---------- invite friends: /r/<room code> ---------- */
+  inviteURL() { return `${location.origin}/r/${this.roomCode || ''}`; }
+  updateRoomInfo(players) {
+    const el = document.getElementById('roomInfo');
+    if (el && this.roomCode) el.textContent = `Room ${this.roomCode}${players !== undefined ? ` · ${players + 1} online` : ''}`;
+  }
+  async invite() {
+    if (!this.roomCode) return;
+    const url = this.inviteURL(), text = 'Join me in Spearfish.io! Same ocean, let\'s hunt together 🐟🗡️';
+    try {
+      if (navigator.share) { await navigator.share({ title: 'Spearfish.io', text, url }); return; }
+      await navigator.clipboard.writeText(`${text} ${url}`);
+      this.shopMsg('Invite link copied! Friends who open it join your room.', true); this.shareMsg('Invite link copied!');
+    } catch (e) { if (e && e.name !== 'AbortError') window.prompt('Send this link to your friends:', url); }
+  }
+  /* ---------- emotes ---------- */
+  ownedEmotes() { return this.prof ? EMOTES.map((e, i) => i).filter(i => this.prof.cos.includes('emote_' + i)) : [0, 1]; }
+  sendEmote(n) { this.sendEmoteId(this.ownedEmotes()[n]); }
+  sendEmoteId(i) {
+    if (i === undefined || this.time - (this._emoteT || -9) < 1.5) return;
+    this._emoteT = this.time; this.sendJSON({ t: 'emote', i });
+    this.hideTaunts();
+  }
+  // right after a kill: a big picker of taunts (HAHA, 😂, EZ, GG...), gone after 4 s
+  showTaunts() {
+    const el = document.getElementById('tauntPop'); if (!el || this.state !== 'playing') return;
+    const owned = this.ownedEmotes(), keyOf = i => owned.indexOf(i) + 1;
+    const list = [...TAUNTS.filter(i => owned.includes(i)), ...owned.filter(i => !TAUNTS.includes(i))].slice(0, 6);
+    el.innerHTML = '<div class="tp-t">Taunt them! 😈</div>' + list.map(i => `<button data-emoteid="${i}">${escHTML(EMOTES[i])}${keyOf(i) <= 9 ? `<small>${keyOf(i)}</small>` : ''}</button>`).join('');
+    el.classList.add('on');
+    clearTimeout(this._tauntT); this._tauntT = setTimeout(() => this.hideTaunts(), 4000);
+  }
+  hideTaunts() { const el = document.getElementById('tauntPop'); if (el) el.classList.remove('on'); clearTimeout(this._tauntT); }
+  updateEmoteBar(show) {
+    const el = document.getElementById('emoteBar'); if (!el) return;
+    if (show !== undefined) this._emoteShow = show;
+    el.style.display = this._emoteShow && this.state === 'playing' ? 'flex' : 'none';
+    const list = this.ownedEmotes(), key = list.join();
+    if (key !== this._emoteKey) {
+      this._emoteKey = key;
+      el.innerHTML = list.slice(0, 9).map((i, n) => `<button data-emote="${n}" title="Key ${n + 1}">${EMOTES[i]}<small>${n + 1}</small></button>`).join('');
+    }
   }
   shareURL() { return this.lastRid ? `${location.origin}/s/${this.lastRid}` : location.origin + '/'; }
-  shareText() { const d = this.death || {}; return `I reached ${d.peak || 0} scales and took down ${d.kills || 0} fish in Spearfish.io! Can you beat me?`; }
-  replayName() { return `spearfish-${(this.death && this.death.peak) || 0}-scales.${this.replay && /mp4/.test(this.replay.type) ? 'mp4' : 'webm'}`; }
+  shareText() {
+    const d = this.death || {};
+    if (this.replayLabel && this.replayLabel.startsWith('🏆')) return `${this.replayLabel.slice(2).trim()}! ${d.peak || 0} scales, ${d.kills || 0} kills in Spearfish.io. Can you beat me?`;
+    return `I reached ${d.peak || 0} scales and took down ${d.kills || 0} fish in Spearfish.io! Can you beat me?`;
+  }
+  replayName() { return `spearfish-${(this.death && this.death.peak) || 0}-scales${this.recFmt === 'tall' ? '-vertical' : ''}-${(this.clipSel + 1) || 1}.${this.replay && /mp4/.test(this.replay.type) ? 'mp4' : 'webm'}`; }
   updateShareUI() {
     const show = (id, on) => { const el = document.getElementById(id); if (el) el.style.display = on ? '' : 'none'; };
     show('shareBtn', !!navigator.share && (!!this.replay || !!this.lastRid));
@@ -1060,12 +1260,13 @@ class Game {
   }
   updateDeathStars() {
     const el = document.getElementById('deathStars'); if (!el) return;
-    el.textContent = this.lastGain > 0 ? `+${this.lastGain} ★ earned · ${(this.profile ? this.profile.stars : 0).toLocaleString()} ★ total` : '';
+    el.textContent = this.lastGain > 0 ? `+${this.lastGain} ★ earned${this.lastGainVip ? ` (VIP +${this.lastGainVip})` : ''} · ${(this.profile ? this.profile.stars : 0).toLocaleString()} ★ total` : '';
   }
   updateShopUI() {
     const p = this.profile;
     const bal = document.getElementById('starBal');
-    if (bal) bal.innerHTML = p ? `★ <b>${p.stars.toLocaleString()}</b> <span title="Your player ID (for support)">· ID ${p.id}</span>` : '';
+    const vip = this.prof && this.prof.vipUntil > Date.now();
+    if (bal) bal.innerHTML = p ? `★ <b>${p.stars.toLocaleString()}</b> <button class="plus" data-store="stars" title="Get more stars">＋</button>${vip ? ' <span class="vipb">VIP</span>' : ''} <span title="Your player ID (for support)">· ID ${p.id}</span>` : '';
     const cards = document.querySelectorAll('#styles .stc');
     cards.forEach((b, i) => {
       const locked = !this.owns(i);
@@ -1103,7 +1304,10 @@ class Game {
     this.sound.ambient(dt, this.state === 'playing');
     this.updateCamera(dt);
     this.render();
-    if (this.rec && this.rec.on) this.rec.frame(this.canvas, now);
+    if (this.rec && this.rec.on) {
+      const pl = this.player;
+      this.rec.frame(this.canvas, now, false, pl ? { name: pl.name, scales: pl.scales, kills: this.myKills, rank: this.lb.me } : null);
+    }
     if (this.state === 'menu') this.drawPreviews(dt);
     requestAnimationFrame(t => this.loop(t));
   }
@@ -1278,6 +1482,19 @@ class Game {
       else if (b.dataset.hist) document.getElementById('hist').classList.toggle('hidden');
     };
     document.getElementById('shareBtn').onclick = () => this.shareRun();
+    for (const id of ['inviteBtn', 'inviteBtn2']) document.getElementById(id).onclick = () => this.invite();
+    document.getElementById('storeBtn').onclick = () => this.store.open();
+    document.getElementById('starBal').onclick = e => { const b = e.target.closest('[data-store]'); if (b) this.store.open(b.dataset.store); };
+    document.getElementById('clipTabs').onclick = e => { const b = e.target.closest('[data-clip]'); if (b) this.selectClip(+b.dataset.clip); };
+    const tp = document.getElementById('tauntPop');
+    tp.addEventListener('pointerdown', e => { const b = e.target.closest('[data-emoteid]'); if (b) { e.preventDefault(); e.stopPropagation(); this.sendEmoteId(+b.dataset.emoteid); } });
+    tp.addEventListener('touchstart', e => e.stopPropagation(), { passive: true });
+    const eb = document.getElementById('emoteBar');
+    eb.addEventListener('pointerdown', e => { const b = e.target.closest('[data-emote]'); if (b) { e.preventDefault(); e.stopPropagation(); this.sendEmote(+b.dataset.emote); } });
+    eb.addEventListener('touchstart', e => e.stopPropagation(), { passive: true });
+    const rf = document.getElementById('recFmt');
+    rf.value = this.recFmt; rf.disabled = !this.rec;
+    rf.onchange = () => { this.recFmt = rf.value === 'tall' ? 'tall' : 'wide'; try { localStorage.setItem('spearfish_recfmt', this.recFmt); } catch (e) { /* ignore */ } };
     document.getElementById('saveBtn').onclick = () => this.saveVideo();
     document.getElementById('linkBtn').onclick = () => this.copyLink();
     document.getElementById('fbBtn').onclick = () => this.shareFacebook();
@@ -1307,7 +1524,7 @@ class Game {
       if (document.hidden) c.suspend().catch(() => {}); else c.resume().catch(() => {});
     });
   }
-  showTouchUI(show = true) { document.getElementById('touchUI').style.display = (show && this.state === 'playing') ? 'block' : 'none'; }
+  showTouchUI(show = true) { document.getElementById('touchUI').style.display = (show && this.state === 'playing') ? 'block' : 'none'; this.updateEmoteBar(this.state === 'playing'); }
   // FIRE shows the towed torpedo's value (dim without one); BOOST shows the reserve ring (dim when it can't boost)
   updateTouchButtons() {
     const p = this.player;
@@ -1360,7 +1577,7 @@ class Game {
     return p;
   }
   text(x, y, str, color, size, life) { this.texts.push(new FloatText(x, y, str, color, size, life)); }
-  showBanner(text, sub, hue) { this.banner = { text, sub, hue, t: 2.6 }; }
+  showBanner(text, sub, hue, big) { this.banner = { text, sub, hue, big: !!big, t: 2.6 }; }
   onScreen(x, y, m) {
     const z = this.cam.zoom, hw = this.w / 2 / z + m, hh = this.h / 2 / z + m;
     return Math.abs(x - this.cam.x) < hw && Math.abs(y - this.cam.y) < hh;
@@ -2067,8 +2284,13 @@ class Game {
     }
     // spear snout
     const sn = SNOUT * R;
-    let sg = tier === 3 ? `hsl(${h + 160},70%,60%)` : '#e4ecf3';
-    if (!lite) { sg = ctx.createLinearGradient(1.1 * R, 0, sn, 0); sg.addColorStop(0, tier === 3 ? `hsl(${h},40%,35%)` : '#c9d6e2'); sg.addColorStop(1, tier === 3 ? `hsl(${h + 160},100%,75%)` : '#ffffff'); }
+    const look = f.cos && f.cos.spear ? spearLook(f.cos.spear, time) : null;
+    let sg = look ? look[1] : tier === 3 ? `hsl(${h + 160},70%,60%)` : '#e4ecf3';
+    if (!lite) {
+      sg = ctx.createLinearGradient(1.1 * R, 0, sn, 0);
+      sg.addColorStop(0, look ? look[0] : tier === 3 ? `hsl(${h},40%,35%)` : '#c9d6e2'); sg.addColorStop(1, look ? look[1] : tier === 3 ? `hsl(${h + 160},100%,75%)` : '#ffffff');
+      if (look && look[2] !== null) { ctx.globalCompositeOperation = 'lighter'; const pa = ctx.globalAlpha; ctx.globalAlpha = pa * 0.55; blit(ctx, glowSprite(look[2], 100, 60), 1.05 * R, -R * 0.35, sn - 1.05 * R + R * 0.3, R * 0.7); ctx.globalAlpha = pa; ctx.globalCompositeOperation = 'source-over'; }
+    }
     ctx.fillStyle = sg;
     const sw = tier === 2 ? 0.17 : 0.13;
     ctx.beginPath(); ctx.moveTo(1.05 * R, -sw * R); ctx.lineTo(sn, 0); ctx.lineTo(1.05 * R, sw * R); ctx.closePath(); ctx.fill();
@@ -2084,6 +2306,7 @@ class Game {
     }
     // hit flash
     if (f.flash > 0) { bodyPath(); ctx.fillStyle = `rgba(255,255,255,${f.flash * 2.4})`; ctx.fill(); }
+    if (f.cos && f.cos.hat && !(lite && R * this.cam.zoom < 6)) drawHat(ctx, f.cos.hat, R, time);
     ctx.restore();
   }
 
@@ -2101,8 +2324,24 @@ class Game {
       ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,10,25,0.75)';
       const label = `${f.name}  ${f.scales}`;
       ctx.strokeText(label, sx, y);
-      ctx.fillStyle = f.isPlayer ? '#ffffff' : (this.player && this.player.alive ? (f.scales > this.player.scales ? '#ffb0a0' : f.scales < this.player.scales ? '#b8ffcf' : '#fff2a8') : '#d8f3ff');
-      ctx.fillText(label, sx, y);
+      const sizeCol = f.isPlayer ? '#ffffff' : (this.player && this.player.alive ? (f.scales > this.player.scales ? '#ffb0a0' : f.scales < this.player.scales ? '#b8ffcf' : '#fff2a8') : '#d8f3ff');
+      const nc = f.cos && f.cos.name ? nameColor(f.cos.name, this.time) : null;
+      if (nc) {      // name in its colour, the size number keeps the bigger / smaller colour
+        const full = ctx.measureText(label).width, nw = ctx.measureText(f.name).width;
+        ctx.textAlign = 'left'; ctx.fillStyle = nc; ctx.fillText(f.name, sx - full / 2, y);
+        ctx.fillStyle = sizeCol; ctx.fillText(`  ${f.scales}`, sx - full / 2 + nw, y); ctx.textAlign = 'center';
+      } else { ctx.fillStyle = sizeCol; ctx.fillText(label, sx, y); }
+      if (f.emote && this.time - f.emote.t < 2.6) {
+        const age = this.time - f.emote.t, a = Math.min(1, (2.6 - age) / 0.4), pop = 1 + Math.max(0, 0.25 - age) * 2;
+        ctx.globalAlpha = a; ctx.font = `${Math.round(30 * pop)}px "Segoe UI Emoji","Apple Color Emoji",sans-serif`;
+        const ey = y - 34, et = EMOTES[f.emote.i] || '', txt = /^[A-Z]+$/.test(et);
+        if (txt) ctx.font = `900 ${Math.round(24 * pop)}px "Segoe UI",sans-serif`;
+        const bw = Math.max(60, ctx.measureText(et).width + 26);
+        ctx.fillStyle = 'rgba(255,255,255,.94)'; this.roundRect(ctx, sx - bw / 2, ey - 22, bw, 44, 16); ctx.fill();
+        ctx.beginPath(); ctx.moveTo(sx - 7, ey + 21); ctx.lineTo(sx, ey + 30); ctx.lineTo(sx + 7, ey + 21); ctx.fill();   // speech-bubble tail
+        ctx.fillStyle = txt ? '#e8364f' : '#10263a'; ctx.fillText(et, sx, ey + 1);
+        ctx.globalAlpha = 1; ctx.font = `700 ${f.isPlayer ? 14 : 12}px "Segoe UI",sans-serif`;
+      }
     }
   }
   drawTexts(ctx) {
@@ -2159,9 +2398,9 @@ class Game {
     if (this.banner && this.state === 'playing') {
       const b = this.banner, a = clamp(b.t / 0.5, 0, 1) * clamp((2.6 - b.t) / 0.2, 0, 1);
       ctx.globalAlpha = a; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      const s = 1 + Math.max(0, (b.t - 2.3)) * 1.2;
+      const s = (b.big ? 1.35 : 1) * (1 + Math.max(0, (b.t - 2.3)) * (b.big ? 2.2 : 1.2));
       ctx.font = `900 ${Math.round(Math.min(54, W / 10) * s)}px "Segoe UI",sans-serif`;
-      ctx.lineWidth = 6; ctx.strokeStyle = 'rgba(0,10,25,0.8)';
+      ctx.lineWidth = b.big ? 9 : 6; ctx.strokeStyle = b.big ? `hsla(${b.hue},100%,20%,0.9)` : 'rgba(0,10,25,0.8)';
       ctx.strokeText(b.text, W / 2, H * 0.24); ctx.fillStyle = `hsl(${b.hue},100%,70%)`; ctx.fillText(b.text, W / 2, H * 0.24);
       ctx.font = `700 ${Math.min(20, W / 26)}px "Segoe UI",sans-serif`; ctx.lineWidth = 4;
       ctx.strokeText(b.sub, W / 2, H * 0.24 + 42); ctx.fillStyle = '#e8f7ff'; ctx.fillText(b.sub, W / 2, H * 0.24 + 42);

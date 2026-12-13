@@ -115,6 +115,90 @@ export const FREE_SPECIES = SPECIES_PRICE.map((p, i) => p === 0 ? i : -1).filter
 // (a decent 10-minute run with peak 200 and 5 kills: 40 + 15 + 20 = 75 ★)
 export const starsForRun = ({ peak = 0, kills = 0, secs = 0 }) =>
   Math.max(0, Math.min(500, Math.floor(peak / 5) + kills * 3 + Math.floor(secs / 30)));
+
+/* ---------- Store: everything in the game is bought with stars ★; real money only buys stars ----------
+   Rule of thumb: 1 USD ≈ 1,000 ★ (bigger packs add a bonus). Prices below are in ★ unless they say usd. */
+export const STAR_PACKS = [
+  { id: 'starter', usd: 1.99, stars: 5000, once: true, vipDays: 3, cos: 'hat_captain', name: 'Starter pack', note: '5,000 ★ + Captain hat + 3 days VIP · one time only' },
+  { id: 's1', usd: 0.99, stars: 1000, name: 'Handful of stars' },
+  { id: 's5', usd: 4.99, stars: 5500, bonus: 10, name: 'Pouch of stars' },
+  { id: 's10', usd: 9.99, stars: 12000, bonus: 20, name: 'Chest of stars' },
+  { id: 's20', usd: 19.99, stars: 26000, bonus: 30, name: 'Treasure of stars' },
+  { id: 's50', usd: 49.99, stars: 70000, bonus: 40, name: 'Sunken galleon' },
+];
+export const PREMIUM_PRICE = { noAds: 2990, vip: 4990, pass: 4990 };   // ★ (≈ 2.99 / 4.99 / 4.99 USD)
+export const VIP_DAYS = 30, VIP_STAR_BONUS = 0.5;                          // VIP: no ads, +50% ★ per life, one exclusive item a month
+// cosmetic slots; every item is cosmetic only (never more speed, size or damage)
+export const COS_SLOTS = ['trail', 'spear', 'kill', 'name', 'hat'];
+export const COS_SLOT_NAME = { trail: 'Boost trail', spear: 'Spear', kill: 'Kill effect', name: 'Name colour', hat: 'Hat', emote: 'Emotes' };
+// new emotes go at the end (the index is what accounts own)
+export const EMOTES = ['👋', 'GG', '😂', '😎', '🔥', '💀', '😡', '😭', '❤️', '🙏', '🤡', '👑', 'HAHA', 'EZ', '😜', '🤣'];
+export const EMOTE_PRICE = [0, 0, 300, 300, 300, 300, 600, 600, 600, 600, 600, 600, 0, 300, 300, 300];
+export const FREE_EMOTES = EMOTE_PRICE.map((p, i) => p ? -1 : i).filter(i => i >= 0);
+// shown first in the taunt picker that pops up after a kill
+export const TAUNTS = [12, 2, 13, 1, 15, 14, 3, 11];
+// src: 'shop' (buy with ★), 'vip' (VIP monthly gift), 'pass' (season pass reward), 'starter' (starter pack)
+export const COSMETICS = [
+  { id: 'trail_rainbow', slot: 'trail', name: 'Rainbow bubbles', price: 800, icon: '🌈' },
+  { id: 'trail_hearts', slot: 'trail', name: 'Hearts', price: 800, icon: '💕' },
+  { id: 'trail_fire', slot: 'trail', name: 'Fire wake', price: 1500, icon: '🔥' },
+  { id: 'trail_stars', slot: 'trail', name: 'Stardust', price: 1500, icon: '✨' },
+  { id: 'trail_gold', slot: 'trail', name: 'Gold rush', price: 4000, icon: '🪙' },
+  { id: 'trail_aurora', slot: 'trail', name: 'Aurora', src: 'vip', icon: '🌌' },
+  { id: 'trail_plasma', slot: 'trail', name: 'Plasma', src: 'pass', icon: '⚡' },
+  { id: 'spear_bone', slot: 'spear', name: 'Bone spear', price: 800, icon: '🦴' },
+  { id: 'spear_gold', slot: 'spear', name: 'Golden spear', price: 1500, icon: '🥇' },
+  { id: 'spear_ice', slot: 'spear', name: 'Ice spear', price: 1500, icon: '🧊' },
+  { id: 'spear_lava', slot: 'spear', name: 'Lava spear', price: 2500, icon: '🌋' },
+  { id: 'spear_neon', slot: 'spear', name: 'Neon spear', price: 2500, icon: '💡' },
+  { id: 'spear_crystal', slot: 'spear', name: 'Crystal spear', src: 'vip', icon: '💎' },
+  { id: 'spear_obsidian', slot: 'spear', name: 'Obsidian spear', src: 'pass', icon: '🗡️' },
+  { id: 'kill_hearts', slot: 'kill', name: 'Heart burst', price: 800, icon: '💖' },
+  { id: 'kill_firework', slot: 'kill', name: 'Fireworks', price: 1500, icon: '🎆' },
+  { id: 'kill_coins', slot: 'kill', name: 'Coin shower', price: 1500, icon: '💰' },
+  { id: 'kill_lightning', slot: 'kill', name: 'Lightning', price: 2500, icon: '🌩️' },
+  { id: 'kill_galaxy', slot: 'kill', name: 'Galaxy', src: 'vip', icon: '🪐' },
+  { id: 'kill_vortex', slot: 'kill', name: 'Vortex', src: 'pass', icon: '🌀' },
+  { id: 'name_cyan', slot: 'name', name: 'Cyan name', price: 300, icon: '🔵', color: '#6ff3ff' },
+  { id: 'name_pink', slot: 'name', name: 'Pink name', price: 300, icon: '🌸', color: '#ff9ad8' },
+  { id: 'name_gold', slot: 'name', name: 'Gold name', price: 500, icon: '🟡', color: '#ffd84a' },
+  { id: 'name_rainbow', slot: 'name', name: 'Rainbow name', price: 2000, icon: '🌈', color: 'rainbow' },
+  { id: 'name_aurora', slot: 'name', name: 'Aurora name', src: 'vip', icon: '🌌', color: 'aurora' },
+  { id: 'name_fire', slot: 'name', name: 'Fire name', src: 'pass', icon: '🔥', color: 'fire' },
+  { id: 'hat_tophat', slot: 'hat', name: 'Top hat', price: 1000, icon: '🎩' },
+  { id: 'hat_pirate', slot: 'hat', name: 'Pirate hat', price: 1500, icon: '🏴‍☠️' },
+  { id: 'hat_horns', slot: 'hat', name: 'Devil horns', price: 1500, icon: '😈' },
+  { id: 'hat_halo', slot: 'hat', name: 'Halo', price: 2000, icon: '😇' },
+  { id: 'hat_crown', slot: 'hat', name: 'Crown', price: 3000, icon: '👑' },
+  { id: 'hat_captain', slot: 'hat', name: 'Captain hat', src: 'starter', icon: '⚓' },
+  { id: 'hat_viking', slot: 'hat', name: 'Viking helmet', src: 'vip', icon: '🪖' },
+  { id: 'hat_wizard', slot: 'hat', name: 'Wizard hat', src: 'vip', icon: '🧙' },
+  { id: 'hat_samurai', slot: 'hat', name: 'Samurai helmet', src: 'pass', icon: '⛩️' },
+  { id: 'hat_jester', slot: 'hat', name: 'Jester hat', src: 'pass', icon: '🃏' },
+  ...EMOTES.map((e, i) => ({ id: 'emote_' + i, slot: 'emote', name: `Emote ${e}`, price: EMOTE_PRICE[i], icon: e, emote: i })),
+];
+export const COS = Object.fromEntries(COSMETICS.map(c => [c.id, c]));
+export const FREE_COSMETICS = COSMETICS.filter(c => c.price === 0).map(c => c.id);
+// VIP: one exclusive item per calendar month (UTC), cycling through the 'vip' items
+const VIP_ITEMS = COSMETICS.filter(c => c.src === 'vip').map(c => c.id);
+export const monthIndex = (ms = Date.now()) => { const d = new Date(ms); return d.getUTCFullYear() * 12 + d.getUTCMonth(); };
+export const vipItemFor = month => VIP_ITEMS[month % VIP_ITEMS.length];
+// Season pass: one season per calendar month, 30 tiers, XP = the ★ earned by playing (before the VIP bonus)
+export const SEASON_TIERS = 30, SEASON_XP_PER_TIER = 250;
+const PASS_ITEMS = COSMETICS.filter(c => c.src === 'pass').map(c => c.id);
+export const seasonNumber = month => month - (2026 * 12 + 11) + 1;   // Season 1 = December 2026
+export const seasonEnds = month => Date.UTC(Math.floor((month + 1) / 12), (month + 1) % 12, 1);
+// reward of one tier (1..30): { stars } or { cos }
+export function seasonReward(month, tier, premium) {
+  if (!premium) return tier % 3 === 0 ? { stars: tier === SEASON_TIERS ? 500 : 100 } : null;
+  if (tier % 10 === 0) return { cos: PASS_ITEMS[(month * 3 + tier / 10) % PASS_ITEMS.length] };
+  return { stars: tier % 2 ? 100 : 200 };
+}
+
+// kill streaks (announced to the killer): kills less than MULTI_KILL_WINDOW s apart chain into a multi-kill
+export const MULTI_KILL_WINDOW = 6;
+export const SPREE_STEPS = { 5: 'spree', 10: 'dominating', 20: 'godlike', 30: 'legendary' };
+export const FEAST_SCALES = 150;            // a fish this big bursts into a feeding frenzy when it dies
 // tail shape per species: f = forked, c = crescent, r = round fan, v = long flowing veil
 export const TAILS = ['f', 'f', 'c', 'c', 'c', 'f', 'f', 'v', 'r', 'r', 'c', 'r', 'v', 'f', 'f', 'r', 'f', 'r', 'v', 'r', 'r'];
 // colours [body, back, fin, belly] for species 9+ (h = the chosen skin hue)
@@ -783,6 +867,14 @@ export class World {
     const p = this.freeSpot(200, this.humanCount() ? Math.max(scales, 5) : 0);
     const f = new Fish(this, { name, hue, scales, x: p.x, y: p.y, style: this.rareStyleForBot() });
     f.boss = boss;
+    if (boss) f.cos = { hat: 'hat_crown', spear: 'spear_gold', name: 'name_gold' };
+    else if (Math.random() < 0.18) {        // some bots wear a store item or two
+      f.cos = {};
+      for (const slot of ['hat', 'trail', 'spear', 'kill']) if (Math.random() < 0.5) {
+        const list = COSMETICS.filter(c => c.slot === slot && c.price > 0);
+        f.cos[slot] = pick(list).id;
+      }
+    }
     f.progress = rand(0, scaleCost(scales) - 1);
     this.fish.push(f);
     this.bots.push(new BotController(f, this));
@@ -833,25 +925,26 @@ export class World {
   // Spill scales as food for everyone (slither-style). opts: from, dir, cone, R, along {x,y,a,len}, flesh
   dropOrbs(x, y, count, hue, opts = {}) {
     const R = opts.R || 16;
+    const big = count >= 60 ? Math.min(4, 1 + (count - 60) / 250) : 1;      // 1 (small fish) .. 4 (a boss): a sea of food
     const launch = (o, speedK) => {
       let px = x + rand(-8, 8), py = y + rand(-8, 8);
       if (opts.along) { const L = opts.along, k = rand(-0.5, 0.5) * L.len; px = L.x + Math.cos(L.a) * k + rand(-R, R) * 0.5; py = L.y + Math.sin(L.a) * k + rand(-R, R) * 0.5; }
       const a = opts.dir === undefined ? rand(0, TAU) : opts.dir + rand(-1, 1) * (opts.cone || 0.9);
-      const sp = (rand(120, 340) + R * 2.2) * speedK;
+      const sp = (rand(120, 340) + R * 2.2) * speedK * (big > 1 ? rand(0.6, Math.sqrt(big) * 1.25) : 1);
       o.x = clamp(px, 10, WORLD.w - 10); o.y = clamp(py, 10, WORLD.h - 10); o.vx = Math.cos(a) * sp; o.vy = Math.sin(a) * sp;
       o.from = opts.from || null;
       this.addItem(o);
     };
     if (count > 0) {
-      const n = Math.min(count, DROP_PIECES);
+      const n = Math.min(count, Math.round(DROP_PIECES * big));
       const base = Math.floor(count / n); let rem = count - base * n;
       for (let i = 0; i < n; i++) {
         const v = base + (rem > 0 ? 1 : 0); if (rem > 0) rem--;
         launch(new ScaleOrb(x, y, v, hue), 1);
       }
     }
-    const fleshTotal = Math.min(160, Math.round(opts.flesh || 0));
-    const nf = Math.min(DROP_PIECES, Math.ceil(fleshTotal / FOOD_MULT));
+    const fleshTotal = Math.min(160 * big, Math.round(opts.flesh || 0));
+    const nf = Math.min(Math.round(DROP_PIECES * big), Math.ceil(fleshTotal / FOOD_MULT));
     for (let i = 0; i < nf; i++) {
       const p = new Plankton(x, y, false);
       p.value = Math.max(1, Math.round(fleshTotal / nf)); p.h = hue + rand(-15, 15); p.size = rand(5.5, 7.5) + Math.min(3, p.value * 0.3); p.spill = true; p.age = 0; p.ttl = DROP_TTL_SPILL;
@@ -865,8 +958,21 @@ export class World {
     this.dropOrbs(victim.x, victim.y, lost, victim.hue, { R: victim.R, flesh: Math.max(4, lost * 1.5 + victim.progress / 2), along: { x: victim.x, y: victim.y, a: victim.angle, len: victim.R * (SNOUT + 1.3) } });
     victim.scales = 0;
     if (victim.towed) this.detachTorpedo(victim, false);
-    if (killer && killer !== victim) { killer.kills++; killer.extracted += lost; }
+    if (killer && killer !== victim) {
+      killer.kills++; killer.extracted += lost;
+      if (killer.isPlayer) {
+        killer.multi = this.time - (killer.lastKillT ?? -1e9) <= MULTI_KILL_WINDOW ? (killer.multi || 1) + 1 : 1;
+        killer.lastKillT = this.time;
+        // the most impressive thing about this kill
+        const k = victim.boss ? 'boss'
+          : killer.multi >= 5 ? 'unstoppable' : killer.multi === 4 ? 'rampage' : killer.multi === 3 ? 'triple'
+          : SPREE_STEPS[killer.kills] || (killer.multi === 2 ? 'double'
+          : lost >= 100 && lost >= killer.scales * 2 ? 'giant' : null);
+        if (k) this.tell(killer, 'streak', { k, n: killer.multi, kills: killer.kills, v: victim.name });
+      }
+    }
     this.fx('kill', victim.x, victim.y, { v: victim.id, k: killer ? killer.id : 0, R: Math.round(victim.R), h: Math.round(victim.hue) });
+    if (lost >= FEAST_SCALES) this.fx('feast', victim.x, victim.y, { R: Math.round(victim.R), n: lost });
     // kill feed for the whole room: with hundreds of fish only kills that matter (a player involved, or a big fish down)
     if (victim.isPlayer || (killer && killer.isPlayer) || lost >= FEED_MIN_SCALES)
       this.feed.push({ k: killer ? killer.name : 'the deep', how, v: victim.name, ki: killer ? killer.id : 0, vi: victim.id });

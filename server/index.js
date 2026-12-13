@@ -14,11 +14,14 @@ import { performance } from 'node:perf_hooks';
 import { Worker } from 'node:worker_threads';
 import crypto from 'node:crypto';
 import { WebSocketServer } from 'ws';
-import { STYLES, SPECIES_PRICE, starsForRun, sanitizeName } from '../public/shared.js';
+import { STYLES, SPECIES_PRICE, starsForRun, sanitizeName, VIP_STAR_BONUS } from '../public/shared.js';
 import * as accounts from './accounts.js';
 import * as social from './social.js';
+import * as payments from './payments.js';
 
 const PORT = +process.env.PORT || 3000;
+const DEV_STARS = +process.env.DEV_STARS || 0;      // testing only: every account gets topped up to this many ★
+if (DEV_STARS) console.warn(`DEV_STARS=${DEV_STARS}: every player gets free stars. Remove it before going public!`);
 const MAX_PLAYERS_PER_ROOM = +process.env.MAX_PLAYERS_PER_ROOM || 150;   // connected clients per room (fish cap stays MAX_FISH)
 const CORES = (os.availableParallelism ? os.availableParallelism() : os.cpus().length) || 1;
 const MAX_ROOMS = +process.env.MAX_ROOMS || CORES;                       // one busy room needs about one core
@@ -44,8 +47,9 @@ const server = http.createServer((req, res) => {
   if (cb) { social.handleCallback(cb[1], url, res, accounts); return; }
   const sh = url.pathname.match(/^\/s\/([A-Za-z0-9_-]{4,20})$/);
   if (sh) { sharePage(sh[1], req, res); return; }
+  if (url.pathname.startsWith('/pay/') && payments.handle(req, res, url, accounts, a => pushProfile(a, { paid: true }))) return;
   let p; try { p = decodeURIComponent(url.pathname); } catch { res.writeHead(400); res.end(); return; }   // malformed %-escape
-  if (p === '/') p = '/index.html';
+  if (p === '/' || /^\/r\/[A-Za-z0-9]{3,12}$/.test(p)) p = '/index.html';     // /r/<room code>: invite link, same game page
   const file = path.normalize(path.join(PUBLIC, p));
   if (!file.startsWith(PUBLIC + path.sep)) { res.writeHead(403); res.end(); return; }   // no path traversal
   fs.readFile(file, (err, data) => {
@@ -106,7 +110,7 @@ p{color:#cfe6f2}a{display:inline-block;margin-top:14px;padding:14px 30px;border-
 
 // send the latest stars / owned list / history to every open connection of this account
 function pushProfile(a, extra) {
-  const msg = JSON.stringify({ ...accounts.profile(a), providers: social.enabledProviders(), ...extra });
+  const msg = JSON.stringify({ ...accounts.profile(a), providers: social.enabledProviders(), pay: payments.provider(), ...extra });
   for (const c of clients.values()) if (c.acct === a && c.ws.readyState === 1) c.ws.send(msg);
 }
 
@@ -115,9 +119,14 @@ const rooms = [];
 const clients = new Map();          // cid -> { id, ws, room, acct, slow, bytes, msgs, msgWindow }
 const lastAcct = new Map();         // cid -> account, kept a little after a socket closes (its final award arrives later)
 let roomSeq = 0, clientSeq = 0;
+// invite code of a room, e.g. "K7QM2": short, no look-alike characters
+function newRoomCode() {
+  const A = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+  for (;;) { const c = Array.from(crypto.randomBytes(5), b => A[b % A.length]).join(''); if (!rooms.some(r => r.code === c)) return c; }
+}
 function openRoom() {
-  const r = { id: ++roomSeq, clients: new Set(), emptySince: performance.now(), stats: {}, bytes: 0, closing: false };
-  r.worker = new Worker(new URL('./room.js', import.meta.url), { workerData: { id: r.id } });
+  const r = { id: ++roomSeq, code: newRoomCode(), clients: new Set(), emptySince: performance.now(), stats: {}, bytes: 0, closing: false };
+  r.worker = new Worker(new URL('./room.js', import.meta.url), { workerData: { id: r.id, code: r.code } });
   r.worker.on('message', m => {
     if (m.t === 'out') {
       const l = m.l;
@@ -136,9 +145,9 @@ function openRoom() {
     else if (m.t === 'award') {
       let a = lastAcct.get(m.cid); if (!a) return;
       while (a.merged) a = a.merged;
-      const n = accounts.addStars(a, starsForRun(m));
+      const { stars: n, bonus } = accounts.rewardRun(a, starsForRun(m), VIP_STAR_BONUS);
       const rid = accounts.recordRun(a, { ...m, stars: n });
-      pushProfile(a, { gained: n, rid });
+      pushProfile(a, { gained: n, vipBonus: bonus, rid });
     }
   });
   r.worker.on('error', err => {
@@ -169,7 +178,9 @@ function pickRoom() {
 /* ---------------- connections ---------------- */
 const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 2048, perMessageDeflate: false });
 wss.on('connection', (ws, req) => {
-  const room = pickRoom();
+  const want = (String(req.url).match(/[?&]r=([A-Za-z0-9]{3,12})/) || [])[1];
+  const invited = want && rooms.find(r => !r.closing && r.code === want.toUpperCase() && r.clients.size < MAX_PLAYERS_PER_ROOM);
+  const room = invited || pickRoom();
   if (!room) { ws.close(1013, 'server full'); return; }
   const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim() || (req.socket.encrypted ? 'https' : 'http');
   const origin = /^[\w.:\[\]-]+$/.test(req.headers.host || '') ? `${proto === 'https' ? 'https' : 'http'}://${req.headers.host}` : null;
@@ -177,6 +188,7 @@ wss.on('connection', (ws, req) => {
   clients.set(c.id, c); room.clients.add(c.id);
   ws.binaryType = 'arraybuffer';
   room.worker.postMessage(['join', c.id]);
+  ws.send(JSON.stringify({ t: 'room', code: room.code, want: want || null, ok: !want || !!invited, players: room.clients.size }));
   ws.on('message', (data, isBinary) => {
     // flood protection: more than 120 messages a second closes the connection
     const now = performance.now();
@@ -189,7 +201,9 @@ wss.on('connection', (ws, req) => {
     if (m.t === 'hello') {
       if (c.acct) return;
       c.acct = accounts.getOrCreate(m.token); lastAcct.set(c.id, c.acct);
-      ws.send(JSON.stringify({ ...accounts.profile(c.acct), providers: social.enabledProviders() }));
+      // testing only: DEV_STARS=100000 tops every account up to that many ★ when it connects
+      if (DEV_STARS > 0 && c.acct.stars < DEV_STARS) accounts.grant(c.acct, { stars: DEV_STARS - c.acct.stars });
+      ws.send(JSON.stringify({ ...accounts.profile(c.acct), providers: social.enabledProviders(), pay: payments.provider() }));
       return;
     }
     while (c.acct && c.acct.merged) { c.acct = c.acct.merged; lastAcct.set(c.id, c.acct); }   // logged in from another tab
@@ -204,9 +218,27 @@ wss.on('connection', (ws, req) => {
       if (!err) pushProfile(c.acct);
       return;
     }
+    if (m.t === 'store') {       // spend ★: buy / equip / claim
+      let err;
+      if (m.op === 'buy') err = accounts.storeBuy(c.acct, m.item);
+      else if (m.op === 'equip') err = accounts.equip(c.acct, String(m.slot), m.id ? String(m.id) : '');
+      else if (m.op === 'claimVip') err = accounts.claimVip(c.acct);
+      else if (m.op === 'claimPass') err = accounts.claimPass(c.acct, m.tier, !!m.prem);
+      else err = 'bad-op';
+      ws.send(JSON.stringify({ t: 'storeRes', op: m.op, item: m.item, ok: !err, err }));
+      if (!err) pushProfile(c.acct);
+      return;
+    }
+    if (m.t === 'checkout') {    // real money -> ★
+      const acct = c.acct;
+      payments.checkout(accounts, acct, m.pack, c.origin).then(r => { if (ws.readyState === 1) ws.send(JSON.stringify({ t: 'checkoutRes', pack: m.pack, ...r })); });
+      return;
+    }
+    if (m.t === 'emote' && !accounts.ownsEmote(c.acct, Math.floor(Number(m.i)))) return;
     if (m.t === 'join') {
       if (!accounts.owns(c.acct, Math.floor(Number(m.style)))) m.style = 0;   // locked species: play a Normal fish
       accounts.setName(c.acct, sanitizeName(m.name));
+      m.cos = accounts.loadout(c.acct);                                       // only what the account owns
     }
     room.worker.postMessage(['msg', c.id, m]);
   });
