@@ -29,6 +29,13 @@ const isIPhoneBrowser = () => /iPhone|iPod/.test(navigator.userAgent) && !isStan
 // which was the main cost on weak / integrated GPUs (measured: ~40 ms frames when zoomed out).
 const ATLAS_SIZE = 2048, ATLAS_CELL = 66;                    // 64 px sprite + 1 px padding each side (no colour bleed)
 const atlasPages = []; let atlasFree = Infinity;
+// drop every pre-rendered sprite: they are re-drawn on demand (after the browser lost the GPU canvases)
+function purgeSprites() {
+  atlasPages.length = 0; atlasFree = Infinity;
+  glowCache.clear(); bloomCache.clear(); planktonCache.clear(); scaleCache.clear();
+}
+// did the browser drop our sprite canvases? (GPU reset, driver hiccup, out of video memory)
+const spritesLost = () => atlasPages.some(p => p.g.isContextLost && p.g.isContextLost());
 function atlasStore(src) {
   const per = Math.floor(ATLAS_SIZE / ATLAS_CELL);
   if (atlasFree >= per * per) {
@@ -403,6 +410,7 @@ class Sound {
   }
   setBoost(level, speed) {
     if (!this.ctx || !this.boostGain) return;
+    if (!Number.isFinite(speed)) speed = 0;   // a NaN here used to throw every frame, before the picture was drawn
     if (level === this._bl && Math.abs(speed - this._bs) < 25) return;   // don't queue automation every frame
     this._bl = level; this._bs = speed;
     const t = this.ctx.currentTime;
@@ -553,6 +561,20 @@ function sampleBuf(buf, rt, out) {
   out.R = a.R + (b.R - a.R) * Math.min(k, 1);
   return true;
 }
+// where the buffer puts a fish at time t (no buffer trimming): interpolated, or extrapolated from the last two
+// snapshots up to 0.25 s past the newest one. Used to draw fish near you on YOUR time line (see updateEntities).
+function sampleAhead(buf, t, out) {
+  const n = buf.length; if (!n) return false;
+  const z = buf[n - 1];
+  if (t >= z.t || n === 1) {
+    const y = n > 1 ? buf[n - 2] : z, span = z.t - y.t, k = span > 1e-4 ? Math.min(0.25, t - z.t) / span : 0;
+    out.x = z.x + (z.x - y.x) * k; out.y = z.y + (z.y - y.y) * k; out.a = z.a; out.R = z.R; return true;
+  }
+  let i = n - 2; while (i > 0 && buf[i].t > t) i--;
+  const a = buf[i], b = buf[i + 1], k = Math.max(0, Math.min(1, (t - a.t) / Math.max(1e-4, b.t - a.t)));
+  out.x = a.x + (b.x - a.x) * k; out.y = a.y + (b.y - a.y) * k; out.a = a.a + angDiff(a.a, b.a) * k; out.R = a.R + (b.R - a.R) * k;
+  return true;
+}
 // seeded RNG so every client draws the same coral rock from the server's seed
 function mulberry32(a) { return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
 
@@ -681,6 +703,8 @@ class ReplayRecorder {
   }
 }
 const PROVIDER_NAME = { facebook: 'Facebook', tiktok: 'TikTok' };
+// pellets and scale orbs are drawn 12% bigger than their size on the wire (looks only: eating is decided by the server)
+const PELLET_DRAW_K = 1.12;
 // kill-streak announcements: [title, subtitle(e), hue, highlight rank (bigger = better clip), sound]
 const STREAKS = {
   double: ['DOUBLE KILL!', () => 'Two in a row', 45, 1, 'streak'],
@@ -706,9 +730,14 @@ class Game {
   constructor() {
     this.canvas = document.getElementById('c');
     this.ctx = this.canvas.getContext('2d');
+    // the browser can drop the GPU canvas (driver reset, alt-tab, low video memory): rebuild the sprites when it comes back
+    this.canvas.addEventListener('contextlost', e => { e.preventDefault && e.preventDefault(); this.lastErr = 'canvas lost'; });
+    this.canvas.addEventListener('contextrestored', () => this.rebuildSprites('restored'));
     const coarse = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
     this.quality = coarse ? 1 : 0; this.qual = QUALITY[this.quality];
-    this.perf = { avg: 16.7, check: 0, good: 0, fails: QUALITY.map(() => 0), fps: 60, showFps: !/[?&]nofps\b/.test(location.search) };
+    this.perf = { avg: 16.7, check: 0, good: 0, fails: QUALITY.map(() => 0), fps: 60, showFps: !/[?&](nofps|promo)\b/.test(location.search) };
+    this.promo = /[?&]promo\b/.test(location.search);   // trailer filming: no HUD (see drawHUD)
+    if (this.promo) document.body.classList.add('promo');
     this.detailSet = new Set(); this.drawList = [];
     this.resize(); addEventListener('resize', () => this.resize());
     this.time = 0; this.state = 'menu';
@@ -719,6 +748,8 @@ class Game {
     this.camTarget = null; this.player = null; this.myId = 0; this.banner = null; this.gainText = null;
     this.whirl = { x: WORLD.w / 2, y: WORLD.h / 2, r: 1300, rot: 0 };
     this.lb = { top: [], n: 0, h: 0, me: 0, mm: { f: [], t: [] } };
+    this.zoneS = this.zoneT = WORLD.w; this.frenzy = null; this.tip = null; this.tipGap = 1; this.aliveT = 0;
+    try { this.tipsSeen = new Set(JSON.parse(localStorage.getItem('spearfish_tips') || '[]')); } catch (e) { this.tipsSeen = new Set(); }
     this.deathTimer = -1; this.death = null;
     this.selectedHue = SKIN_HUES[0];
     this.aimAngle = 0; this.lastSend = 0; this.ping = 0; this.toff = undefined; this.roomId = 0;
@@ -776,7 +807,7 @@ class Game {
         this.rocks = m.rocks.map(([x, y, r, seed]) => { const o = { x, y, r, seed }; o.sprite = this.rockSprite(o); return o; });
         break;
       case 'joined':
-        this.myId = m.id; this.state = 'playing'; this.deathTimer = -1; this.death = null;
+        this.myId = m.id; this.state = 'playing'; this.deathTimer = -1; this.death = null; this.aliveT = 0; this.tip = null; this.tipGap = 1;
         this.input.firePressed = false;
         this.resetClips(); this.lastRid = null; this.myKills = 0; this.lastKillT = 0; this.updateShareUI();
         if (this.rec && this.recOn) this.rec.start(this.canvas, this.recFmt);
@@ -801,7 +832,7 @@ class Game {
       // events and our death happen on the server at "now"; the world is drawn INTERP s in the past, so hold them
       // back by INTERP: a kill then shows when the spear tip actually reaches the belly on screen
       case 'ev': setTimeout(() => { for (const e of m.e) this.onEvent(e); }, INTERP * 1000); break;
-      case 'lb': this.lb = m; this.radar = m.mm && m.mm.a ? Uint8Array.from(atob(m.mm.a), ch => ch.charCodeAt(0)) : null; break;
+      case 'lb': this.lb = m; if (m.mm && m.mm.a) this.radar = Uint8Array.from(atob(m.mm.a), ch => ch.charCodeAt(0)); this.onLbExtras(m); break;   // radar comes every other lb: keep the last one
       case 'died': setTimeout(() => this.onDied(m), INTERP * 1000); break;
       case 'pong': this.ping = Math.round(performance.now() - m.c); break;
       case 'profile':
@@ -894,7 +925,7 @@ class Game {
     const nA = v.getUint16(o, true); o += 2;
     for (let i = 0; i < nA; i++, o += ADD_BYTES) {
       const id = v.getUint32(o, true), x = v.getUint16(o + 4, true) / NET.POSQ, y = v.getUint16(o + 6, true) / NET.POSQ;
-      const kind = v.getUint8(o + 8), h = dqHue(v.getUint8(o + 9)), size = v.getUint8(o + 10) / 10, left = v.getUint8(o + 11);
+      const kind = v.getUint8(o + 8), h = dqHue(v.getUint8(o + 9)), size = v.getUint8(o + 10) / 10 * PELLET_DRAW_K, left = v.getUint8(o + 11);
       const it = { id, x, y, tx: x, ty: y, h, size, phase: rand(0, TAU), kind: kind === 2 ? 'orb' : 'plankton', rich: kind === 1,
         ttl: kind === 3 ? Math.max(0.5, left) : 0, life: left >= 255 ? Infinity : Math.max(1, left), age: 0, rot: rand(0, TAU), spin: rand(-1.6, 1.6) };   // left 255 = stays until eaten
       this.itemMap.set(id, it); this.itemsDirty = true;
@@ -916,9 +947,10 @@ class Game {
       if (now - this.lastSend > 500) { this.lastSend = now; this.sendJSON({ t: 'view', hw, hh }); }
       return;
     }
-    if (!force && now - this.lastSend < 15) return;
-    this.lastSend = now;
-    const c = this.ctrl;
+    const c = this.ctrl, ls = this._sent || (this._sent = { a: 9, th: -1, d: -1, aim: 9 });
+    const changed = Math.abs(angDiff(ls.a, c.angle)) > 0.004 || Math.abs(ls.th - c.throttle) > 0.02 || ls.d !== (c.dash ? 1 : 0) || Math.abs(angDiff(ls.aim, c.aim)) > 0.01;
+    if (!force && (now - this.lastSend < 15 || (!changed && now - this.lastSend < 100))) return;
+    this.lastSend = now; ls.a = c.angle; ls.th = c.throttle; ls.d = c.dash ? 1 : 0; ls.aim = c.aim;
     this.sendJSON({ t: 'in', a: +c.angle.toFixed(3), th: +c.throttle.toFixed(2), d: c.dash ? 1 : 0, f: c.fire ? 1 : 0, aim: +c.aim.toFixed(3), hw, hh });
     c.fire = false;
   }
@@ -959,10 +991,15 @@ class Game {
     if (!last || last.arr === undefined || dt <= 0) return;
     const prev = buf.length > 1 ? buf[buf.length - 2] : null;
     const spd = prev && last.t > prev.t ? Math.min(900, Math.hypot(last.x - prev.x, last.y - prev.y) / (last.t - prev.t)) : 0;
-    const turn = SH.fishTurn(p.R) * (p.dashing ? 0.9 : 1), lat = Math.min(0.35, (this.ping || 60) / 1000);
+    // timing: use the snapshot's server time mapped through the smoothed clock offset (toff), NOT its raw arrival
+    // time - arrivals jitter by ~+-8 ms on Windows timers, which made the replay window (and the camera) shake 30x/s.
+    // The ping is smoothed too, so a new ping reading doesn't jolt the fish.
+    const rawLat = Math.min(0.35, (this.ping || 60) / 1000);
+    this._latS = this._latS === undefined ? rawLat : this._latS + (rawLat - this._latS) * Math.min(1, dt * 0.5);
+    const turn = SH.fishTurn(p.R) * (p.dashing ? 0.9 : 1), lat = this._latS, toff = this.toff || 0;
     const sim = (snap, v) => {
       let a = snap.a, x = snap.x, y = snap.y;
-      const from = snap.arr - lat;
+      const from = snap.t + toff - lat;
       for (const h of hist) {
         if (h.t <= from) continue;
         a += clamp(angDiff(a, h.a), -turn * h.dt, turn * h.dt);
@@ -980,8 +1017,108 @@ class Game {
     const k = Math.exp(-dt * 7); e.x *= k; e.y *= k; e.a *= k;
     const ox = p.x, oy = p.y;
     p.x = r.x + e.x; p.y = r.y + e.y; p.angle = r.a + e.a;
+    // the prediction knows nothing about other fish: keep it out of their bodies as drawn, like the server does
+    // (else your spear visibly slides through a fish for a moment while you wiggle, until the server's answer arrives)
+    // a fast swing can carry the spear right across a small fish between two frames: then stay where we were last frame
+    // (the spear rests against the fish until the server pushes it aside)
+    const sp = this._solidPrev;
+    if (sp && Math.abs(sp.x - p.x) + Math.abs(sp.y - p.y) < 150 && this.sweptThrough(p)) {   // (not across a respawn / teleport)
+      const da = angDiff(p.angle, sp.a), dx = sp.x - p.x, dy = sp.y - p.y;
+      e.a += da; e.x += dx; e.y += dy; p.angle += da; p.x += dx; p.y += dy;
+    }
+    for (let i = 0; i < 2; i++) { const push = this.solidSelf(p); if (!push) break; e.x += push.x; e.y += push.y; }   // 2 rounds: one push can lead into another fish
+    this.saveSolid(p);
     p.lastSpeed += (Math.hypot(p.x - ox, p.y - oy) / dt - p.lastSpeed) * Math.min(1, dt * 10);
     p.px = p.x; p.py = p.y;
+  }
+
+  // the spear, in world space, and the other fish's body circles (x, y, r) as drawn
+  spearOf(p) {
+    const R = p.R, c = Math.cos(p.angle), sn = Math.sin(p.angle), sk = SH.snoutK(R);
+    return { bx: p.x + c * R * 1.1, by: p.y + sn * R * 1.1, tx: p.x + c * R * sk, ty: p.y + sn * R * sk, c, sn };
+  }
+  circlesOf(f, out) {
+    const fc = Math.cos(f.angle), fs = Math.sin(f.angle);
+    for (let i = 0; i < BODY_CIRCLES.length; i++) {
+      const [ox, oy, orr] = BODY_CIRCLES[i];
+      out[3 * i] = f.x + fc * ox * f.R - fs * oy * f.R; out[3 * i + 1] = f.y + fs * ox * f.R + fc * oy * f.R; out[3 * i + 2] = orr * f.R;
+    }
+    return out;
+  }
+  // may my spear tip enter f's belly? (the server's spearMayEnter, without the cooldowns we don't know)
+  mayEnterBelly(S, f) {
+    const fc = Math.cos(f.angle), fs = Math.sin(f.angle);
+    const lx = (S.tx - f.x) * fc + (S.ty - f.y) * fs, ly = -(S.tx - f.x) * fs + (S.ty - f.y) * fc;
+    return S.c * -fs + S.sn * fc < SH.BELLY_DOT && ly > 0 && Math.abs(lx) < (SH.BELLY_ZONE.rx + 0.05) * f.R;
+  }
+  // did a body circle of a fish on screen cross my spear's shaft since last frame? (same test as the server's spearVsBody)
+  sweptThrough(p) {
+    const P = this._solidPrev, S = this.spearOf(p), tmp = this._circTmp || (this._circTmp = new Float64Array(BODY_CIRCLES.length * 3));
+    const ex = S.tx - S.bx, ey = S.ty - S.by, L2 = ex * ex + ey * ey || 1, L = Math.sqrt(L2);
+    const pex = P.tx - P.bx, pey = P.ty - P.by, pL2 = pex * pex + pey * pey || 1, pL = Math.sqrt(pL2);
+    for (const f of this.drawList) {
+      if (f === p || !f.alive || !f._sc || f._scN !== P.n) continue;
+      const reach = (p.R + f.R) * SNOUT + 40;
+      if (Math.abs(f.x - p.x) > reach || Math.abs(f.y - p.y) > reach) continue;
+      if (this.mayEnterBelly(S, f)) continue;
+      const cur = this.circlesOf(f, tmp), prv = f._sc;
+      for (let i = 0; i < cur.length; i += 3) {
+        const cx = cur[i], cy = cur[i + 1], r = cur[i + 2], px = prv[i], py = prv[i + 1];
+        const sNow = (ex * (cy - S.by) - ey * (cx - S.bx)) / L, sPrev = (pex * (py - P.by) - pey * (px - P.bx)) / pL;
+        if (sNow * sPrev >= 0 || Math.abs(sPrev) < r * 0.5) continue;
+        const tNow = ((cx - S.bx) * ex + (cy - S.by) * ey) / L2, tPrev = ((px - P.bx) * pex + (py - P.by) * pey) / pL2;
+        const tX = tPrev + (tNow - tPrev) * (sPrev / (sPrev - sNow)), slack = r / L;
+        if (tX >= -slack && tX <= 1 + slack) return true;
+      }
+    }
+    return false;
+  }
+  saveSolid(p) {
+    const n = (this._solidPrev ? this._solidPrev.n : 0) + 1, S = this.spearOf(p);
+    this._solidPrev = { n, a: p.angle, x: p.x, y: p.y, bx: S.bx, by: S.by, tx: S.tx, ty: S.ty };
+    for (const f of this.drawList) if (f !== p) { f._sc = this.circlesOf(f, f._sc || new Float64Array(BODY_CIRCLES.length * 3)); f._scN = n; }
+  }
+  // push your (predicted) fish out of the other fish on screen: your spear vs their bodies, your body vs their bodies and
+  // spears. Only your fish moves (the others are drawn where the server had them). A spear going into a belly may enter.
+  solidSelf(p) {
+    const R = p.R, c = Math.cos(p.angle), sn = Math.sin(p.angle), sk = SH.snoutK(R);
+    const bx = p.x + c * R * 1.1, by = p.y + sn * R * 1.1, tx = p.x + c * R * sk, ty = p.y + sn * R * sk;
+    let px = 0, py = 0;
+    const segPush = (ax, ay, ex, ey, cx, cy, cr, sign) => {   // circle (cx, cy, cr) vs segment a->e: push the segment's owner
+      const lx = ex - ax, ly = ey - ay, L2 = lx * lx + ly * ly || 1, t = clamp(((cx - ax) * lx + (cy - ay) * ly) / L2, 0, 1);
+      const qx = ax + lx * t, qy = ay + ly * t, dx = qx - cx, dy = qy - cy, d = Math.hypot(dx, dy), pen = cr + 1.5 - d;
+      if (pen <= 0) return;
+      const nx = d > 0.001 ? dx / d : -ly / Math.sqrt(L2), ny = d > 0.001 ? dy / d : lx / Math.sqrt(L2);
+      px += nx * pen * sign; py += ny * pen * sign;
+    };
+    for (const f of this.drawList) {
+      if (f === p || !f.alive) continue;
+      const reach = (R + f.R) * SNOUT + 20;
+      if (Math.abs(f.x - p.x) > reach || Math.abs(f.y - p.y) > reach) continue;
+      const fc = Math.cos(f.angle), fs = Math.sin(f.angle);
+      // may my spear enter its belly? (same test as the server's spearMayEnter, without the cooldowns we don't know)
+      const nx = -fs, ny = fc, lx = (tx - f.x) * fc + (ty - f.y) * fs, ly = -(tx - f.x) * fs + (ty - f.y) * fc;
+      const intoBelly = c * nx + sn * ny < SH.BELLY_DOT && ly > 0 && Math.abs(lx) < (SH.BELLY_ZONE.rx + 0.05) * f.R;
+      const fsk = SH.snoutK(f.R), fbx = f.x + fc * f.R * 1.1, fby = f.y + fs * f.R * 1.1, ftx = f.x + fc * f.R * fsk, fty = f.y + fs * f.R * fsk;
+      for (const [ox, oy, orr] of BODY_CIRCLES) {
+        const cx = f.x + fc * ox * f.R - fs * oy * f.R, cy = f.y + fs * ox * f.R + fc * oy * f.R, cr = orr * f.R;
+        if (!intoBelly) segPush(bx, by, tx, ty, cx, cy, cr, 1);                       // my spear vs its body
+        for (const [mx, my, mr] of BODY_CIRCLES) {                                      // my body vs its body
+          const ax = p.x + c * mx * R - sn * my * R, ay = p.y + sn * mx * R + c * my * R;
+          const dx = ax - cx, dy = ay - cy, d = Math.hypot(dx, dy), pen = mr * R + cr - d;
+          if (pen > 0 && d > 0.001) { px += dx / d * pen * 0.5; py += dy / d * pen * 0.5; }
+        }
+      }
+      for (const [mx, my, mr] of BODY_CIRCLES) {                                        // its spear vs my body
+        const ax = p.x + c * mx * R - sn * my * R, ay = p.y + sn * mx * R + c * my * R;
+        segPush(fbx, fby, ftx, fty, ax, ay, mr * R, -1);
+      }
+    }
+    if (!px && !py) return null;
+    const m = Math.hypot(px, py), cap = Math.max(R, 40);       // never jump further than about one body radius per frame
+    if (m > cap) { px *= cap / m; py *= cap / m; }
+    p.x += px; p.y += py; p.px = p.x; p.py = p.y;
+    return { x: px, y: py };
   }
 
   /* ---------- per-frame client state ---------- */
@@ -992,9 +1129,20 @@ class Game {
       this.fish = this.fish.filter(f => { if (!f.goneAt || rt < f.goneAt) return true; if (this.fishMap.get(f.id) === f) this.fishMap.delete(f.id); return false; });
       if (this.player && !this.fishMap.has(this.player.id)) this.player = null;
     }
+    // Your fish is predicted to "now", the others are drawn INTERP + ping in the past: a fish you chase at 360 px/s is
+    // drawn ~50 px behind where it really is, i.e. on your spear. Fish near you are drawn on your time line instead
+    // (extrapolated from their last snapshots), blending back to the smooth past view with distance.
+    const me = this.player && this.player._predSnap && this.state === 'playing' && !this.noLead ? this.player : null;   // (noLead: for tests)
+    const lead = INTERP + (this._latS || 0.06), s2 = this._s2 || (this._s2 = {});
     for (const f of this.fish) {
       if (!sampleBuf(f.buf, rt, s)) continue;
       if (f === this.player && f._predSnap && this.state === 'playing') { f.R = s.R; this.fishVisuals(f, dt); continue; }   // own fish: predictSelf places it
+      if (me) {
+        const near = (me.R + s.R) * SNOUT + 60, d = Math.hypot(s.x - me.x, s.y - me.y), w = clamp(2 - d / near, 0, 1);
+        if (w > 0 && sampleAhead(f.buf, rt + lead, s2)) {
+          s.x += (s2.x - s.x) * w; s.y += (s2.y - s.y) * w; s.a += angDiff(s.a, s2.a) * w;
+        }
+      }
       const ox = f.x, oy = f.y, first = f.px === null;
       f.x = s.x; f.y = s.y; f.angle = s.a; f.R = s.R;
       if (first) { f.px = f.x; f.py = f.y; f.lastSpeed = 0; }
@@ -1078,6 +1226,10 @@ class Game {
         break;
       case 'vanish': this.emit(e.x, e.y, 0, 0, 0.6, e.R * 0.5, e.h, 60, 80, 'ring', 0, 200); break;
       case 'elim': this.myKills++; this.lastKillT = performance.now(); this.text(e.x, e.y - 30, 'ELIMINATED!', '#ffd35c', 26, 1.4); this.showTaunts(); this.highlight('Kill', 0, true); break;
+      case 'bounty':
+        this.showBanner('BOUNTY CLAIMED!', `+${e.n} ★ for taking down ${e.v}`, 48, true);
+        this.sfx('streak2'); this.shake(12); this.buzz(100); this.highlight('Bounty', 4, true);
+        break;
       case 'streak': {
         const st = STREAKS[e.k]; if (!st || !p) break;
         this.showBanner(st[0], st[1](e), st[2], true);
@@ -1187,11 +1339,30 @@ class Game {
     document.getElementById('stPeak').textContent = d.peak || 0;
     document.getElementById('stKills').textContent = d.kills || 0;
     document.getElementById('stExtract').textContent = d.ext || 0;
-    document.getElementById('deathBy').textContent = d.by ? `You were ${d.how} by ${d.by} (${d.bys} scales)` : '';
+    const why = this.deathWhy(d);
+    document.getElementById('deathBy').textContent = why[0];
+    document.getElementById('deathWhy').textContent = why[1];
     document.getElementById('deathTitle').textContent = d.how === 'torpedoed' ? 'YOU WERE TORPEDOED' : 'YOU WERE SPEARED';
     this.updateDeathStars();
     if (this.clips.length && this.clipSel < 0) this.selectClip(this.bestClip());
     document.getElementById('death').classList.remove('hidden');
+  }
+  // [what happened, a tip]: "X speared your belly from behind (240 scales, 12× your size)"
+  deathWhy(d) {
+    if (!d.by) return ['', ''];
+    const w = d.why || {}, ratio = w.vs ? w.ks / Math.max(1, w.vs) : 0;
+    const x = ratio >= 10 ? String(Math.round(ratio)) : ratio.toFixed(1).replace(/\.0$/, '');
+    const size = !w.vs ? `${d.bys} scales` : ratio >= 1.5 ? `${d.bys} scales, ${x}× your size`
+      : ratio <= 0.67 ? `${d.bys} scales, smaller than you` : `${d.bys} scales, about your size`;
+    const from = { behind: ' from behind', side: ' from the side', front: ' head-on' }[w.dir] || '';
+    if (d.how === 'torpedoed') return [`${d.by} hit you with a torpedo${w.tv ? ' (' + w.tv + ')' : ''}${from} · ${size}`,
+      'Tip: a fish towing a torpedo can fire it at you. Swim sideways out of its line.'];
+    if (w.vs && ratio < 1) return [`${d.by} stabbed your belly${from} and took your last scales · ${size}`,
+      'Tip: smaller fish can\'t kill you in one hit, but every belly stab costs scales. Point your spear at them.'];
+    return [`${d.by} speared your belly${from} · ${size}`,
+      w.dir === 'behind' ? 'Tip: red dots on the radar are bigger fish. Check behind you before you stop to eat.'
+        : w.dir === 'front' ? 'Tip: one hit from a bigger fish is deadly. Turn away or boost before its spear reaches you.'
+        : 'Tip: your orange belly is your weak spot. Keep it turned away from fish with red names.'];
   }
   /* ---------- accounts: social login, history ---------- */
   // back from Facebook / TikTok: the server put our account token in the URL fragment (never sent to any server)
@@ -1421,6 +1592,36 @@ class Game {
     }
   }
   loop(now) {
+    requestAnimationFrame(t => this.loop(t));      // first: an error in this frame must not stop the game
+    try { this.frame(now); }
+    catch (err) {
+      this.errN = (this.errN || 0) + 1; this.lastErr = String(err && err.message || err);
+      if (this.errN <= 5) console.error('frame error', err);
+      try { this.ctx.setTransform(1, 0, 0, 1, 0, 0); this.ctx.globalAlpha = 1; this.ctx.globalCompositeOperation = 'source-over'; } catch (e) { /* ignore */ }
+    }
+  }
+  // keep the picture alive: lost canvases are rebuilt, a broken camera / position is reset
+  healthCheck() {
+    const ctx = this.ctx;
+    if ((ctx.isContextLost && ctx.isContextLost()) || spritesLost()) { this.rebuildSprites('lost'); return; }
+    const c = this.cam, p = this.player;
+    if (p && ![p.x, p.y, p.angle, p.R].every(Number.isFinite)) {
+      const z = p.buf && p.buf[p.buf.length - 1];
+      if (z) { p.x = z.x; p.y = z.y; p.angle = z.a; p.R = z.R; } else { p.x = this.whirl.x; p.y = this.whirl.y; p.angle = 0; p.R = 18; }
+      p._err = { x: 0, y: 0, a: 0 }; this.inHist = []; this.lastErr = 'player position reset';
+    }
+    for (const f of this.fish) if (!Number.isFinite(f.lastSpeed)) f.lastSpeed = 0;
+    if (![c.x, c.y, c.zoom].every(Number.isFinite)) { c.x = p ? p.x : this.whirl.x; c.y = p ? p.y : this.whirl.y; c.zoom = 0.6; this.lastErr = 'camera reset'; }
+  }
+  rebuildSprites(why) {
+    purgeSprites(); this.dotPat = null;
+    for (const f of this.fish) f._body = null;
+    for (const r of this.rocks) r.sprite = this.rockSprite(r);
+    this.lastErr = 'canvas restored (' + why + ')'; this.rebuilds = (this.rebuilds || 0) + 1;
+    console.warn('sprites rebuilt:', why);
+  }
+  frame(now) {
+    if (now - (this._hcT || 0) > 1000 || !Number.isFinite(this.cam.x)) { this._hcT = now; this.healthCheck(); }
     this.trackPerf(now - this.last);
     let dt = (now - this.last) / 1000; this.last = now;
     dt = clamp(dt, 0, 0.1);
@@ -1434,10 +1635,13 @@ class Game {
     for (const t of this.texts) t.update(dt);
     compact(this.texts, t => t.life > 0);
     if (this.banner) { this.banner.t -= dt; if (this.banner.t <= 0) this.banner = null; }
+    this.zoneS += (this.zoneT - this.zoneS) * Math.min(1, dt * 3);
+    if (this.state === 'playing' && this.player) { this.aliveT += dt; this.updateTips(dt); }
+    this.frenzyFx(dt);
     if (this.deathTimer > 0) { this.deathTimer -= dt; if (this.deathTimer <= 0) this.showDeath(); }
     const pl = this.player, boosting = this.state === 'playing' && pl && pl.dashing;
-    this.sound.setBoost(boosting ? 1 : 0, pl ? pl.lastSpeed : 0);
-    this.sound.ambient(dt, this.state === 'playing');
+    try { this.sound.setBoost(boosting ? 1 : 0, pl ? pl.lastSpeed : 0); this.sound.ambient(dt, this.state === 'playing'); }
+    catch (e) { this.lastErr = 'sound: ' + e.message; }   // sound must never cost us the picture
     this.updateCamera(dt);
     this.render();
     if (this.rec && this.rec.on) {
@@ -1445,7 +1649,6 @@ class Game {
       this.rec.frame(this.canvas, now, false, pl ? { name: pl.name, scales: pl.scales, kills: this.myKills, rank: this.lb.me } : null);
     }
     if (this.state === 'menu') this.drawPreviews(dt);
-    requestAnimationFrame(t => this.loop(t));
   }
   updateCamera(dt) {
     const cam = this.cam, p = this.player;
@@ -1458,6 +1661,7 @@ class Game {
       if (Math.hypot(tx - cam.x, ty - cam.y) > 4000) { cam.x = tx; cam.y = ty; }   // first frame / respawn far away: jump
       cam.x = lerp(cam.x, tx, Math.min(1, dt * follow)); cam.y = lerp(cam.y, ty, Math.min(1, dt * follow));
     }
+    if (this.promo && this.zoomK) zt *= this.zoomK;   // ?promo filming: closer camera
     cam.zoom = lerp(cam.zoom, zt, Math.min(1, dt * 1.8));
     cam.shake *= Math.exp(-dt * 9);
     cam.ox = (Math.random() * 2 - 1) * cam.shake; cam.oy = (Math.random() * 2 - 1) * cam.shake;
@@ -1534,14 +1738,19 @@ class Game {
       ctx.fillText(scales, x + w - 12, ry);
     };
     top.forEach((r, i) => row(r[0], r[1], r[2], r[3], r[4], i + 1, y + 36 + i * lh + lh / 2 - 4));
+    if (top.length && lb.bty && lb.bty[0] === top[0][0]) {   // bounty on #1
+      ctx.font = '600 13px "Segoe UI",sans-serif'; const sw = ctx.measureText(String(top[0][2])).width;
+      ctx.font = '800 11px "Segoe UI",sans-serif'; ctx.textAlign = 'right'; ctx.fillStyle = '#ffd35c';
+      ctx.fillText(`★${lb.bty[1]}`, x + w - 18 - sw, y + 36 + lh / 2 - 4);
+    }
     if (extra) { const p = this.player; row(p.id, p.name, p.scales, p.level, 1, pRank, y + 36 + top.length * lh + lh / 2 - 4); }
   }
   drawMinimap(ctx, x, y, size) {
     this.panel(ctx, x, y, size, size);
-    const s = (size - 12) / WORLD.w, ox = x + 6, oy = y + 6;
+    const Z = this.zoneBox(), s = (size - 12) / Z.s, ox = x + 6 - Z.x0 * s, oy = y + 6 - Z.y0 * s, bx = x + 6, by = y + 6;
     ctx.save();
-    this.roundRect(ctx, ox, oy, size - 12, size - 12, 8); ctx.clip();
-    ctx.fillStyle = 'rgba(10,60,100,0.35)'; ctx.fillRect(ox, oy, size - 12, size - 12);
+    this.roundRect(ctx, bx, by, size - 12, size - 12, 8); ctx.clip();
+    ctx.fillStyle = 'rgba(10,60,100,0.35)'; ctx.fillRect(bx, by, size - 12, size - 12);
     const w = this.whirl;
     ctx.strokeStyle = 'rgba(120,230,255,0.45)'; ctx.lineWidth = 1.2;
     ctx.beginPath(); ctx.arc(ox + w.x * s, oy + w.y * s, w.r * s, 0, TAU); ctx.stroke();
@@ -1550,7 +1759,7 @@ class Game {
     // radar: every fish as a dot, coloured by size relative to you: red = bigger (danger), green = smaller (prey), pale = about your size
     const rd = this.radar;
     if (rd) {
-      const k = (size - 12) / 256, mb = p ? Math.log2(p.scales + 1) * 18 : 60, dot = size < 120 ? 1.3 : 2;
+      const k = WORLD.w / 256 * s, mb = p ? Math.log2(p.scales + 1) * 18 : 60, dot = size < 120 ? 1.3 : 2;
       const cols = ['rgba(120,255,170,0.75)', 'rgba(230,240,255,0.6)', 'rgba(255,95,95,0.8)'];
       for (let c = 0; c < 3; c++) {
         ctx.fillStyle = cols[c];
@@ -1560,6 +1769,22 @@ class Game {
           const r = dot * (0.45 + rd[i + 2] / 160);   // bigger fish = bigger dot
           ctx.fillRect(ox + (rd[i] + 0.5) * k - r / 2, oy + (rd[i + 1] + 0.5) * k - r / 2, r, r);
         }
+      }
+    }
+    // food rain: a pulsing gold circle
+    const fz = this.frenzy;
+    if (fz) {
+      const live = fz.t + (this.time - fz.at) >= 0, pr = Math.max(4, fz.r * s) * (1 + 0.25 * Math.sin(this.time * 6));
+      ctx.fillStyle = live ? 'rgba(255,200,60,0.45)' : 'rgba(255,200,60,0.2)'; ctx.strokeStyle = '#ffd35c'; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.arc(ox + fz.x * s, oy + fz.y * s, pr, 0, TAU); ctx.fill(); ctx.stroke();
+    }
+    // other players: cyan diamonds
+    if (this.lb.hp) {
+      ctx.fillStyle = '#5ff2ff'; ctx.strokeStyle = 'rgba(0,0,0,0.7)'; ctx.lineWidth = 1;
+      for (const [id, hx, hy] of this.lb.hp) {
+        if (id === this.myId) continue;
+        const qx = ox + hx * s, qy = oy + hy * s, d = 3.6;
+        ctx.beginPath(); ctx.moveTo(qx, qy - d); ctx.lineTo(qx + d, qy); ctx.lineTo(qx, qy + d); ctx.lineTo(qx - d, qy); ctx.closePath(); ctx.fill(); ctx.stroke();
       }
     }
     // the top 5 on top of the radar
@@ -1741,6 +1966,7 @@ class Game {
   trackPerf(rawMs) {
     const pf = this.perf;
     if (!(rawMs > 0) || rawMs > 250) return;            // tab hidden / first frame: ignore
+    if (this.promo) return;                             // ?promo filming: keep full quality
     pf.avg += (rawMs - pf.avg) * 0.05;
     pf.fps = 1000 / pf.avg;
     pf.check += rawMs / 1000;
@@ -1817,14 +2043,14 @@ class Game {
       ctx.beginPath(); ctx.moveTo(p.x + c * p.R * 1.2, p.y + s * p.R * 1.2); ctx.lineTo(p.x + c * (p.R * 1.2 + TORPEDO_RANGE), p.y + s * (p.R * 1.2 + TORPEDO_RANGE)); ctx.stroke();
       ctx.restore();
     }
-    // fish: the nearest few (and the player) in full detail, the rest as cheap silhouettes
+    // fish: every fish on screen in full detail (the server does the simulation, the client only draws what it sees)
     const list = this.drawList; list.length = 0;
     for (const f of this.fish) if (f.alive && this.onScreen(f.x, f.y, f.R * 4)) { f._camD = dist2(f.x, f.y, cam.x, cam.y); list.push(f); }
     list.sort((a, b) => a._camD - b._camD);
     const detail = this.detailSet; detail.clear();
-    for (let i = 0, n = 0; i < list.length && n < this.qual.fish; i++) if (list[i].R * z > 6 || list[i].isPlayer) { detail.add(list[i]); n++; }
+    for (const f of list) detail.add(f);
     if (p && p.alive) detail.add(p);
-    this.drawWakes(ctx);          // wakes and afterimages only for detailed fish
+    this.drawWakes(ctx);
     this.drawBoostTrails(ctx);
     for (let i = list.length - 1; i >= 0; i--) this.drawFish(ctx, list[i], !detail.has(list[i]));   // far ones first, near ones on top
     // (belly cue outline removed: a belly only lights up / blinks when it is actually struck and loses scales)
@@ -1833,8 +2059,8 @@ class Game {
     ctx.globalCompositeOperation = 'lighter';
     for (const pt of this.particles) if (pt.x > vx0 - 60 && pt.x < vx1 + 60 && pt.y > vy0 - 60 && pt.y < vy1 + 60) pt.draw(ctx);
     ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
-    // arena boundary
-    this.drawBounds(ctx);
+    // arena boundary, food rain circle
+    this.drawBounds(ctx); this.drawFrenzy(ctx);
     // screen-space layers
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     this.drawLightRays(ctx);
@@ -1928,7 +2154,7 @@ class Game {
     });
     const pat = this.dotPat[far ? 1 : 0];
     if (pat) {
-      const ex0 = Math.max(0, x0), ey0 = Math.max(0, y0), ex1 = Math.min(WORLD.w, x1), ey1 = Math.min(WORLD.h, y1);
+      const Z = this.zoneBox(), ex0 = Math.max(Z.x0, x0), ey0 = Math.max(Z.y0, y0), ex1 = Math.min(Z.x1, x1), ey1 = Math.min(Z.y1, y1);
       if (ex1 > ex0 && ey1 > ey0) { ctx.fillStyle = pat; ctx.fillRect(ex0, ey0, ex1 - ex0, ey1 - ey0); }
     }
     // soft caustic blobs
@@ -2011,13 +2237,113 @@ class Game {
     ctx.setTransform(this.wt.k, 0, 0, this.wt.k, this.wt.ox, this.wt.oy);
     ctx.globalAlpha = 1;
   }
+  // the playable zone: grows / shrinks with the number of players (server: ZONE_MIN), centered on the whirlpool
+  zoneBox() {
+    const s = this.zoneS, h = s / 2, cx = this.whirl.x, cy = this.whirl.y;
+    return { x0: cx - h, y0: cy - h, x1: cx + h, y1: cy + h, s };
+  }
   drawBounds(ctx) {
+    const Z = this.zoneBox();
     ctx.strokeStyle = 'rgba(255,90,90,0.5)'; ctx.lineWidth = 6;
-    ctx.strokeRect(0, 0, WORLD.w, WORLD.h);
+    ctx.strokeRect(Z.x0, Z.y0, Z.s, Z.s);
     ctx.fillStyle = 'rgba(0,5,15,0.55)';
     const B = 40000;   // darkened outside, wide enough for the most zoomed-out camera
-    ctx.fillRect(-B, -B, WORLD.w + B * 2, B); ctx.fillRect(-B, WORLD.h, WORLD.w + B * 2, B);
-    ctx.fillRect(-B, 0, B, WORLD.h); ctx.fillRect(WORLD.w, 0, B, WORLD.h);
+    ctx.fillRect(Z.x0 - B, Z.y0 - B, Z.s + B * 2, B); ctx.fillRect(Z.x0 - B, Z.y1, Z.s + B * 2, B);
+    ctx.fillRect(Z.x0 - B, Z.y0, B, Z.s); ctx.fillRect(Z.x1, Z.y0, B, Z.s);
+  }
+  // food rain: a gold circle on the sea floor (dashed while it is announced, glowing while gold food falls)
+  drawFrenzy(ctx) {
+    const fz = this.frenzy; if (!fz || !this.onScreen(fz.x, fz.y, fz.r + 200)) return;
+    const t = fz.t + (this.time - fz.at), live = t >= 0, pulse = 0.5 + 0.5 * Math.sin(this.time * 4);
+    ctx.save();
+    if (live) {
+      ctx.globalCompositeOperation = 'lighter';
+      const g = ctx.createRadialGradient(fz.x, fz.y, 0, fz.x, fz.y, fz.r);
+      g.addColorStop(0, 'rgba(255,200,80,0.16)'); g.addColorStop(1, 'rgba(255,170,40,0)');
+      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(fz.x, fz.y, fz.r, 0, TAU); ctx.fill();
+      ctx.globalCompositeOperation = 'source-over';
+    }
+    ctx.strokeStyle = `rgba(255,211,92,${live ? 0.55 + 0.3 * pulse : 0.35 + 0.35 * pulse})`; ctx.lineWidth = 8;
+    ctx.setLineDash(live ? [] : [40, 28]); ctx.lineDashOffset = -this.time * 40;
+    ctx.beginPath(); ctx.arc(fz.x, fz.y, fz.r, 0, TAU); ctx.stroke();
+    ctx.restore();
+  }
+  // gold sparkles where the food rain is falling (client only, just for the look)
+  frenzyFx(dt) {
+    const fz = this.frenzy; if (!fz || fz.t + (this.time - fz.at) < 0 || !this.onScreen(fz.x, fz.y, fz.r)) return;
+    this._fzAcc = (this._fzAcc || 0) + dt * (this.quality >= 3 ? 10 : 25);
+    for (; this._fzAcc >= 1; this._fzAcc--) {
+      const a = rand(0, TAU), d = Math.sqrt(Math.random()) * fz.r;
+      this.emit(fz.x + Math.cos(a) * d, fz.y + Math.sin(a) * d, 0, 0, rand(0.4, 0.8), rand(3, 6), rand(38, 52), 100, 70, 'ring', 0, 40);
+    }
+  }
+  // extras that come with the leaderboard: zone size, food rain, bounty
+  onLbExtras(m) {
+    if (m.z) { this.zoneT = m.z; if (!this._zInit) { this._zInit = true; this.zoneS = m.z; } }
+    const fz = m.fz;
+    if (!fz) { this.frenzy = null; return; }
+    this.frenzy = { x: fz[0], y: fz[1], r: fz[2], t: fz[3], dur: fz[4], at: this.time };
+    if (this.state !== 'playing') return;
+    const key = fz[0] + ',' + fz[1];
+    if (fz[3] < 0 && this._fzWarn !== key) {
+      this._fzWarn = key;
+      this.showBanner('FOOD RAIN SOON', `Gold food falls in ${Math.ceil(-fz[3])} s · follow the gold arrow`, 45, false); this.sfx('streak');
+    } else if (fz[3] >= 0 && this._fzGo !== key) {
+      this._fzGo = key; this._fzWarn = key;
+      this.showBanner('FOOD RAIN!', 'Gold food is falling · go grab it', 45, true); this.sfx('streak2');
+    }
+  }
+  // short hints for new players, each shown once per device
+  updateTips(dt) {
+    if (this.tip) { this.tip.t -= dt; if (this.tip.t <= 0) { this.tip = null; this.tipGap = 1.5; } return; }
+    if ((this.tipGap -= dt) > 0) return;
+    const p = this.player, touch = this.input.touchMode, T = this.aliveT, others = (this.lb.hp || []).length > 1;
+    const list = [
+      ['eat', T > 0.8, 'Eat the glowing food to grow'],
+      ['boost', p.massOK && T > 3, touch ? 'Hold BOOST to sprint · it burns a little of your size' : 'Hold the left mouse button to sprint · it burns a little of your size'],
+      ['belly', T > 12, 'Stab the ORANGE BELLY of other fish with your spear'],
+      ['size', T > 22, 'Red names are bigger: one belly hit kills you · green names are your prey'],
+      ['torp', p.scales >= 5 && T > 30, 'Swim into a torpedo with a GREEN ring to tow it'],
+      ['fire', !!p.towed, touch ? 'Tap FIRE to launch your torpedo' : 'Right-click or Space fires your torpedo'],
+      ['players', others && T > 40, 'Cyan diamonds on the radar are other players'],
+    ];
+    for (const [k, ok, text] of list) {
+      if (!ok || this.tipsSeen.has(k)) continue;
+      this.tipsSeen.add(k); this.tip = { text, t: 5 };
+      try { localStorage.setItem('spearfish_tips', JSON.stringify([...this.tipsSeen])); } catch (e) { /* ignore */ }
+      return;
+    }
+  }
+  drawTip(ctx) {
+    const tp = this.tip; if (!tp || this.state !== 'playing') return;
+    const W = this.w, H = this.h, a = clamp(tp.t / 0.4, 0, 1) * clamp((5 - tp.t) / 0.3, 0, 1);
+    const y = this.input.touchMode ? H * 0.36 : 70;
+    ctx.globalAlpha = a; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.font = `700 ${Math.min(17, W / 26)}px "Segoe UI",sans-serif`;
+    const txt = '💡 ' + tp.text, bw = ctx.measureText(txt).width + 32;
+    this.roundRect(ctx, W / 2 - bw / 2, y - 18, bw, 36, 18);
+    ctx.fillStyle = 'rgba(3,20,38,0.78)'; ctx.fill(); ctx.strokeStyle = 'rgba(255,211,92,0.55)'; ctx.lineWidth = 1.5; ctx.stroke();
+    ctx.fillStyle = '#fff6d8'; ctx.fillText(txt, W / 2, y + 1);
+    ctx.globalAlpha = 1;
+  }
+  // an arrow at the screen edge pointing to the food rain while it is off screen
+  drawFrenzyArrow(ctx) {
+    const fz = this.frenzy, p = this.player;
+    if (!fz || !p || this.state !== 'playing' || this.onScreen(fz.x, fz.y, -fz.r * 0.5)) return;
+    const t = fz.t + (this.time - fz.at), [sx, sy] = this.w2s(fz.x, fz.y), W = this.w, H = this.h;
+    // a compass around your fish (clear of the HUD in the corners)
+    const a = Math.atan2(sy - H / 2, sx - W / 2), k = Math.min(W, H) * 0.34;
+    const x = W / 2 + Math.cos(a) * k, y = H / 2 + Math.sin(a) * k, pulse = 1 + 0.12 * Math.sin(this.time * 6);
+    ctx.save(); ctx.translate(x, y);
+    ctx.save(); ctx.rotate(a); ctx.scale(pulse, pulse);
+    ctx.fillStyle = '#ffd35c'; ctx.strokeStyle = 'rgba(60,30,0,0.8)'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(16, 0); ctx.lineTo(-10, -12); ctx.lineTo(-4, 0); ctx.lineTo(-10, 12); ctx.closePath(); ctx.fill(); ctx.stroke();
+    ctx.restore();
+    ctx.font = '800 12px "Segoe UI",sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    const lbl = t < 0 ? `FOOD RAIN · ${Math.ceil(-t)}s` : `FOOD RAIN · ${Math.max(0, Math.ceil(fz.dur - t))}s left`;
+    const ly = Math.sin(a) > 0 ? 24 : -24;
+    ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,10,25,0.8)'; ctx.strokeText(lbl, 0, ly); ctx.fillStyle = '#ffe9a8'; ctx.fillText(lbl, 0, ly);
+    ctx.restore();
   }
   drawLightRays(ctx) {
     ctx.save(); ctx.globalCompositeOperation = 'lighter';
@@ -2101,7 +2427,7 @@ class Game {
   // Pre-rendered body (gradient, outline, bars/stripe, overlapping scale texture) for one fish.
   // Re-drawn only when the fish's on-screen size changes by >12% or its tier / colour changes.
   bodySprite(f, body, back, belly) {
-    const k = clamp(this.cam.zoom * this.dpr, 0.08, 2.5), R = f.R, px = R * k;
+    const k = Math.min(clamp(this.cam.zoom * this.dpr, 0.08, 2.5), 1024 / (2.75 * Math.max(1, f.R))), R = f.R, px = R * k;   // (at most ~1024 px wide: video memory)
     let b = f._body;
     if (b && b.style === f.style && b.hue === f.hue && Math.abs(b.px - px) / b.px < 0.12) return b;
     const pad = 3, pw = Math.ceil(2.75 * px) + pad * 2, ph = Math.ceil(1.5 * px) + pad * 2;
@@ -2451,7 +2777,7 @@ class Game {
       ctx.fillStyle = `hsl(${h + 180},100%,78%)`; ctx.beginPath(); ctx.arc(lx, ly, 0.11 * R, 0, TAU); ctx.fill();
     }
     // spear snout
-    const sn = SNOUT * R;
+    const sn = SH.snoutK(R) * R;   // big fish: relatively shorter spear (matches the server hitbox)
     const look = f.cos && f.cos.spear ? spearLook(f.cos.spear, time) : null;
     let sg = look ? look[1] : tier === 3 ? `hsl(${h + 160},70%,60%)` : '#e4ecf3';
     if (!lite) {
@@ -2487,10 +2813,11 @@ class Game {
   drawLabels(ctx) {
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     // only the nearest fish get name tags (drawList is sorted by distance in render)
-    const list = this.drawList, n = Math.min(list.length, this.qual.labels);
+    const list = this.drawList, n = list.length;   // every fish on screen gets its name tag
     for (let i = 0; i < list.length; i++) {
       const f = list[i];
-      if (i >= n && !f.isPlayer) continue;
+      const king = this.lb.bty && this.lb.bty[0] === f.id;
+      if (i >= n && !f.isPlayer && !king) continue;
       if (!f.alive || !this.onScreen(f.x, f.y, 80)) continue;
       const [sx, sy] = this.w2s(f.x, f.y);
       const y = sy - f.R * 1.35 * this.cam.zoom - 14;   // above the hat if it has one
@@ -2505,6 +2832,12 @@ class Game {
         ctx.textAlign = 'left'; ctx.fillStyle = nc; ctx.fillText(f.name, sx - full / 2, y);
         ctx.fillStyle = sizeCol; ctx.fillText(`  ${f.scales}`, sx - full / 2 + nw, y); ctx.textAlign = 'center';
       } else { ctx.fillStyle = sizeCol; ctx.fillText(label, sx, y); }
+      if (king) {     // the #1 fish carries a bounty in stars
+        const bt = `👑 BOUNTY ★${this.lb.bty[1]}`, by = y - 19;
+        ctx.font = '900 13px "Segoe UI",sans-serif'; ctx.strokeText(bt, sx, by);
+        ctx.fillStyle = `hsl(45,100%,${62 + 10 * Math.sin(this.time * 5)}%)`; ctx.fillText(bt, sx, by);
+        ctx.font = `700 ${f.isPlayer ? 14 : 12}px "Segoe UI",sans-serif`;
+      }
       if (f.emote && this.time - f.emote.t < 2.6) {
         const age = this.time - f.emote.t, a = Math.min(1, (2.6 - age) / 0.4), pop = 1 + Math.max(0, 0.25 - age) * 2;
         ctx.globalAlpha = a; ctx.font = `${Math.round(30 * pop)}px "Segoe UI Emoji","Apple Color Emoji",sans-serif`;
@@ -2547,6 +2880,7 @@ class Game {
     const small = W < 700, phone = touch && Math.min(W, H) < 500;
     const p = this.player, showStam = this.state === 'playing' && p && p.alive && !touch;   // on touch the ACTION stick's ring shows it
     const mm = phone ? 78 : touch ? small ? 120 : 160 : 170;
+    if (this.promo) { this.drawBanner(ctx); return; }   // ?promo: filming trailers, only the sea, the fish and the big texts
     if (phone) {
       // phones: small HUD in the corners so the sea and the fish get the screen
       ctx.save(); ctx.translate(W - 8, 8); ctx.scale(0.8, 0.8);
@@ -2561,10 +2895,14 @@ class Game {
     if (this.perf.showFps) {
       ctx.textAlign = 'center'; ctx.textBaseline = 'top'; ctx.font = '700 12px "Segoe UI",sans-serif';
       ctx.fillStyle = this.perf.fps < 45 ? '#ff9d7a' : '#9fffc8';
-      ctx.fillText(`${Math.round(this.perf.fps)} FPS (${this.perf.avg.toFixed(1)} ms) · ping ${this.ping} ms · ${this.drawList.length} fish on screen / ${this.lb.n} in room · ${this.lb.h} players · room ${this.roomId} · quality ${QUALITY.length - this.quality}/${QUALITY.length} · F to hide`, W / 2, touch ? 112 : 6);
+      ctx.fillText(`${Math.round(this.perf.fps)} FPS (${this.perf.avg.toFixed(1)} ms) · ping ${this.ping} ms · ${this.drawList.length} fish on screen / ${this.lb.n} in room · ${this.lb.h} players · room ${this.roomId} · quality ${QUALITY.length - this.quality}/${QUALITY.length}${this.lastErr ? ' · ⚠ ' + this.lastErr + (this.errN ? ' (' + this.errN + ' errors)' : '') : ''} · F to hide`, W / 2, touch ? 112 : 6);
     }
     if (touch && this.state === 'playing' && p && p.alive) this.drawSticks(ctx, p);
-    // banner
+    this.drawFrenzyArrow(ctx); this.drawTip(ctx);
+    this.drawBanner(ctx);
+  }
+  drawBanner(ctx) {
+    const W = this.w, H = this.h;
     if (this.banner && this.state === 'playing') {
       const b = this.banner, a = clamp(b.t / 0.5, 0, 1) * clamp((2.6 - b.t) / 0.2, 0, 1);
       ctx.globalAlpha = a; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';

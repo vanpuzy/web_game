@@ -114,7 +114,23 @@ export const QUALITY = [
   { dpr: 0.75, fish: 4,  labels: 7,  particles: 400,  rays: false, caustics: false },
 ];
 export const TORPEDO_TARGET = 100;                         // idle torpedoes on the whole map (was ~460: lighter for the server)
-export const TORPEDO_REFILL = 8;                         // a missing idle torpedo comes back after ~8 s on average (more missing = faster refill)
+export const TORPEDO_REFILL = 8;
+// ---------- Living sea: the playable zone grows and shrinks with the number of human players ----------
+// so a handful of friends in a 500-slot room meet each other instead of only meeting bots. Centered on the whirlpool.
+// The room always holds MAX_FISH fish (bots + players), with the full map's food and torpedoes: a small zone is simply
+// a crowded, more intense sea (1 player: ~2x the fish per screen of the full map).
+//   side (3x the area it had: 12k -> 20.8k): 0-1 player 20.8k · 2: 27.4k · 3+: the full map (30k)
+export const ZONE_MIN = 20800;
+export const zoneSide = humans => Math.min(WORLD.w, Math.round(ZONE_MIN * Math.max(1, humans) ** 0.4 / 100) * 100);
+export const ZONE_GROW = 600;          // px/s the side grows when players join (fast: newcomers need room)
+export const ZONE_SHRINK = 60;         // px/s the side shrinks when players leave (slow: the wall creeps in)
+export const ZONE_SHRINK_WAIT = 30;    // s with fewer players before it starts to shrink
+// ---------- Food rain: every FRENZY_EVERY s a circle near the players rains gold pellets for FRENZY_DUR s ----------
+// announced FRENZY_WARN s ahead and marked on the radar, so everyone swims there and fights over it
+export const FRENZY_EVERY = 180, FRENZY_FIRST = 75, FRENZY_WARN = 12, FRENZY_DUR = 25, FRENZY_R = 650, FRENZY_RATE = 30;
+// ---------- Bounty: a player who takes down the #1 fish (BOUNTY_MIN+ scales) earns extra stars ----------
+export const BOUNTY_MIN = 100;
+export const bountyStars = scales => Math.max(10, Math.min(100, Math.round(scales / 10)));                         // a missing idle torpedo comes back after ~8 s on average (more missing = faster refill)
 // Bots come in 4 skill tiers (rolled once per bot):
 //   1 Easy   35%: harmless (15%: only eats and runs, can't hurt) + dumb (20%: slow, short-sighted, bad aim)
 //   2 Normal 45%: ordinary hunters
@@ -151,8 +167,9 @@ export const SPECIES_TIER = p => p === 0 ? 'Free' : p <= 500 ? 'Common' : p <= 1
 export const FREE_SPECIES = SPECIES_PRICE.map((p, i) => p === 0 ? i : -1).filter(i => i >= 0);
 // stars for one life: 1 per 5 peak scales + 3 per kill + 1 per 30 s survived, at most 500
 // (a decent 10-minute run with peak 200 and 5 kills: 40 + 15 + 20 = 75 ★)
-export const starsForRun = ({ peak = 0, kills = 0, secs = 0 }) =>
-  Math.max(0, Math.min(500, Math.floor(peak / 5) + kills * 3 + Math.floor(secs / 30)));
+// + bounty: stars for taking down the #1 fish (bountyStars)
+export const starsForRun = ({ peak = 0, kills = 0, secs = 0, bounty = 0 }) =>
+  Math.max(0, Math.min(500, Math.floor(peak / 5) + kills * 3 + Math.floor(secs / 30) + Math.max(0, Math.min(300, +bounty || 0))));
 
 /* ---------- Store: everything in the game is bought with stars ★; real money only buys stars ----------
    Rule of thumb: 1 USD ≈ 1,000 ★ (bigger packs add a bonus). Prices below are in ★ unless they say usd. */
@@ -259,7 +276,10 @@ export const BELLY_ZONE = { cy: 0.32, rx: 0.55, ry: 0.22 };   // the drawn belly
 export const BELLY_DOT = -0.08;      // heading . belly normal must be below this: anything coming in from the belly side, up to ~85 deg off straight
 // aim assist: if your stick/cursor points within ASSIST.cone rad of a reachable belly, your heading is pulled ASSIST.pull of the way onto it
 export const ASSIST = { cone: 0.6, pull: 0.65, extra: 120 };
-export const SNOUT = 2.75;                               // spear length in R, the same for everyone
+export const SNOUT = 2.75;                               // spear length in R for small fish; also the upper bound used for search radii
+// big fish get a relatively shorter spear (small fish keep their reach to nibble bellies):
+// snoutK: R=18 2.75 · R=50 2.64 · R=137 2.42 · R=231 2.32 (700 scales: ~535 px instead of ~635) · floor 2.25
+export const snoutK = R => SNOUT - 0.5 * (1 - Math.exp(-Math.max(0, R - 18) / 110));
 // Unlimited levels from the score: level L starts at 3*(L-1)^2 scales  (L2: 3 · L3: 12 · L5: 48 · L10: 243 · L20: 1083)
 export const levelOf = s => 1 + Math.floor(Math.sqrt(Math.max(0, s) / 3));
 export const levelMin = L => 3 * (L - 1) * (L - 1);
@@ -393,7 +413,7 @@ export class Torpedo {
       world.applyCurrent(this, dt, 0.5);
       this.x += this.vx * dt; this.y += this.vy * dt;
       this.angle += dt * 0.3;
-      this.x = clamp(this.x, 60, WORLD.w - 60); this.y = clamp(this.y, 60, WORLD.h - 60);
+      const Z = world.zone; this.x = clamp(this.x, Z.x0 + 60, Z.x1 - 60); this.y = clamp(this.y, Z.y0 + 60, Z.y1 - 60);
       // a resting torpedo only drifts: push it out of rocks when it is moving, else every 8th tick
       if (this.vx * this.vx + this.vy * this.vy > 4 || (world.tickN + this.id) % 8 === 0) for (const r of world.rocksNear(this.x, this.y, this.r)) {
         const dx = this.x - r.x, dy = this.y - r.y, d = Math.hypot(dx, dy) || 1, m = r.hitR + this.r;
@@ -430,7 +450,7 @@ export function makeHB() {
 export function computeHB(f) {
   const R = f.R, c = Math.cos(f.angle), s = Math.sin(f.angle), x = f.x, y = f.y, hb = f.hb;
   const L = (lx, ly, o) => { o.x = x + lx * c - ly * s; o.y = y + lx * s + ly * c; return o; };
-  const sn = SNOUT;
+  const sn = snoutK(R);
   L(sn * R, 0, hb.tip);
   L(1.1 * R, 0, hb.base);
   L((1.1 + (sn - 1.1) * 0.45) * R, 0, hb.mid);
@@ -482,7 +502,7 @@ export class Fish {
   aimAssist() {
     const g = this.game, want = this.ctrl.angle;
     if (!g.fishGrid) return want;
-    const reachBase = this.R * SNOUT + ASSIST.extra;
+    const reachBase = this.R * snoutK(this.R) + ASSIST.extra;
     const near = g.fishGrid.query(this.x, this.y, reachBase + g.maxR * 1.2, this._assistTmp || (this._assistTmp = []));
     let best = null, bestS = 1e9;
     for (const B of near) {
@@ -538,11 +558,11 @@ export class Fish {
     this.x += this.vx * dt; this.y += this.vy * dt;
     if (!Number.isFinite(this.x) || !Number.isFinite(this.y)) { this.x = WORLD.w / 2; this.y = WORLD.h / 2; this.vx = this.vy = 0; }
     // arena bounds
-    const m = this.R;
-    if (this.x < m) { this.x = m; this.vx = Math.abs(this.vx) * 0.5; }
-    if (this.x > WORLD.w - m) { this.x = WORLD.w - m; this.vx = -Math.abs(this.vx) * 0.5; }
-    if (this.y < m) { this.y = m; this.vy = Math.abs(this.vy) * 0.5; }
-    if (this.y > WORLD.h - m) { this.y = WORLD.h - m; this.vy = -Math.abs(this.vy) * 0.5; }
+    const m = this.R, Z = g.zone;   // the playable zone (see ZONE_MIN): it can creep in, pushing everyone along
+    if (this.x < Z.x0 + m) { this.x = Z.x0 + m; this.vx = Math.abs(this.vx) * 0.5; }
+    if (this.x > Z.x1 - m) { this.x = Z.x1 - m; this.vx = -Math.abs(this.vx) * 0.5; }
+    if (this.y < Z.y0 + m) { this.y = Z.y0 + m; this.vy = Math.abs(this.vy) * 0.5; }
+    if (this.y > Z.y1 - m) { this.y = Z.y1 - m; this.vy = -Math.abs(this.vy) * 0.5; }
     // smooth growth / shrink
     this.R = lerp(this.R, this.targetR(), Math.min(1, dt * 4));
     this.lastSpeed = Math.hypot(this.vx, this.vy);
@@ -638,6 +658,9 @@ export class BotController {
   onStrike(victim) { if (this.f.scales < victim.scales) { this.retreatT = this.genius ? rand(0.3, 0.5) : rand(1.2, 2.0); this.fleeFrom = victim; } }
   update(dt) {
     const f = this.f; if (!f.alive) return;
+    if (this.hold) {   // demo director (DEMO=1 only): swim slowly on a fixed heading, no thinking
+      f.ctrl.angle = this.hold.a ?? f.angle; f.ctrl.throttle = this.hold.th ?? 0; f.ctrl.dash = false; f.ctrl.aim = f.angle; return;
+    }
     this.t -= dt; this.retreatT -= dt; this.avT -= dt;
     let thought = false;
     if (this.t <= 0) { this.t = this.reaction * reactSizeK(f.R); this.think(); thought = true; }
@@ -652,7 +675,7 @@ export class BotController {
     const f = this.f, b = o.hb.belly, n = o.bellyNormal();
     const side = (f.x - o.x) * n.x + (f.y - o.y) * n.y;
     if (side > o.R * 0.3) return b;
-    const k = o.R * 1.6 + f.R * SNOUT;
+    const k = o.R * 1.6 + f.R * snoutK(f.R);
     return { x: b.x + n.x * k, y: b.y + n.y * k };
   }
   avoid(a) {
@@ -667,9 +690,10 @@ export class BotController {
         break;
       }
     }
-    let vx = Math.cos(a), vy = Math.sin(a); const m = 260;
-    if (f.x < m) vx += (m - f.x) / m * 2.2; if (f.x > WORLD.w - m) vx -= (f.x - (WORLD.w - m)) / m * 2.2;
-    if (f.y < m) vy += (m - f.y) / m * 2.2; if (f.y > WORLD.h - m) vy -= (f.y - (WORLD.h - m)) / m * 2.2;
+    let vx = Math.cos(a), vy = Math.sin(a); const m = 260, Z = g.zone;
+    const lx = f.x - Z.x0, hx = Z.x1 - f.x, ly = f.y - Z.y0, hy = Z.y1 - f.y;
+    if (lx < m) vx += (m - lx) / m * 2.2; if (hx < m) vx -= (m - hx) / m * 2.2;
+    if (ly < m) vy += (m - ly) / m * 2.2; if (hy < m) vy -= (m - hy) / m * 2.2;
     return Math.atan2(vy, vx);
   }
   think() {
@@ -688,7 +712,7 @@ export class BotController {
         // vs the player, a genius only backs off when it is really inside the spear reach and in its line
         // a player has to get a bit closer than a bot before it runs (BOT_VS_HUMAN.danger)
         const dk = o.isPlayer ? BOT_VS_HUMAN.danger : 1;
-        const danger = genius && o.isPlayer ? (d < (o.R * (SNOUT + 0.8) + f.R * 1.5 + 30) * dk && oFacing > 0.75) || d < (o.R * 1.6 + f.R * 1.6) * dk
+        const danger = genius && o.isPlayer ? (d < (o.R * (snoutK(o.R) + 0.8) + f.R * 1.5 + 30) * dk && oFacing > 0.75) || d < (o.R * 1.6 + f.R * 1.6) * dk
                               : (d < (200 + o.R * 3) * dk && oFacing > 0.45) || d < (o.R * 2 + f.R * 2 + 50) * dk;
         if (danger && d < threatD) { threat = o; threatD = d; }
       }
@@ -847,6 +871,10 @@ export class World {
     this.feed = [];         // kill feed entries produced this tick (broadcast to the whole room)
     this.deaths = [];       // humans that died this tick: { fish, killer, how }
     this._fid = 0; this._tid = 0;
+    this.zone = { side: 0, target: 0 }; this.setZone(zoneSide(0)); this.zone.target = this.zone.side;
+    this.zoneWait = 0; this.sweepI = 0;
+    this.frenzy = null; this.frenzyT = FRENZY_FIRST;   // food rain: current one, and seconds (with players) to the next
+    this.king = null;                                   // the #1 fish (set by the room with the leaderboard): carries the bounty
     this.buildWorld();
   }
 
@@ -888,6 +916,102 @@ export class World {
   fx(t, x, y, data) { const e = { t, x: Math.round(x), y: Math.round(y) }; if (data) Object.assign(e, data); this.events.push(e); }
   tell(f, t, data) { if (!f.isPlayer) return; const e = { t, to: f.id }; if (data) Object.assign(e, data); this.events.push(e); }
 
+  /* ---------- the playable zone (grows / shrinks with the players, see ZONE_MIN) ---------- */
+  setZone(side) {
+    const Z = this.zone, h = side / 2;
+    Z.side = side; Z.x0 = this.whirl.x - h; Z.x1 = this.whirl.x + h; Z.y0 = this.whirl.y - h; Z.y1 = this.whirl.y + h;
+  }
+  zoneFrac() { return (this.zone.side / WORLD.w) ** 2; }
+  fishCap() { return MAX_FISH; }            // always a full room, whatever the zone size
+  bossCap() { return BOSS_COUNT; }
+  torpTarget() { return TORPEDO_TARGET; }
+  inZone(x, y, m = 0) { const Z = this.zone; return x > Z.x0 + m && x < Z.x1 - m && y > Z.y0 + m && y < Z.y1 - m; }
+  updateZone(dt) {
+    const Z = this.zone;
+    if (this.tickN % 60 === 0) Z.target = zoneSide(this.humanCount());
+    if (Z.target > Z.side) { this.zoneWait = 0; this.setZone(Math.min(Z.target, Z.side + ZONE_GROW * dt)); }
+    else if (Z.target < Z.side) { this.zoneWait += dt; if (this.zoneWait > ZONE_SHRINK_WAIT) this.setZone(Math.max(Z.target, Z.side - ZONE_SHRINK * dt)); }
+    else this.zoneWait = 0;
+    // food left outside the zone after it shrinks: swept away a few grid cells per tick (a full pass takes ~20 s)
+    if (Z.side < WORLD.w) {
+      const g = this.itemGrid, n = g.cells.length;
+      for (let k = 0; k < 48; k++) {
+        const a = g.cells[this.sweepI = (this.sweepI + 1) % n];
+        for (let j = a.length - 1; j >= 0; j--) { const it = a[j]; if (!this.inZone(it.x, it.y)) this.killItem(it); }
+      }
+    }
+    const cap = this.fishCap();
+    // too many fish for the zone: a bot far from every player quietly leaves (4 per second)
+    if (this.tickN % 15 === 0 && this.fish.length > cap) {
+      const humans = this.fish.filter(f => f.isPlayer && f.alive), bossOK = this.bossCount() > this.bossCap();
+      let best = null, bestD = 2600 * 2600;
+      for (const b of this.bots) {
+        const f = b.f; if (!f.alive || (f.boss && !bossOK)) continue;
+        let d = Infinity; for (const h of humans) d = Math.min(d, dist2(f.x, f.y, h.x, h.y));
+        if (d > bestD) { bestD = d; best = f; }
+      }
+      if (best) { if (best.towed) this.detachTorpedo(best, false); best.alive = false; }
+    }
+    // more room: queue bots to fill it
+    if (this.tickN % 60 === 30) {
+      const need = cap - this.fish.length - this.respawns.length;
+      for (let i = 0; i < Math.min(need, 40); i++) this.respawns.push({ t: rand(0.2, 3) });
+    }
+  }
+  /* ---------- food rain (FRENZY_*): a circle near the players rains gold pellets ---------- */
+  updateFrenzy(dt) {
+    if (this.noFrenzy) return;   // demo director server (DEMO=1): no food rain in the middle of a trailer
+    const humans = this.fish.filter(f => f.isPlayer && f.alive);
+    if (!this.frenzy) {
+      if (!humans.length || (this.frenzyT -= dt) > 0) return;
+      // between the players (their average position), and a swim away from a lone player
+      let mx = 0, my = 0; for (const h of humans) { mx += h.x; my += h.y; } mx /= humans.length; my /= humans.length;
+      let spot = null;
+      for (let tries = 0; tries < 30 && !spot; tries++) {
+        const a = rand(0, TAU), d = humans.length > 1 ? rand(0, 900) : rand(1800, 2800);
+        const x = mx + Math.cos(a) * d, y = my + Math.sin(a) * d;
+        if (!this.inZone(x, y, FRENZY_R + 300)) continue;
+        if (this.rocksNear(x, y, 200).some(r => dist2(x, y, r.x, r.y) < (r.hitR + 200) ** 2)) continue;
+        spot = { x, y };
+      }
+      if (!spot) { this.frenzyT = 10; return; }
+      this.frenzy = { x: Math.round(spot.x), y: Math.round(spot.y), r: FRENZY_R, t: -FRENZY_WARN, acc: 0 };
+      return;
+    }
+    const fz = this.frenzy;
+    fz.t += dt;
+    if (fz.t >= FRENZY_DUR) { this.frenzy = null; this.frenzyT = FRENZY_EVERY; return; }
+    if (fz.t < 0) return;
+    for (fz.acc += FRENZY_RATE * dt; fz.acc >= 1; fz.acc--) {
+      const a = rand(0, TAU), d = Math.sqrt(Math.random()) * fz.r, x = fz.x + Math.cos(a) * d, y = fz.y + Math.sin(a) * d;
+      if (this.itemCount >= FOOD_HARD || this.rocksNear(x, y, 0).some(r => dist2(x, y, r.x, r.y) < r.hitR * r.hitR)) continue;
+      this.addItem(new Plankton(x, y, true));
+    }
+  }
+  // a new player: near another player (a short swim away, facing them) so friends meet; null when alone
+  spotNearPlayers() {
+    const others = this.fish.filter(f => f.isPlayer && f.alive);
+    if (!others.length) return null;
+    for (let tries = 0; tries < 40; tries++) {
+      const o = pick(others), a = rand(0, TAU), d = rand(1500, 2600);
+      const x = o.x + Math.cos(a) * d, y = o.y + Math.sin(a) * d;
+      if (!this.inZone(x, y, 400) || others.some(h => dist2(x, y, h.x, h.y) < 1200 * 1200)) continue;
+      if (this.rocksNear(x, y, 120).some(r => dist2(x, y, r.x, r.y) < (r.hitR + 120) ** 2)) continue;
+      if (this.fish.some(f => f.alive && !f.isPlayer && f.scales > 8 && dist2(x, y, f.x, f.y) < 600 * 600)) continue;
+      return { x, y, face: Math.atan2(o.y - y, o.x - x) };
+    }
+    return null;
+  }
+  // a little clump of food right in front of a new fish: a few seconds of eating unlock boost and the smallest torpedo
+  starterFood(f) {
+    const cx = f.x + Math.cos(f.angle) * 190, cy = f.y + Math.sin(f.angle) * 190, hue = pick(PLANKTON_HUES);
+    for (let i = 0; i < 8; i++) {
+      const a = rand(0, TAU), d = i === 0 ? 0 : rand(12, 60), x = cx + Math.cos(a) * d, y = cy + Math.sin(a) * d;
+      if (!this.inZone(x, y, 20) || this.rocksNear(x, y, 0).some(r => dist2(x, y, r.x, r.y) < r.hitR * r.hitR)) continue;
+      const p = new Plankton(x, y, false); p.h = hue + rand(-10, 10); this.addItem(p);
+    }
+  }
+
   /* ---------- world setup ---------- */
   buildWorld() {
     const W = WORLD.w, H = WORLD.h, cx = W / 2, cy = H / 2;
@@ -903,14 +1027,17 @@ export class World {
       if (this.rocks.some(r => dist2(x, y, r.x, r.y) < 1100 * 1100)) continue;
       this.rocks.push(new Rock(x, y, rand(140, 280), randi(1, 1e9))); extra--;
     }
-    for (let tries = 0; this.planktonCount < PLANKTON_TARGET && tries < PLANKTON_TARGET * 2; tries++) this.spawnPlankton();
+    // the zone starts small (no players yet) but holds the full room: all the food, torpedoes and fish
+    const target = PLANKTON_TARGET;
+    for (let tries = 0; this.planktonCount < target && tries < target * 2; tries++) this.spawnPlankton();
     this.foodGoal = this.foodValue;                                   // the amount of food the sea keeps from now on
-    for (let i = 0; i < TORPEDO_TARGET; i++) this.spawnTorpedo();
+    for (let i = 0, n = this.torpTarget(); i < n; i++) this.spawnTorpedo();
     // bots with a spread of starting sizes so the world feels alive immediately
-    for (let i = 0; i < BOSS_COUNT; i++) this.spawnBoss();
+    const nBoss = this.bossCap(), nBots = this.fishCap() - 1;
+    for (let i = 0; i < nBoss; i++) this.spawnBoss();
     const dist = [];
-    for (let i = 0; i < BOT_COUNT - BOSS_COUNT; i++) {
-      const r = i / BOT_COUNT;
+    for (let i = 0; i < nBots - nBoss; i++) {
+      const r = i / nBots;
       dist.push(r < 0.4 ? randi(0, 9) : r < 0.68 ? randi(10, 24) : r < 0.83 ? randi(25, 49) : r < 0.9 ? randi(50, 110) : randi(160, 340));
     }
     const names = BOT_NAMES.slice().sort(() => Math.random() - 0.5);
@@ -918,13 +1045,13 @@ export class World {
   }
   freeSpot(margin = 150, avoidBig = 0) {
     for (let tries = 0; tries < 40; tries++) {
-      const x = rand(margin, WORLD.w - margin), y = rand(margin, WORLD.h - margin);
+      const Z = this.zone, x = rand(Z.x0 + margin, Z.x1 - margin), y = rand(Z.y0 + margin, Z.y1 - margin);
       if (this.rocksNear(x, y, 80).some(r => dist2(x, y, r.x, r.y) < (r.hitR + 80) ** 2)) continue;
       if (avoidBig && this.fish.some(f => f.scales > avoidBig && dist2(x, y, f.x, f.y) < 500 * 500)) continue;
       if (avoidBig && dist2(x, y, this.whirl.x, this.whirl.y) < 600 * 600) continue;
       return { x, y };
     }
-    return { x: rand(margin, WORLD.w - margin), y: rand(margin, WORLD.h - margin) };
+    const Z = this.zone; return { x: rand(Z.x0 + margin, Z.x1 - margin), y: rand(Z.y0 + margin, Z.y1 - margin) };
   }
   // one gold pellet in the whirlpool, or a clump of 2-5 big pellets touching each other; returns how many were added
   spawnPlankton() {
@@ -934,7 +1061,7 @@ export class World {
       if (inRock(x, y)) return 0;
       this.addItem(new Plankton(x, y, true)); return 1;
     }
-    const cx = rand(80, WORLD.w - 80), cy = rand(80, WORLD.h - 80);
+    const Z = this.zone, cx = rand(Z.x0 + 80, Z.x1 - 80), cy = rand(Z.y0 + 80, Z.y1 - 80);
     if (inRock(cx, cy)) return 0;
     const n = randi(2, 5), spread = 8 + n * 4, hue = pick(PLANKTON_HUES);
     let added = 0;
@@ -1001,17 +1128,18 @@ export class World {
   humanCount() { let n = 0; for (const f of this.fish) if (f.isPlayer && f.alive) n++; return n; }
   // a human takes a bot's slot when the room is full (the smallest bot quietly leaves)
   addHuman(name, hue, style) {
-    if (this.fish.length >= MAX_FISH) {
+    if (this.fish.length >= this.fishCap()) {
       let worst = null;
       for (const b of this.bots) if (b.f.alive && (!worst || b.f.scales < worst.f.scales)) worst = b;
       if (worst) { worst.f.alive = false; this.fish = this.fish.filter(f => f !== worst.f); this.bots = this.bots.filter(b => b !== worst); this.respawns.push({ t: rand(2, 4.5) }); }
     }
-    const p = this.freeSpot(400, 3);
+    const near = this.spotNearPlayers(), p = near || this.freeSpot(400, 3);
     const f = new Fish(this, { name, hue, style, scales: 3, x: p.x, y: p.y, isPlayer: true });
     // the player's rare fish stays unique: a bot wearing the same species turns into a Normal fish
     if (f.style) for (const b of this.bots) if (b.f.style === f.style) b.f.style = 0;
-    f.angle = f.ctrl.angle = f.ctrl.aim = Math.atan2(this.whirl.y - f.y, this.whirl.x - f.x);
+    f.angle = f.ctrl.angle = f.ctrl.aim = near ? near.face : Math.atan2(this.whirl.y - f.y, this.whirl.x - f.x);
     this.fish.push(f);
+    this.starterFood(f);
     return f;
   }
   // a human disconnected: their fish dissolves into food, nobody gets the kill
@@ -1040,21 +1168,21 @@ export class World {
   }
   // Spill scales as food for everyone (slither-style). opts: from, dir, cone, R, along {x,y,a,len}, flesh
   dropOrbs(x, y, count, hue, opts = {}) {
-    const R = opts.R || 16;
+    const R = opts.R || 16, Z = this.zone;
     const big = count >= 60 ? Math.min(4, 1 + (count - 60) / 250) : 1;      // 1 (small fish) .. 4 (a boss): a sea of food
     const launch = (o, speedK) => {
       let px = x + rand(-8, 8), py = y + rand(-8, 8);
       if (opts.jackpot) {
         // death "jackpot": everything blasts out of the body in every direction, far enough to start a scramble
         const a = rand(0, TAU), sp = (rand(180, 520) + R * 2.8) * speedK * rand(0.7, 1.15), r0 = rand(0, R * 0.8);
-        o.x = clamp(x + Math.cos(a) * r0, 10, WORLD.w - 10); o.y = clamp(y + Math.sin(a) * r0, 10, WORLD.h - 10);
+        o.x = clamp(x + Math.cos(a) * r0, Z.x0 + 10, Z.x1 - 10); o.y = clamp(y + Math.sin(a) * r0, Z.y0 + 10, Z.y1 - 10);
         o.vx = Math.cos(a) * sp; o.vy = Math.sin(a) * sp; o.from = opts.from || null;
         this.addItem(o); return;
       }
       if (opts.along) { const L = opts.along, k = rand(-0.5, 0.5) * L.len; px = L.x + Math.cos(L.a) * k + rand(-R, R) * 0.5; py = L.y + Math.sin(L.a) * k + rand(-R, R) * 0.5; }
       const a = opts.dir === undefined ? rand(0, TAU) : opts.dir + rand(-1, 1) * (opts.cone || 0.9);
       const sp = (rand(120, 340) + R * 2.2) * speedK * (big > 1 ? rand(0.6, Math.sqrt(big) * 1.25) : 1);
-      o.x = clamp(px, 10, WORLD.w - 10); o.y = clamp(py, 10, WORLD.h - 10); o.vx = Math.cos(a) * sp; o.vy = Math.sin(a) * sp;
+      o.x = clamp(px, Z.x0 + 10, Z.x1 - 10); o.y = clamp(py, Z.y0 + 10, Z.y1 - 10); o.vx = Math.cos(a) * sp; o.vy = Math.sin(a) * sp;
       o.from = opts.from || null;
       this.addItem(o);
     };
@@ -1076,8 +1204,8 @@ export class World {
       launch(p, rand(0.5, 1.05));
     }
   }
-  kill(victim, killer, how) {
-    if (!victim.alive) return;
+  kill(victim, killer, how, extra) {
+    if (!victim.alive || victim.god) return;
     const lost = victim.scales;
     victim.alive = false;
     this.dropOrbs(victim.x, victim.y, lost, victim.hue, { R: victim.R, flesh: Math.max(4, lost * 1.5 + victim.progress / 2), jackpot: true });
@@ -1102,7 +1230,23 @@ export class World {
     if (victim.isPlayer || (killer && killer.isPlayer) || lost >= FEED_MIN_SCALES)
       this.feed.push({ k: killer ? killer.name : 'the deep', how, v: victim.name, ki: killer ? killer.id : 0, vi: victim.id });
     if (killer) this.tell(killer, 'elim', { x: Math.round(victim.x), y: Math.round(victim.y) });
-    if (victim.isPlayer) this.deaths.push({ fish: victim, killer, how });
+    // bounty: a player took down the #1 fish
+    if (victim === this.king) {
+      this.king = null;
+      if (killer && killer.isPlayer && killer !== victim && lost >= BOUNTY_MIN) {
+        const n = bountyStars(lost); killer.bounty = (killer.bounty || 0) + n;
+        this.tell(killer, 'bounty', { n, v: victim.name });
+      }
+    }
+    if (victim.isPlayer) {
+      // why you died, for the death screen: where the killer came from (relative to your heading) and how big it was
+      let why = null;
+      if (killer && killer !== victim) {
+        const rel = Math.abs(angDiff(victim.angle, Math.atan2(killer.y - victim.y, killer.x - victim.x)));
+        why = { dir: rel < 0.9 ? 'front' : rel > 2.2 ? 'behind' : 'side', ks: killer.scales, vs: lost, boost: victim.dashing ? 1 : 0, ...(extra || {}) };
+      }
+      this.deaths.push({ fish: victim, killer, how, why });
+    }
     else this.respawns.push({ t: rand(2, 4.5) });
   }
   detachTorpedo(f, notify) {
@@ -1130,13 +1274,13 @@ export class World {
       if (target.iframes > 0) e.blocked = 1;
     }
     this.fx('boom', t.x, t.y, e);
-    if (!target || target.iframes > 0) return;
+    if (!target || target.iframes > 0 || target.god) return;
     const owner = t.owner;
     const loss = Math.min(t.value, target.scales);
     target.flash = 0.25;
     const sp = Math.hypot(t.vx, t.vy) || 1;
     target.vx += t.vx / sp * 320; target.vy += t.vy / sp * 320;
-    if (target.scales - t.value <= 0) { this.kill(target, owner, 'torpedoed'); return; }
+    if (target.scales - t.value <= 0) { this.kill(target, owner, 'torpedoed', { tv: t.value }); return; }
     target.loseScales(t.value);
     this.dropOrbs(t.x, t.y, loss, target.hue, { from: target, R: target.R, dir: Math.atan2(t.vy, t.vx), cone: 1.3, flesh: loss });
     target.iframes = 0.8;
@@ -1206,11 +1350,17 @@ export class World {
       for (let i = 0; i < B.hb.circles.length; i++) {
         const c = B.hb.circles[i], px = pb.c[2 * i], py = pb.c[2 * i + 1];
         if (Math.abs(px - c.x) + Math.abs(py - c.y) > 300) continue;     // respawned / teleported: no history
-        const sNow = ex * (c.y - a.y) - ey * (c.x - a.x), sPrev = pex * (py - pa.by) - pey * (px - pa.bx);
+        // signed distances from the shaft's line, now and last tick (each in its own tick's spear frame)
+        const sNow = (ex * (c.y - a.y) - ey * (c.x - a.x)) / L, sPrev = (pex * (py - pa.by) - pey * (px - pa.bx)) / Math.sqrt(pL2);
         if (sNow * sPrev >= 0) continue;                                   // still on the same side
+        if (Math.abs(sPrev) < c.r * 0.5) continue;    // it was already straddling the shaft: the nearest-point push below handles it
+        // where along the shaft did it cross? (interpolated between the two ticks) - only a crossing ON the shaft counts:
+        // a wiggling spear sweeps ~30 px a tick at the tip, more than a small fish's tail is thick, so the circle may be
+        // clear of the shaft on both ticks and still have gone right through it
         const tNow = ((c.x - a.x) * ex + (c.y - a.y) * ey) / L2, tPrev = ((px - pa.bx) * pex + (py - pa.by) * pey) / pL2;
-        if ((tNow < 0 || tNow > 1) && (tPrev < 0 || tPrev > 1)) continue;   // went round the tip or behind the base
-        const depth = Math.abs(sNow) / L + c.r + 1.5;
+        const tX = tPrev + (tNow - tPrev) * (sPrev / (sPrev - sNow)), slack = c.r / L;
+        if (tX < -slack || tX > 1 + slack) continue;                       // went round the tip or behind the base
+        const depth = Math.abs(sNow) + c.r + 1.5;
         if (depth > cross) { cross = depth; const sg = sPrev > 0 ? 1 : -1; cnx = -ey / L * sg; cny = ex / L * sg; }
       }
       if (cross > 0) { this.separate(A, B, cnx, cny, cross); return true; }
@@ -1230,7 +1380,7 @@ export class World {
     return true;
   }
   collideFish(A, B) {
-    for (let it = 0; it < 2; it++) {
+    for (let it = 0; it < 4; it++) {          // a few rounds: body, spear A, spear B can push each other back in
       let hit = this.bodyVsBody(A, B);
       if (hit) { A.computeHB(); B.computeHB(); }
       if (this.spearVsBody(A, B)) { hit = true; A.computeHB(); B.computeHB(); }
@@ -1263,6 +1413,7 @@ export class World {
     }
   }
   bellyStrike(A, B) {
+    if (B.god) { A.attackCD = 0.5; this.knock(A, B, 520); return; }   // demo director's filming fish
     const sA = A.scales, sB = B.scales, bel = B.hb.belly;
     A.attackCD = 0.5;
     if (sA === sB || sA <= 0 || (A.bot && A.bot.harmless)) {   // harmless bots just bounce off
@@ -1331,7 +1482,7 @@ export class World {
 
   /* ---------- items & torpedoes ---------- */
   updateItems(dt) {
-    const w = this.whirl, wr2 = w.r * w.r;
+    const w = this.whirl, wr2 = w.r * w.r, Z = this.zone;
     let dropped = 0;
     const grid = this.itemGrid, decay = Math.exp(-3 * dt);
     for (const it of this.items) {
@@ -1339,7 +1490,7 @@ export class World {
       if (it.kind === 'orb') {
         it.vx *= decay; it.vy *= decay;
         it.x += it.vx * dt; it.y += it.vy * dt;
-        it.x = clamp(it.x, 10, WORLD.w - 10); it.y = clamp(it.y, 10, WORLD.h - 10);
+        it.x = clamp(it.x, Z.x0 + 10, Z.x1 - 10); it.y = clamp(it.y, Z.y0 + 10, Z.y1 - 10);
         grid.move(it);
         if (Math.abs(it.vx) + Math.abs(it.vy) < 1) { it.vx = it.vy = 0; it.active = false; this.deadItems++; }   // settled: stays until eaten
       } else {
@@ -1395,6 +1546,7 @@ export class World {
       t.update(dt, this);
       if (t.state === 'FIRED') this.firedTorps.push(t);
       if (t.state === 'IDLE') {
+        if (!this.inZone(t.x, t.y, 30)) { t.dead = true; continue; }
         idle++;
         this.torpGrid.insert(t);
         if ((this.tickN + t.id) % 3) continue;   // hooking is checked every 3rd tick per torpedo (50 ms): ~3x fewer wide searches
@@ -1429,12 +1581,12 @@ export class World {
         }
         if (hit) { this.explode(t, hit); continue; }
         if (this.rocksNear(t.x, t.y, 0).some(r => dist2(t.x, t.y, r.x, r.y) < r.hitR * r.hitR) ||
-          t.x < 0 || t.y < 0 || t.x > WORLD.w || t.y > WORLD.h ||
+          t.x < this.zone.x0 || t.y < this.zone.y0 || t.x > this.zone.x1 || t.y > this.zone.y1 ||
           t.travelled > TORPEDO_RANGE || t.life > TORPEDO_LIFE) this.explode(t, null);
       }
     }
     compact(this.torpedoes, t => !t.dead);
-    this.torpedoTimer += Math.max(0, TORPEDO_TARGET - idle) * dt / TORPEDO_REFILL;
+    this.torpedoTimer += Math.max(0, this.torpTarget() - idle) * dt / TORPEDO_REFILL;
     while (this.torpedoTimer >= 1) { this.torpedoTimer--; this.spawnTorpedo(); }
   }
 
@@ -1442,6 +1594,7 @@ export class World {
   update(dt) {
     this.time += dt; this.tickN = (this.tickN + 1) % 1e9;
     this.whirl.rot += dt * 0.55;
+    this.updateZone(dt); this.updateFrenzy(dt);
     for (const b of this.bots) b.update(dt);
     for (const f of this.fish) if (f.alive) f.update(dt);
     // bosses regrow ~BOSS_REGEN scales/s toward their spawn size, so belly stabs dent them but they stay colossal
@@ -1464,8 +1617,8 @@ export class World {
     const ready = this.respawns.filter(r => r.t <= 0);
     this.respawns = this.respawns.filter(r => r.t > 0);
     for (let i = 0; i < ready.length; i++) {
-      if (this.fish.length >= MAX_FISH) { this.respawns.push({ t: rand(1, 2) }); continue; }
-      if (this.bossCount() < BOSS_COUNT) { this.spawnBoss(); continue; }
+      if (this.fish.length >= this.fishCap()) continue;     // the zone is full (updateZone queues more when it grows)
+      if (this.bossCount() < this.bossCap()) { this.spawnBoss(); continue; }
       const used = new Set(this.fish.map(f => f.name));
       const name = BOT_NAMES.find(n => !used.has(n) && Math.random() < 0.5) || pick(BOT_NAMES);
       const r = Math.random();

@@ -11,7 +11,7 @@ import { performance } from 'node:perf_hooks';
 import {
   World, WORLD, STYLES, TAU, clamp, sanitizeName,
   NET, MSG_SNAP, FISH_BYTES, TORP_BYTES, ADD_BYTES, MOVE_BYTES, GONE_BYTES, SNAP_HEADER,
-  qAng16, qAng8, qHue, qPos, qStamina, COS, COS_SLOTS, EMOTES,
+  qAng16, qAng8, qHue, qPos, qStamina, COS, COS_SLOTS, EMOTES, FRENZY_DUR, BOUNTY_MIN, bountyStars, levelOf, Torpedo, Plankton, BOT_NAMES,
 } from '../public/shared.js';
 
 const STEP = 1 / NET.TICK_HZ;
@@ -43,6 +43,7 @@ class Room {
   constructor(id) {
     this.id = id;
     this.world = new World();
+    if (process.env.DEMO === '1') this.world.noFrenzy = true;
     this.clients = new Map();          // cid -> client state
     this.tick = 0;
     this.stepMs = 0; this.snapMs = 0; this.ticks = 0;
@@ -62,7 +63,7 @@ class Room {
   }
   // a life is over (killed, or left while alive): the main thread turns it into stars for the account
   award(c, f, how, by) {
-    parentPort.postMessage({ t: 'award', cid: c.id, peak: f.peak, kills: f.kills, secs: Math.max(0, this.world.time - f.born), name: f.name, style: f.style, how, by });
+    parentPort.postMessage({ t: 'award', cid: c.id, peak: f.peak, kills: f.kills, secs: Math.max(0, this.world.time - f.born), bounty: f.bounty || 0, name: f.name, style: f.style, how, by });
   }
   removeClient(cid) {
     const c = this.clients.get(cid); if (!c) return;
@@ -95,7 +96,7 @@ class Room {
       c.fish = null; c.spectate = d.killer && d.killer.alive ? d.killer : null;
       c.camX = d.fish.x; c.camY = d.fish.y;
       send(c, { t: 'died', how: d.how, by: d.killer ? d.killer.name : '', bys: d.killer ? d.killer.scales : 0,
-        peak: d.fish.peak, kills: d.fish.kills, ext: d.fish.extracted, k: d.killer ? d.killer.id : 0 });
+        peak: d.fish.peak, kills: d.fish.kills, ext: d.fish.extracted, k: d.killer ? d.killer.id : 0, why: d.why || undefined, bounty: d.fish.bounty || 0 });
     }
     w.deaths.length = 0;
     const t1 = performance.now();
@@ -120,11 +121,16 @@ class Room {
     // a player just took #1 of the whole room
     const top = sorted[0];
     if (top && top !== this.king && top.isPlayer && !top.wasKing) { top.wasKing = true; w.tell(top, 'streak', { k: 'king' }); }
-    this.king = top;
+    this.king = top; w.king = top || null;   // the world pays the bounty when a player takes it down
+    const fz = w.frenzy, Z = w.zone;
     return {
       t: 'lb', n: sorted.length, h: w.humanCount(), _rank,
       top: sorted.slice(0, 10).map(f => [f.id, f.name, f.scales, f.level, f.isPlayer ? 1 : 0]),
-      mm: { f: sorted.slice(0, 5).map(f => [Math.round(f.x), Math.round(f.y)]), a: radarBytes(sorted) },   // minimap: top 5 + radar of every fish
+      mm: { f: sorted.slice(0, 5).map(f => [Math.round(f.x), Math.round(f.y)]), a: this.tick % 60 === 0 ? radarBytes(sorted) : undefined },   // minimap: top 5 (2/s) + radar of every fish (1/s)
+      z: Math.round(Z.side),                                                       // playable zone side (centered on the whirlpool)
+      fz: fz ? [fz.x, fz.y, fz.r, Math.round(fz.t * 10) / 10, FRENZY_DUR] : undefined,   // food rain: t < 0 = starts in -t s
+      bty: top && top.scales >= BOUNTY_MIN ? [top.id, bountyStars(top.scales)] : undefined,
+      hp: sorted.filter(f => f.isPlayer).slice(0, 60).map(f => [f.id, Math.round(f.x), Math.round(f.y)]),   // players on the radar
 
     };
   }
@@ -235,9 +241,52 @@ class Room {
     sendBin(c, buf);
   }
   // a parsed JSON message from one client (already size- and rate-limited by the main thread)
+  // demo director for filming trailers: only on a server started with DEMO=1 (never in production)
+  demo(c, m) {
+    const w = this.world, me = c.fish && c.fish.alive ? c.fish : null, num = (v, d) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
+    if (!me) return;
+    const setSize = (f, n) => { f.scales = Math.max(0, Math.round(n)); f.progress = 0; f.level = levelOf(f.scales); f.peak = Math.max(f.peak || 0, f.scales); f.R = f.targetR(); f.computeHB(); };
+    const at = (dist, ang) => ({ x: me.x + Math.cos(me.angle + ang) * dist, y: me.y + Math.sin(me.angle + ang) * dist });
+    switch (m.op) {
+      case 'me': setSize(me, num(m.n, me.scales)); me.god = !!m.god; me.iframes = 0; break;
+      case 'clear': {   // clear the stage: bots near me leave (they come back elsewhere)
+        const r = num(m.r, 1500);
+        for (const b of w.bots) if (b.f.alive && Math.hypot(b.f.x - me.x, b.f.y - me.y) < r) { if (b.f.towed) w.detachTorpedo(b.f, false); b.f.alive = false; w.respawns.push({ t: 3 }); }
+        for (const t of w.torpedoes) if (t.state === 'IDLE' && Math.hypot(t.x - me.x, t.y - me.y) < r) t.dead = true;
+        break;
+      }
+      case 'spawn': {   // n bots on an arc in front of me: belly (or back / head) turned to me, held in place
+        const n = Math.min(20, num(m.n, 5)), lo = num(m.lo, 5), hi = num(m.hi, lo), dist = num(m.dist, 400), arc = num(m.arc, 1.2), off = num(m.off, 0);
+        for (let i = 0; i < n; i++) {
+          const ang = off + (n === 1 ? 0 : (i / (n - 1) - 0.5) * arc), d = dist + num(m.step, 0) * i, p = at(d, ang);
+          const f = w.spawnBot(lo + Math.random() * (hi - lo), m.name || BOT_NAMES[Math.floor(Math.random() * BOT_NAMES.length)], !!m.boss);
+          f.x = p.x; f.y = p.y; f.iframes = 0;
+          const toMe = Math.atan2(me.y - f.y, me.x - f.x);
+          f.angle = m.face === 'away' ? toMe + Math.PI : m.face === 'head' ? toMe : m.face === 'along' ? me.angle : toMe - Math.PI / 2;   // default: belly to me
+          f.computeHB(); f.cos = m.boss ? f.cos : null;
+          f.bot.hold = { a: f.angle, th: num(m.th, 0.05) };
+          if (m.boss) { f.boss = true; f.bossSize = f.scales; }
+        }
+        break;
+      }
+      case 'release': for (const b of w.bots) b.hold = null; break;
+      case 'torp': {    // a torpedo in tow
+        if (me.towed) break;
+        const v = num(m.v, 10), t = new Torpedo(w.newTorpedoId(), me.x, me.y, v);
+        t.state = 'TOWED'; t.owner = me; me.towed = t; w.torpedoes.push(t);
+        break;
+      }
+      case 'food': {    // a trail of food clumps ahead
+        const n = Math.min(30, num(m.n, 8));
+        for (let i = 0; i < n; i++) { const p = at(num(m.dist, 150) + i * num(m.step, 60), (Math.random() - 0.5) * 0.3); w.addItem(new Plankton(p.x, p.y, !!m.rich)); }
+        break;
+      }
+    }
+  }
   onMessage(c, m) {
     const w = this.world;
     const num = (v, def) => (typeof v === 'number' && Number.isFinite(v) ? v : def);
+    if (m.t === 'demo') { if (process.env.DEMO === '1') this.demo(c, m); return; }
     switch (m.t) {
       case 'join': {
         if (c.fish && c.fish.alive) return;
@@ -301,10 +350,12 @@ parentPort.on('message', msg => {
 });
 
 /* ---------------- fixed 60 Hz steps ---------------- */
+// DEMO=1 SLOW=k runs the sim k times slower (frame-perfect promo filming; never set in production)
+const SLOW = process.env.DEMO === '1' ? Math.max(1, +process.env.SLOW || 1) : 1;
 let last = performance.now(), acc = 0, statT = performance.now();
 setInterval(() => {
   const now = performance.now();
-  acc += (now - last) / 1000; last = now;
+  acc += (now - last) / 1000 / SLOW; last = now;
   let n = 0;
   while (acc >= STEP && n < 4) { acc -= STEP; n++; room.step(); }
   if (n === 4 && acc > STEP) acc = 0;              // overloaded: drop time rather than spiral

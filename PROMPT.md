@@ -45,7 +45,7 @@ You are a spear-nosed fish in a glowing night ocean full of other fish. The ocea
 - **Server → client:** binary snapshot (little endian: server time, own fish id, camera centre, own scales/progress/towed value; fish in view 16 B each: id, x·4, y·4, angle, R·32, scales, hue, style, flags dashing/i-frames/human, flash; torpedoes in view 11 B; items as a per-client delta: adds 12 B, moves > 3 px 8 B, removals 4 B). JSON: `welcome` (room, whirlpool, rocks with seeds), `joined`, `names` (fish names the client hasn't seen), `ev` (visual/audio events in view or addressed to the player: kill, strike, clash, bump, boom, fire, hook, lvl, gain, ate, …), `lb` (top 10, own rank, minimap dots, 2 Hz), `kf` (kill feed), `died` (death screen stats), `pong`.
 - **Interest management:** a client only receives fish within its view + 4R, torpedoes within view + 200 px, items within view + 60 px, and events within view + 400 px. Measured: ~5–8 KB/s per player; 40 players in one room cost ~3.5 ms per tick to encode on top of ~5.5 ms simulation.
 - **Smoothness:** the client renders everything 100 ms (`INTERP`) in the past, and holds `ev` events and `died` back by the same 100 ms (a fish missing from a snapshot stays until the picture reaches that moment), so a kill shows exactly when the spear tip reaches the belly on screen; interpolating between snapshots (angles via shortest arc, ≤ 50% extrapolation when a snapshot is late); item positions ease toward their latest server position. Swim beat, boost glow, wakes, afterimages, bubble trails and torpedo exhaust are derived on the client from the interpolated motion. Coral rocks are drawn from a seeded RNG so every client sees the same rocks.
-- **Own-fish client-side prediction (`predictSelf`, slither.io style).** Without it, waiting for input → server → snapshot → 0.1 s interpolation made the head trail the mouse by about 100–210 ms. The client starts from the newest server snapshot of your fish and replays your own inputs from the last `ping` + time since that snapshot arrived (each snapshot entry stores `arr`). It turns at the same `fishTurn` rate and moves at the speed the server last showed. A new snapshot that disagrees (knockback, aim assist) is blended in with an error offset that decays with rate 7/s; a jump over 300 px snaps. Other fish stay interpolated. Controls are sent at about 60 Hz (were 30 Hz). Measured with the mouse circling at 3 rad/s: the head trails by about 3 ms (was 100–210 ms).
+- **Own-fish client-side prediction (`predictSelf`, slither.io style).** Without it, waiting for input → server → snapshot → 0.1 s interpolation made the head trail the mouse by about 100–210 ms. The client starts from the newest server snapshot of your fish and replays your own inputs from the last `ping` + time since that snapshot arrived (each snapshot entry stores `arr`). It turns at the same `fishTurn` rate and moves at the speed the server last showed. A new snapshot that disagrees (knockback, aim assist) is blended in with an error offset that decays with rate 7/s; a jump over 300 px snaps. Other fish stay interpolated. Controls are sent when they change (up to about 60/s while steering), otherwise as a 10/s keep-alive. `ping` is answered directly by the main thread (server/index.js), so it measures the network, not the room loop. Measured per player: about 2 KB/s of snapshots, about 1.8 KB/s of JSON (mostly `lb`), and about 1.5 KB/s up. Measured with the mouse circling at 3 rad/s: the head trails by about 3 ms (was 100–210 ms).
 - **Menu / death:** before joining, the camera follows one of the room's biggest fish (attract mode). After dying, the camera follows the killer, and the death screen shows peak scales, kills and scales extracted. Disconnects show a banner and reconnect automatically with backoff.
 
 ## World
@@ -53,6 +53,23 @@ You are a spear-nosed fish in a glowing night ocean full of other fish. The ocea
 - Arena: square, side `round(√MAX_FISH × 1342)` px, capped at 32000 (500 fish → **30000 × 30000**, 350 → 25100; `AREA_K = side²/6400²`, ≈ 22 at 500 fish), with a red glowing border and a darkened area outside it. Food (`1800 × AREA_K`), rocks and torpedoes are fixed at `TORPEDO_TARGET` = 100 on the whole map (was ≈ 460, cut to lighten the server); a missing idle torpedo is refilled after ~`TORPEDO_REFILL` (8 s) on average, so the count settles near the target (~440 with 500 fish).
 - **Food never dissolves; the sea keeps a steady amount of it.** Every pellet and scale (natural plankton, boost trails, death drops, spilled scales) stays until a fish eats it; settled items leave the per-tick update list and cost nothing. New plankton clumps spawn (≤ ~25 pellets per tick) only while the **total food value** in the sea (`foodValue`, in plankton-progress points; a scale orb counts `value × SCALE_PER`) is below `foodGoal`, the value after the initial fill (`PLANKTON_TARGET` natural pellets, ≈ 92,600). Dropped food therefore stands in for natural food by its worth. Safety valve: at `FOOD_HARD` = `PLANKTON_TARGET × 2.2` (≈ 29,000) items nothing spawns and boost trails stop dropping (that burnt mass dissolves). Measured over 3 min with 500 fish: value held at 92.6–96.5k, natural pellets settled at ≈ 8–9k, total items 13k → ≈ 28k, sim 4.1–4.8 ms/tick. The snapshot's item "seconds left" byte is always 255 (until eaten) and dropped pellets go out as ordinary plankton.
 - **Room cap:** at most **500 fish** (`MAX_FISH`) per arena, players included, like slither.io. Bots fill the free slots; a dead bot respawns only when a slot is free.
+- **Living sea: the playable zone grows and shrinks with the number of human players**, so a few friends in a 500-slot room meet each other instead of only bots.
+  - A square centered on the whirlpool, side `zoneSide(h) = min(30000, 20800 × h^0.4)` (`ZONE_MIN` = 20800, 3× the area of the first 12000): 1 player (or none) 20.8k · 2: 27.4k · 3+: the whole map.
+  - It grows at 600 px/s when players join. When players leave, it waits 30 s and then creeps in at 60 px/s; the red wall pushes fish along.
+  - **The room always holds the full 500 fish (bots + players; in practice 450–500 while dead bots wait to respawn), all the food and all 100 torpedoes, whatever the zone size.** A small zone is simply a crowded, more intense sea: with 1 player, about 2× the fish per screen of the full map.
+  - Food outside the zone is swept away a few grid cells per tick (a full pass takes about 20 s) and grows back inside it. Idle torpedoes outside the zone vanish and respawn inside.
+  - The server sends the side in `lb.z`. The client eases toward it and draws the red border, the dark outside and the minimap for the zone (the minimap shows the zone, not the whole map).
+  - **New players spawn near other players:** 1500–2600 px from one of them (never within 1200 px of any player), facing them, away from bots of 8+ scales. Alone, they spawn anywhere in the zone, facing the whirlpool.
+  - **Every new fish gets a starter clump** of 8 pellets 190 px in front of it, so a few seconds of eating unlock boost and the smallest torpedo.
+  - Other players show on the radar as **cyan diamonds** (`lb.hp`: id, x, y, 2/s).
+- **Food rain** (`FRENZY_*`): first 75 s after a player is in, then every 180 s (the timer only runs while a player is alive).
+  - A circle (r 650) between the players (their average position ± 900 px), or 1800–2800 px from a lone player, away from rocks and inside the zone.
+  - Announced 12 s ahead ("FOOD RAIN SOON" banner and a dashed gold ring), then rains gold rich pellets at 30/s for 25 s ("FOOD RAIN!"): about 750 pellets.
+  - The client shows a pulsing gold marker on the radar, a compass arrow around your fish with the countdown while the circle is off screen, and gold sparkles inside it.
+  - It is sent in `lb.fz` = [x, y, r, t, duration], where t < 0 means it starts in −t s.
+- **Bounty on #1:** the #1 fish of the room with 100+ scales (`BOUNTY_MIN`) carries a bounty of `bountyStars` = scales/10 stars (10–100).
+  - The client shows "👑 BOUNTY ★N" over it and ★N next to it on the leaderboard (`lb.bty` = [id, stars]).
+  - A player who kills it gets the stars on top of the run's stars (`starsForRun` gets `bounty`, inside the 500 cap; at most 300 counted) and a "BOUNTY CLAIMED!" banner.
 - **Whirlpool** at the center, radius 1300: swirls fish, plankton and idle torpedoes tangentially, with a gentle inward pull. Draw it as rotating glowing spiral arms.
 - **Coral rocks:** a ring of 7 (radius 140–260) 1900–2900 px from the center, plus about `7 × (AREA_K − 1)` ≈ 147 more (500 fish) (radius 140–280) scattered over the arena, more than 3200 px from the center and more than 1100 px apart. Pre-render each one to an offscreen canvas: irregular blob, shading, cracks, branching colorful corals, anemone dots. Fish bounce off rocks; torpedoes explode on them.
 - Background:
@@ -71,6 +88,7 @@ You are a spear-nosed fish in a glowing night ocean full of other fish. The ocea
   - **Clump bloom like slither.io:** before the pellets themselves, the client draws a wide, faint additive halo (`bloomSprite`: soft falloff, about 6.5× the pellet size for plankton and 5.5× for scales, alpha about 0.16–0.2) under every visible pellet and scale. A lone pellet barely glows, but clumps such as boost trails and death jackpots stack into one big bright blob that burns toward white. The halo is skipped at the lowest quality level.
   - Show a small glow pop on each bite, plus an aggregated floating "+N Scales" text for the player.
 - **Size:** `R = 12 + 2.9 × (scales + progress/cost)^0.66`, with no cap. The exponent was 0.62; sizes now spread out more as fish grow, so a big fish's belly is a much bigger target for small strikers. R≈18 at 3 scales (unchanged), ≈27 at 12, ≈50 at 50, ≈73 at 100, ≈137 at 300, ≈231 at 700 and ≈289 at 1000 (before: 18 / 27 / 48 / 68 / 122 / 198 / 244). The drawn size lerps smoothly toward the target, both when growing and shrinking.
+- **Pellets are drawn 12% bigger** than their size on the wire (`PELLET_DRAW_K` in the client; looks only, eating is decided by the server).
 - **Food never fades:** pellets and scale orbs keep full brightness until eaten, then vanish at once. Effects never throw out pellet-like round glow dots that fade away. Kills, jackpots, feasts, level-ups, torpedo launches and explosions, and bites use rings, flashes, thin sparks or star shapes; wherever food appears, it is the real pellets and scales. The exception is paid cosmetics (kill and trail effects in cosmetics.js), which keep their own looks.
 - **Scale orbs:** scales knocked off a fish burst out as collectible **fish scales** in that fish's color, worth +1 each.
   - Each one is drawn as a real cycloid scale from a cached sprite: a rounded free edge, growth-ring arcs, radial ridges, an iridescent gradient, a highlight and a white rim.
@@ -90,9 +108,23 @@ You are a spear-nosed fish in a glowing night ocean full of other fish. The ocea
 
 - **Levels are unlimited** and come from the score: `level = 1 + floor(sqrt(scales / 3))`, so level L starts at `3 × (L−1)²` scales (L2: 3 · L3: 12 · L5: 48 · L10: 243 · L20: 1083). Each level has its own colour `hsl((190 + 23L) mod 360)` in the HUD and leaderboard.
 - **Species are cosmetic, like slither.io skins (21 total):** Normal (the common fish), Marlin, Swordfish, Leviathan, Tuna (yellow finlets), Tiger (slanted stripes), Lionfish (spine fans), Koi (patches + veil tail), Angler (glowing lure), Clownfish (white bands), Shark (tall dorsal fin, gill slits), Puffer (spines all round), Betta (huge flowing fins), Mackerel (wavy back lines), Piranha (red belly, teeth), Volt Eel (glowing zigzag + sparks), Ghost (see-through body, skeleton), Parrotfish (colour blocks), Dragon (oriental: whiskers + golden crest), Butterfly (eye bar + false eye-spot), Arowana (Amazon "cá rồng": big shiny scales, chin barbels, long rear fins). Colours follow the chosen skin hue. The player picks one in the menu from a grid of cards with live swimming previews (7 columns, 5 on phones; choice saved in localStorage). **Rare species are scarce among bots:** each of the 20 non-Normal species is worn by at most `RARE_PER_SPECIES` (3) living bots, and every other bot is a Normal fish; a respawning bot takes a still-free rare species with chance RARE_BOT_CHANCE (0.4). When a player joins with a rare species, every bot wearing it turns Normal, so the player is the only one with that species (bots never copy it). A fish keeps its species for life; every species has the same body/hitbox and the same stats.
-- **Stats change smoothly with size** instead of per tier: snout length `2.75R` for everyone; cruise speed `BASE_SPEED` = 145 px/s (was 165; slowed so players can keep up with bots); turn rate `fishTurn(R)` = `clamp(9.5 / (1 + (R−18)×0.005), 6, 9.5)` rad/s; knockback `1 + clamp((R−12)/120, 0, 1) × 0.6`.
+- **Stats change smoothly with size** instead of per tier: spear length `snoutK(R) × R`, where `snoutK = 2.75 − 0.5 × (1 − e^(−(R−18)/110))`: 2.75 for small fish (they keep their reach to nibble bellies), 2.62 at R 50, 2.42 at R 137 (300 scales: 332 px, was 377), and 2.32 at R 231 (700 scales: 536 px, was 635). `SNOUT` = 2.75 stays the upper bound for search radii.; cruise speed `BASE_SPEED` = 145 px/s (was 165; slowed so players can keep up with bots); turn rate `fishTurn(R)` = `clamp(9.5 / (1 + (R−18)×0.005), 6, 9.5)` rad/s; knockback `1 + clamp((R−12)/120, 0, 1) × 0.6`.
 
 - **Pace:** unhurried, like slither.io. Speeds are in px/s, and velocity eases toward the target at a rate of 3.2/s. Knockback impulses: about 250 for a body hit, 520 for a clash, a 170 escape push after a belly nibble (the nibbler is pushed back 70), and a 320 push from a torpedo hit.
+- **Wiggling the spear can't carry it through a body.** A big fish wiggling its spear sweeps ~30 px a tick at the tip, more than a small fish's tail is thick, so a body circle can be clear of the shaft on both ticks and still have gone through it.
+  - The crossing check compares each body circle's signed distance from the shaft last tick (in last tick's spear frame) and now.
+  - It interpolates where along the shaft the crossing happened and counts it only on the shaft (± the circle's radius).
+  - It skips circles that were already straddling the shaft (|distance| < r/2 last tick); the nearest-point push handles those.
+  - It pushes the body back to the side it came from by |distance now| + r + 1.5.
+  - `collideFish` runs up to 4 rounds (was 2).
+  - Tests, all with real combat: a big fish chasing a smaller one from behind while wiggling at 2–4 Hz (300→20, 300→60, 100→10, 60→20, 700→100), a big fish charging a small belly, and spear sweeps. In all of them, 0 passes through.
+- **The client keeps your predicted fish solid too.**
+  - `sweptThrough`: if a body circle on screen crossed your shaft since the last frame (the same swept test, belly entry allowed), your fish stays at last frame's position and angle, so the spear rests against the fish until the server pushes it aside.
+  - `solidSelf`, 2 rounds per frame, pushes your fish out of overlaps: your spear vs their bodies, your body vs theirs, their spears vs your body. Only your fish moves, and the push goes into the prediction's error offset.
+  - In a browser test, wiggling at nearby fish for 20 s, frames where your spear swept across a body on screen fell from 24–36 to 2–4.
+- **Fish near you are drawn on your time line.** Your fish is predicted to "now", while the others are drawn INTERP + ping in the past. A fish you chase at 360 px/s was drawn about 50–90 px behind where it really is, i.e. on your spear, so the spear looked like it went through its body.
+  - Fish within (R + R') × SNOUT + 60 of you are drawn at rt + INTERP + ping (`sampleAhead`: interpolated, or extrapolated from the last two snapshots up to 0.25 s).
+  - They blend back to the normal delayed view by twice that distance.
 - **Spear shafts are solid, also between ticks.** A big fish's spear tip sweeps ~25 px per tick when it turns (300 scales: 335 px spear), more than a small body is thick, so the per-tick overlap test let small fish slip through the shaft (measured 6/12 sweeps). Each tick ends with `savePrevHB(f)` (spear base/tip and body circles); `spearVsBody` first checks whether any body-circle centre changed sides of the shaft since then (while level with it, not round the tip) and pushes it back to the side it came from by `|side distance| + r`. Only then the usual nearest-point overlap push (which on its own shoved deeply overlapped bodies out through the far side). Measured after: 0/12. Skipped while the spear point is legitimately entering the belly (`spearMayEnter`).
 - **Bots are a little softer on human players** (`BOT_VS_HUMAN`; bot-vs-bot unchanged): they flee a player's spear only within 75% of the usual danger distance, hunt / belly-strike players with 0.7× eagerness (genius bots 1.6×, was 4×), and a big bot turns to guard its belly from a player only 45% of the times it checks. Genius bots are rarer (`GENIUS_BOT_CHANCE` 3%, was 5%) and slower (reaction 0.08–0.12 s, was 0.04–0.07; aim error 0.05); normal bots react in 0.16–0.3 s (was 0.12–0.26) with aim error 0.04–0.16.
 - **Big bots are sluggish.** Each bot decision takes `reaction × reactSizeK(R)`, where `reactSizeK = 1 + 0.6 × (1 − e^(−(R−18)/90))` (×1.0 new fish, ×1.17 at 50 scales, ×1.41 at 300, ×1.52 at 700). A big bot also notices a small striker lining up on its belly less often: the guard chance is divided by `reactSizeK`, on top of `BOT_VS_HUMAN.guard` against players. This makes it easier for small fish to nibble a giant's belly.
@@ -228,8 +260,9 @@ Steering always looks ahead to avoid rocks and is pushed away from the arena wal
     - Torpedo indicator, either "TORPEDO 18 · RMB / SPACE" or "No torpedo · tow one ≤ N".
   - Bottom-right: minimap (radar) with bounds, the whirlpool, **every fish as a dot**, the top 5 fish (gold circles), the player arrow and the view rectangle; no rocks, torpedoes or food.
     - Dot colour is relative to you: red = bigger (danger), green = smaller (prey), pale = about your size (within ±5 size buckets). Bigger fish get bigger dots.
-    - The server's `lb.mm` (twice a second, built once per room) carries `f` (top-5 positions) and `a`: base64 bytes from `radarBytes`, 3 per fish (x and y on a 256 grid, size bucket `round(log2(scales+1)×18)`), about 2 KB for 500 fish.
+    - The server's `lb.mm` (built once per room) carries `f`, the top-5 positions (twice a second), and `a` (once a second; the client keeps the last one): base64 bytes from `radarBytes`, 3 per fish (x and y on a 256 grid, size bucket `round(log2(scales+1)×18)`), about 2 KB for 500 fish.
   - Top-left: nothing (the kill feed was removed).
+- **No level of detail for fish:** every fish on screen is drawn in full detail (scales, sheen, wake, afterimages) with its name tag. The server does the simulation, so the client only draws what it sees.
 - **Name labels** above each fish showing name and scales, colored by threat to the player: red for bigger, green for smaller, yellow for equal.
 - **Juice:**
   - Floating damage numbers.
@@ -238,18 +271,51 @@ Steering always looks ahead to avoid rocks and is pushed away from the arena wal
   - Additive-blended particles, capped at about 1500.
 - **Camera:** smooth follow, zooming out as you grow: `zoom = base / (1 + (R − 12) × 0.012)`, where `base = clamp(min(w, h)/820, 0.55, 1.35)`.
 - **Spawn:** the player starts with **3 scales** (eat a little to reach 5 and tow the smallest torpedo) and 2 s of spawn protection.
+- **Tips for new players:** short hints in a pill at the top (on touch: above the middle). Each is shown once per device (`localStorage spearfish_tips`), 5 s each, 1.5 s apart:
+  - eat the glowing food
+  - hold to boost (once you can)
+  - stab the ORANGE BELLY (after 12 s)
+  - red names are bigger, green are prey (after 22 s)
+  - tow a torpedo with a green ring (5+ scales)
+  - how to fire (while towing)
+  - cyan diamonds are other players
 - **Death screen:**
   - Appears about 1.3 s after death, while the camera follows the killer.
   - Title: "YOU WERE SPEARED" or "YOU WERE TORPEDOED", plus the killer's name.
+  - **Why you died.** The server sends `why` with `died`: where the killer came from relative to your heading (front < 0.9 rad < side < 2.2 rad < behind), its scales and yours, whether you were boosting, and the torpedo's value.
+    - The screen says e.g. "Old Kraken speared your belly from behind · 240 scales, 12× your size", or "X stabbed your belly and took your last scales · smaller than you".
+    - Below that, one tip that fits the case: check the radar behind you, keep your belly away from red names, dodge a torpedo's line, or point your spear at smaller nibblers.
   - Stats: Peak Scales, Fish Eliminated, Scales Extracted.
   - Buttons: PLAY AGAIN and "Change name / skin".
 
 ## Pitfalls to avoid (found while building this)
 
+- **The picture must never stop.**
+  - The frame loop schedules the next frame first and catches errors: a bad frame is skipped, not the game.
+  - Sound runs in its own try/catch. A NaN speed used to throw in `AudioParam.setTargetAtTime` every frame, before anything was drawn: a frozen screen.
+  - Once a second a health check resets a non-finite camera, player position or speed.
+  - It also rebuilds every pre-rendered sprite (atlas pages, per-fish bodies, rocks, dot grid) when the browser has dropped the GPU canvases (`isContextLost`, `contextlost` / `contextrestored`).
+  - Per-fish body sprites are capped at about 1024 px wide (video memory).
+  - The last problem shows in the F overlay ("⚠ …").
 - **Clamp `dt` to [0, 1/30].** requestAnimationFrame timestamps can be earlier than the `performance.now()` taken in the constructor. A negative dt runs physics backwards, values blow up to Infinity, and the spatial-hash loop hangs the page.
 - `SpatialHash.query` must return at once on non-finite input. Reset any fish whose position becomes non-finite.
 - Giants are huge, so the grid queries for torpedo hooking and torpedo hits need large radii (`t.r + 320` and `t.r + 420`). Otherwise giants can never tow torpedoes or be hit by them.
 - Reuse spatial-hash cell arrays: a fish grid with cell size 256 and an item grid with cell size 128, both rebuilt every frame.
+
+## Promo filming (dev only)
+
+- `DEMO=1` on the server turns on a "demo director": the client may send `{t:'demo', op}` to set up a scene. Ops:
+  - `me` {n, god}: set my scales; `god` means nothing can hurt me.
+  - `clear` {r}: remove the bots near me.
+  - `spawn` {n, lo, hi, dist, step, arc, off, face, th, boss, name}: place bots on an arc ahead of me. By default each bot's belly faces me, and it holds its heading at throttle `th`.
+  - `release`: let the held bots move again.
+  - `torp` {v}: give me a towed torpedo.
+  - `food` {n, dist, step, rich}: lay food in front of me.
+- `DEMO=1` also turns off food rain, so it cannot interrupt a scene.
+- `SLOW=k` (only together with `DEMO=1`) runs the simulation k times slower.
+- The filming page slows its own clock by the same factor and grabs exactly 30 frames per second of game time. The result is frame-perfect 1080×1920 video, even though the machine cannot record 1080p in real time.
+- `?promo` on the page hides the HUD and DOM buttons (banners and name tags stay) and keeps the render quality fixed (no automatic quality drop).
+- **Never set `DEMO`, `SLOW` or `PAYMENT_TEST` on a public server.**
 
 ## Done when
 

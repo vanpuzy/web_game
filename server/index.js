@@ -197,6 +197,8 @@ wss.on('connection', (ws, req) => {
     if (isBinary) return;
     let m; try { m = JSON.parse(data.toString()); } catch { return; }
     if (!m || typeof m !== 'object' || Array.isArray(m) || typeof m.t !== 'string') return;
+    // ping: answered right here, so it measures the network (not the room worker's next step)
+    if (m.t === 'ping') { if (ws.readyState === 1) ws.send(JSON.stringify({ t: 'pong', c: Number(m.c) || 0 })); return; }
     // account messages are handled here; game messages go to the room
     if (m.t === 'hello') {
       if (c.acct) return;

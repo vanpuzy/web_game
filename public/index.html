@@ -30,7 +30,7 @@
   .sw:hover{transform:scale(1.12)}
   .stlabel{margin:-4px 0 6px;font-size:12px;font-weight:700;letter-spacing:2px;color:#7fc9e6;text-transform:uppercase}
   .styles{display:grid;grid-template-columns:repeat(7,1fr);gap:5px;margin:0 0 16px}
-  @media (max-width:560px){.styles{grid-template-columns:repeat(5,1fr)}}
+  @media (max-width:560px){.styles{grid-template-columns:repeat(6,1fr)}.stc{font-size:9.5px;letter-spacing:-.2px}.skins{gap:7px;flex-wrap:nowrap}.sw{width:27px;height:27px}}
   .stc{padding:2px 1px 4px;border-radius:10px;font-size:10.5px;white-space:nowrap;overflow:hidden;font-weight:700;cursor:pointer;color:#bfefff;background:rgba(120,220,255,.08);border:1px solid rgba(120,220,255,.2);transition:transform .1s}
   .stc:hover{transform:translateY(-2px);background:rgba(120,220,255,.16)}
   .stc canvas{display:block;position:static;inset:auto;width:100%;height:38px;cursor:pointer;pointer-events:none}
@@ -41,12 +41,28 @@
   .btn.alt{margin-top:10px;font-size:14px;padding:10px;background:rgba(120,220,255,.12);color:#bfefff;box-shadow:none;border:1px solid rgba(120,220,255,.25)}
   .tips{margin-top:16px;font-size:12.5px;line-height:1.65;color:#9fcbe0;text-align:left}
   .tips b{color:#ffd28a}
+  details.tips{margin-top:12px}
+  .tips summary{cursor:pointer;list-style:none;text-align:center;font-weight:700;font-size:13px;color:#bfefff;padding:7px;border-radius:10px;background:rgba(120,220,255,.08);border:1px solid rgba(120,220,255,.2)}
+  .tips summary::-webkit-details-marker{display:none}
+  .tips[open] summary{margin-bottom:8px}
+  /* short landscape screens (phones sideways): form on the left, fish picker on the right */
+  @media (orientation:landscape) and (max-height:620px){
+    #menu .panel{width:min(980px,97vw);display:grid;grid-template-columns:1fr 1.15fr;column-gap:22px;align-items:start;grid-auto-flow:dense;padding:16px 20px 14px}
+    #menu .panel > *{grid-column:1}
+    #menu .stlabel,#menu #styles,#menu #shopMsg{grid-column:2}
+    #menu .stlabel{grid-row:1;margin-top:6px}
+    #menu #styles{grid-row:2 / span 14;margin-bottom:6px}
+    #menu .sub{margin-bottom:10px}
+    #menu .skins{margin:10px 0 12px}
+  }
   .stats{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;margin:16px 0 18px}
   .stat{background:rgba(0,20,40,.55);border:1px solid rgba(120,220,255,.18);border-radius:12px;padding:10px 4px}
   .stat .v{font-size:26px;font-weight:900;color:#7fe7ff}
   .stat .l{font-size:11px;color:#9fc3d6;text-transform:uppercase;letter-spacing:1px}
   #deathTitle{font-size:30px;font-weight:900;color:#ff8a7a;margin:0}
   #deathBy{color:#cfe6f2;margin-top:4px;font-size:14px}
+  #deathWhy{color:#ffd98a;margin:6px auto 0;font-size:13px;max-width:440px}
+  #deathWhy:empty{display:none}
   /* speaker (sound on / off) buttons */
   .sndBtn{width:46px;height:46px;border-radius:50%;display:flex;align-items:center;justify-content:center;cursor:pointer;user-select:none;-webkit-user-select:none;touch-action:none;
     background:rgba(3,20,38,.72);border:1.5px solid rgba(120,220,255,.45);box-shadow:0 4px 14px rgba(0,0,0,.35);transition:transform .1s,background .15s}
@@ -57,6 +73,8 @@
   .sndBtn.off{border-color:rgba(255,138,122,.55)}
   .sndBtn.off .wave{display:none}.sndBtn.off .cross{display:inline}
   #muteBtn{position:fixed;left:12px;bottom:12px;z-index:20}
+  body:has(#menu:not(.hidden)) #muteBtn{display:none}   /* the menu has its own sound button */
+  body.promo #muteBtn,body.promo #emoteBar,body.promo #tauntPop,body.promo #net{display:none!important}   /* ?promo: filming trailers */
   #menuSnd{position:absolute;z-index:2;top:14px;right:14px;width:40px;height:40px}
   #menuSnd svg{width:22px;height:22px}
   .panel{position:relative}
@@ -202,14 +220,14 @@
     <div id="roomInfo"></div>
     <label class="rec"><input type="checkbox" id="recToggle"> 🎬 Record clips (best moments + last seconds)
       <select id="recFmt" aria-label="Clip shape"><option value="wide">Wide</option><option value="tall">9:16 (TikTok)</option></select></label>
-    <div class="tips">
+    <details class="tips"><summary>❓ How to play</summary>
       🐟 Eat <b>plankton</b> to grow. ~5 plankton = <b>+1 Scale</b> (more as you grow). Gold plankton swirl in the whirlpool.<br>
       🗡️ Spear the <b>glowing belly</b> of other fish. Bigger fish: you steal your scales' worth. Smaller fish: they're done.<br>
       ⭐ Every life earns <b>stars</b> (size, kills, time survived). Spend them on new fish, styles, VIP and the season pass.<br>
       😀 Keys <b>1–9</b> send emotes. Chain kills for <b>Double kill, Rampage, Boss slayer</b>: your best moments are clipped automatically.<br>
       🚀 Swim over a <b>torpedo</b> with value ≤ your scales to tow it. <b>Right-click / Space</b> fires it.<br>
-      💨 <b>Hold left mouse / Shift</b> to boost (up to 10 s, recharges in 5 s): it burns your own scales, so eat first. Keep your own belly away from spears.
-    </div>
+      💨 <b>Hold left mouse / Shift</b> to boost: it burns your own scales, so eat first. Keep your own belly away from spears.
+    </details>
   </div>
 </div>
 
@@ -217,6 +235,7 @@
   <div class="panel">
     <p id="deathTitle">YOU WERE SPEARED</p>
     <div id="deathBy"></div>
+    <div id="deathWhy"></div>
     <div class="stats">
       <div class="stat"><div class="v" id="stPeak">0</div><div class="l">Peak Scales</div></div>
       <div class="stat"><div class="v" id="stKills">0</div><div class="l">Fish Eliminated</div></div>
@@ -244,6 +263,27 @@
 <div id="tauntPop"></div>
 
 
+<script>
+/* menu / death panels always fit the screen: shrink (CSS zoom) instead of scrolling */
+(() => {
+  const fit = () => {
+    for (const p of document.querySelectorAll('.overlay > .panel')) {
+      if (p.closest('.overlay').classList.contains('hidden')) continue;
+      p.style.zoom = 1; p.style.maxHeight = ''; p.style.overflowY = '';
+      const avail = innerHeight * 0.96, need = p.scrollHeight + 6;
+      const k = Math.max(0.55, Math.min(1, avail / need));
+      if (k < 1) { p.style.zoom = k; p.style.maxHeight = (avail / k) + 'px'; }   // below 0.55: scroll as a last resort
+      p.style.overflowY = avail / need >= 0.55 ? 'hidden' : '';   // it fits: no rounding scrollbar
+    }
+  };
+  let q = 0; const later = () => { if (!q) q = requestAnimationFrame(() => { q = 0; fit(); }); };
+  addEventListener('resize', later); addEventListener('load', later); document.addEventListener('toggle', later, true);
+  const mo = new MutationObserver(later);
+  const watch = () => { for (const o of document.querySelectorAll('.overlay')) mo.observe(o, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['class', 'hidden'] }); later(); };
+  setInterval(() => { if (document.querySelector('.overlay:not(.hidden) > .panel')) fit(); }, 800);   // late content (fonts, account, history)
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', watch); else watch();
+})();
+</script>
 <script type="module" src="/client.js"></script>
 </body>
 </html>
