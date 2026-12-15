@@ -198,6 +198,17 @@
   .ci em{font-style:normal;font-size:11px;font-weight:800;color:#ffd76a}.ci em.ok{color:#9fe8ff}.ci em.eq{color:#7dffb0}.ci em.sp{color:#ffb36b;font-size:10px}
   #net{position:fixed;left:50%;top:12px;transform:translateX(-50%);z-index:30;display:none;padding:8px 16px;border-radius:12px;font-size:13px;font-weight:700;
     background:rgba(60,20,10,.85);border:1px solid rgba(255,150,120,.45);color:#ffd9c9}
+  /* touch: emotes live behind one small button (top right, under the leaderboard); tapping it opens a see-through
+     panel beside it. After a kill the button just glows instead of a big picker in the middle of the screen. */
+  #emoteBtn{display:none}
+  html body.touch #emoteBtn{position:fixed;right:8px;top:116px;z-index:21;width:38px;height:38px;border-radius:50%;align-items:center;justify-content:center;font-size:20px;line-height:1;background:rgba(3,20,38,.3);border:1px solid rgba(120,220,255,.35);cursor:pointer;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
+  html body.touch #emoteBtn.open{background:rgba(120,220,255,.25);border-color:#bff6ff}
+  html body.touch #emoteBtn.nudge{animation:emNudge .8s ease-in-out infinite}
+  @keyframes emNudge{0%,100%{transform:scale(1);box-shadow:0 0 0 rgba(255,215,106,0)}50%{transform:scale(1.15);box-shadow:0 0 14px rgba(255,215,106,.85)}}
+  html body.touch #emoteBar{left:auto;right:52px;top:116px;bottom:auto;transform:none;flex-wrap:wrap;justify-content:flex-end;max-width:176px;gap:5px;background:none}
+  html body.touch #emoteBar button{height:36px;min-width:36px;font-size:18px;border-radius:10px;background:rgba(3,20,38,.25);border-color:rgba(120,220,255,.25)}
+  html body.touch #emoteBar button small{display:none}
+  html body.touch #tauntPop{display:none}
 </style>
 </head>
 <body>
@@ -266,6 +277,7 @@
 <div id="net"></div>
 <div id="muteBtn" class="sndBtn" role="button" aria-label="Toggle sound"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="spk" d="M4 9h4l5-4v14l-5-4H4z"/><path class="wave" d="M16 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12"/><path class="cross" d="M16.5 9.5l5 5M21.5 9.5l-5 5"/></svg></div>
 <div id="emoteBar"></div>
+<div id="emoteBtn" role="button" aria-label="Emotes">😀</div>
 <div id="tauntPop"></div>
 
 

@@ -15,6 +15,14 @@ import {
 } from '../public/shared.js';
 
 const STEP = 1 / NET.TICK_HZ;
+// optional view extras from the client: camera look-ahead shift (ox, oy) and a radar margin (rd) for off-screen arrows.
+// Capped, so a client can't ask for the whole sea.
+const RADAR_MAX = 800;
+function readView(c, m) {
+  const n = (v, d) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
+  c.ox = clamp(n(m.ox, c.ox || 0), -3600, 3600); c.oy = clamp(n(m.oy, c.oy || 0), -2400, 2400);
+  c.rd = clamp(n(m.rd, c.rd || 0), 0, RADAR_MAX);
+}
 const ROOM_ID = workerData.id;
 
 /* ---------------- outbox: everything for the main thread, flushed once per loop ---------------- */
@@ -143,10 +151,12 @@ class Room {
     if (foc) { c.camX = foc.x; c.camY = foc.y; }
     const cx = c.camX ?? WORLD.w / 2, cy = c.camY ?? WORLD.h / 2;
     const hw = clamp(c.hw || 1400, 300, 3600), hh = clamp(c.hh || 800, 300, 2400);
-    // fish in view (its glow / spear reach ~4R past the centre)
+    // the view: centred where the client's camera looks (its look-ahead shift), food only for the screen itself;
+    // fish and torpedoes also in a radar margin past the screen (phones show them as edge arrows; they are few, so cheap)
+    const vx = cx + clamp(c.ox || 0, -hw, hw), vy = cy + clamp(c.oy || 0, -hh, hh), rd = c.rd || 0;
     const fishList = [];
-    w.fishGrid.query(cx, cy, Math.max(hw, hh) + w.maxR * 4 + 50, c.tmpFish);
-    for (const f of c.tmpFish) if (f.alive && Math.abs(f.x - cx) < hw + f.R * 4 && Math.abs(f.y - cy) < hh + f.R * 4) fishList.push(f);
+    w.fishGrid.query(vx, vy, Math.max(hw, hh) + rd + w.maxR * 4 + 50, c.tmpFish);
+    for (const f of c.tmpFish) if (f.alive && Math.abs(f.x - vx) < hw + rd + f.R * 4 && Math.abs(f.y - vy) < hh + rd + f.R * 4) fishList.push(f);
     if (me && !fishList.includes(me)) fishList.push(me);
     // names of fish this client hasn't seen yet
     const names = [];
@@ -154,14 +164,14 @@ class Room {
     if (names.length) parts.push(JSON.stringify({ t: 'names', l: names }));
     // torpedoes in view
     const torps = [];
-    for (const t of w.torpedoes) if (!t.dead && Math.abs(t.x - cx) < hw + 200 && Math.abs(t.y - cy) < hh + 200) torps.push(t);
+    for (const t of w.torpedoes) if (!t.dead && Math.abs(t.x - vx) < hw + rd + 200 && Math.abs(t.y - vy) < hh + rd + 200) torps.push(t);
     // items: delta against what this client already has, one grid cell at a time.
     // A cell whose change counter (itemGrid.ver) matches what the client last saw is skipped without
     // touching its items, so the mostly resting food costs ~nothing per snapshot.
     const stamp = ++c.stamp, adds = [], moves = [], gone = [];
     const g = w.itemGrid, ix = hw + 60, iy = hh + 60;
-    const x0 = Math.max(0, Math.floor((cx - ix) * g.inv)), x1 = Math.min(g.cols - 1, Math.floor((cx + ix) * g.inv));
-    const y0 = Math.max(0, Math.floor((cy - iy) * g.inv)), y1 = Math.min(g.rows - 1, Math.floor((cy + iy) * g.inv));
+    const x0 = Math.max(0, Math.floor((vx - ix) * g.inv)), x1 = Math.min(g.cols - 1, Math.floor((vx + ix) * g.inv));
+    const y0 = Math.max(0, Math.floor((vy - iy) * g.inv)), y1 = Math.min(g.rows - 1, Math.floor((vy + iy) * g.inv));
     for (let gx = x0; gx <= x1; gx++) for (let gy = y0; gy <= y1; gy++) {
       const ci = gx * g.rows + gy, ver = g.ver[ci];
       let cs = c.cells.get(ci);
@@ -305,7 +315,7 @@ class Room {
         break;
       }
       case 'in': {
-        c.hw = clamp(num(m.hw, c.hw), 300, 3600); c.hh = clamp(num(m.hh, c.hh), 300, 2400);
+        c.hw = clamp(num(m.hw, c.hw), 300, 3600); c.hh = clamp(num(m.hh, c.hh), 300, 2400); readView(c, m);
         const f = c.fish; if (!f || !f.alive) return;
         f.ctrl.angle = num(m.a, f.ctrl.angle) % TAU;
         f.ctrl.throttle = clamp(num(m.th, 1), 0, 1);
@@ -314,7 +324,7 @@ class Room {
         if (m.f) f.ctrl.fire = true;
         break;
       }
-      case 'view': c.hw = clamp(num(m.hw, c.hw), 300, 3600); c.hh = clamp(num(m.hh, c.hh), 300, 2400); break;
+      case 'view': c.hw = clamp(num(m.hw, c.hw), 300, 3600); c.hh = clamp(num(m.hh, c.hh), 300, 2400); readView(c, m); break;
       case 'ping': send(c, { t: 'pong', c: num(m.c, 0) }); break;
       case 'emote': {       // already checked against the account; at most one every 1.5 s
         const f = c.fish, i = Math.floor(num(m.i, -1));

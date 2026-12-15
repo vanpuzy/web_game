@@ -275,6 +275,7 @@ export const PALETTES = {
 export const BELLY_ZONE = { cy: 0.32, rx: 0.55, ry: 0.22 };   // the drawn belly patch (0.5R x 0.2R) + 10% leniency, inside the body   // long, flat strip hugging the belly inside the body outline (was 0.75 x 0.40)
 export const BELLY_DOT = -0.08;      // heading . belly normal must be below this: anything coming in from the belly side, up to ~85 deg off straight
 // aim assist: if your stick/cursor points within ASSIST.cone rad of a reachable belly, your heading is pulled ASSIST.pull of the way onto it
+export const SPEAR_POINT_MAX = 12;   // px: longest wounding tip (small fish keep their 12%: R 18 ~3.6 px, R 50 ~9 px)
 export const ASSIST = { cone: 0.6, pull: 0.65, extra: 120 };
 export const SNOUT = 2.75;                               // spear length in R for small fish; also the upper bound used for search radii
 // big fish get a relatively shorter spear (small fish keep their reach to nibble bellies):
@@ -454,7 +455,9 @@ export function computeHB(f) {
   L(sn * R, 0, hb.tip);
   L(1.1 * R, 0, hb.base);
   L((1.1 + (sn - 1.1) * 0.45) * R, 0, hb.mid);
-  L((sn - (sn - 1.1) * 0.12) * R, 0, hb.point);   // start of the sharp tip: only the last 12% of the spear wounds
+  // start of the sharp tip: only the last 12% of the spear wounds, but at most SPEAR_POINT_MAX px - on a big fish 12%
+  // was 22-35 px, longer than a small fish's whole belly patch, so a strike counted well before the very tip got there
+  L(sn * R - Math.min((sn - 1.1) * 0.12 * R, SPEAR_POINT_MAX), 0, hb.point);
   L(1.0 * R, 0, hb.mouth);
   L(0, 0.32 * R, hb.belly); hb.belly.r = 0.3 * R;   // centre of the drawn belly patch (+y side); exact test: World.inBelly
   for (let i = 0; i < BODY_CIRCLES.length; i++) {

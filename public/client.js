@@ -738,7 +738,7 @@ const STREAKS = {
 };
 // species (by style index) whose own fins replace the default fin on that side
 // body flex: the spine stays straight in front of SPINE_PIVOT (× R) and curves behind it, up to the tail root
-const BEND_MAX = 0.6, SPINE_PIVOT = 0.8, SPINE_LEN = 2.1, BODY_STRIPS = 12;   // flex starts just behind the eye
+const BEND_MAX = 0.4, SPINE_PIVOT = 0.8, SPINE_LEN = 2.1, BODY_STRIPS = 12;   // flex starts just behind the eye
 // swim wave: phase lag head → tail (rad over the flexible part), so the undulation visibly travels down the body
 // the swim wave only bends the rear half (from WAVE_PIVOT × R back): a real fish's front half stays almost still and
 // the push comes from the tail stalk + tail fin. Turns still curl the whole body from just behind the eye (SPINE_PIVOT).
@@ -747,10 +747,13 @@ const WAVE_K = 2.8, WAVE_PIVOT = 0.1, WAVE_LEN = 1.4;
 // whose amplitude grows toward the tail (like a real fish) and with how hard the fish is swimming (f.swimAmp)
 function swimWave(f, x) {   // the swim-wave part alone; reaches past the body so the tail fin can ride the same wave
   const R = f.R, w = clamp((WAVE_PIVOT * R - x) / (WAVE_LEN * R), 0, 1.7);
-  return R * (f.swimAmp ?? 1) * 0.08 * w * w * Math.sin(f.swim + 0.4 - WAVE_K * w);
+  return R * (f.swimAmp ?? 1) * 0.09 * w * w * w * Math.sin(f.swim + 0.4 - WAVE_K * w);   // w³: mid-body barely moves, the tail stalk swings
 }
 const bendY = (f, x) => { const u = clamp((SPINE_PIVOT * f.R - x) / (SPINE_LEN * f.R), 0, 1.15); return f.R * u * u * (f.bend || 0); };
 function spineY(f, x) { return bendY(f, x) + swimWave(f, x); }
+// touch camera: zoom-out per unit of radius (PC 0.012), look-ahead share of the way to the screen edge,
+// and how far past the screen (world px) the server sends fish so off-screen threats can be shown as edge arrows
+const TOUCH_ZOOM_GROW = 0.019, LOOK_AHEAD = 0.4, RADAR_MARGIN = 250;
 const OWN_FIN_TOP = new Set([1, 6, 10, 12, 18, 19, 20]), OWN_FIN_BOTTOM = new Set([6, 12, 19, 20]);
 const escHTML = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
@@ -864,7 +867,9 @@ class Game {
       // back by INTERP: a kill then shows when the spear tip actually reaches the belly on screen
       case 'ev': setTimeout(() => { for (const e of m.e) this.onEvent(e); }, INTERP * 1000); break;
       case 'lb': this.lb = m; if (m.mm && m.mm.a) this.radar = Uint8Array.from(atob(m.mm.a), ch => ch.charCodeAt(0)); this.onLbExtras(m); break;   // radar comes every other lb: keep the last one
-      case 'died': setTimeout(() => this.onDied(m), INTERP * 1000); break;
+      // our death: while it is held back, slide the picture from "your time line" (predicted you, extrapolated
+      // neighbours) back to the server's own past view, so it shows the spear point really in the belly
+      case 'died': if (this.state === 'playing') this._dieT0 = performance.now() / 1000; setTimeout(() => { this._dieT0 = 0; this.onDied(m); }, INTERP * 1000); break;
       case 'pong': this.ping = Math.round(performance.now() - m.c); break;
       case 'profile':
         try { localStorage.setItem('spearfish_token', m.token); } catch (e) { /* ignore */ }
@@ -973,16 +978,18 @@ class Game {
   // send controls (~60 Hz, and at once when firing)
   sendInput(force) {
     const now = performance.now();
+    // food: just the screen (centred on the camera via ox/oy); fish + torpedoes also rd further out (server side)
     const hw = Math.round(this.w / 2 / this.cam.zoom + 120), hh = Math.round(this.h / 2 / this.cam.zoom + 120);
+    const ox = Math.round(this.cam.lx || 0), oy = Math.round(this.cam.ly || 0), rd = this.input.touchMode ? RADAR_MARGIN : 0;
     if (this.state !== 'playing' || !this.player) {
-      if (now - this.lastSend > 500) { this.lastSend = now; this.sendJSON({ t: 'view', hw, hh }); }
+      if (now - this.lastSend > 500) { this.lastSend = now; this.sendJSON({ t: 'view', hw, hh, ox, oy, rd }); }
       return;
     }
     const c = this.ctrl, ls = this._sent || (this._sent = { a: 9, th: -1, d: -1, aim: 9 });
     const changed = Math.abs(angDiff(ls.a, c.angle)) > 0.004 || Math.abs(ls.th - c.throttle) > 0.02 || ls.d !== (c.dash ? 1 : 0) || Math.abs(angDiff(ls.aim, c.aim)) > 0.01;
     if (!force && (now - this.lastSend < 15 || (!changed && now - this.lastSend < 100))) return;
     this.lastSend = now; ls.a = c.angle; ls.th = c.throttle; ls.d = c.dash ? 1 : 0; ls.aim = c.aim;
-    this.sendJSON({ t: 'in', a: +c.angle.toFixed(3), th: +c.throttle.toFixed(2), d: c.dash ? 1 : 0, f: c.fire ? 1 : 0, aim: +c.aim.toFixed(3), hw, hh });
+    this.sendJSON({ t: 'in', a: +c.angle.toFixed(3), th: +c.throttle.toFixed(2), d: c.dash ? 1 : 0, f: c.fire ? 1 : 0, aim: +c.aim.toFixed(3), hw, hh, ox, oy, rd });
     c.fire = false;
   }
   // one-hand mode: fire the towed torpedo by itself once a fish is in range ahead (within ~35 deg of the heading),
@@ -1083,6 +1090,9 @@ class Game {
     }
     for (let i = 0; i < 2; i++) { const push = this.solidSelf(p); if (!push) break; e.x += push.x; e.y += push.y; }   // 2 rounds: one push can lead into another fish
     this.saveSolid(p);
+    if (this._dieB > 0 && p._past) {   // dying: slide onto the server's past position (same time line as the killer now)
+      const b = this._dieB; p.x += (p._past.x - p.x) * b; p.y += (p._past.y - p.y) * b; p.angle += angDiff(p.angle, p._past.a) * b;
+    }
     p.lastSpeed += (Math.hypot(p.x - ox, p.y - oy) / dt - p.lastSpeed) * Math.min(1, dt * 10);
     p.px = p.x; p.py = p.y;
   }
@@ -1188,12 +1198,17 @@ class Game {
     // drawn ~50 px behind where it really is, i.e. on your spear. Fish near you are drawn on your time line instead
     // (extrapolated from their last snapshots), blending back to the smooth past view with distance.
     const me = this.player && this.player._predSnap && this.state === 'playing' && !this.noLead ? this.player : null;   // (noLead: for tests)
+    const dieB = this._dieT0 ? clamp((performance.now() / 1000 - this._dieT0) / (INTERP * 0.8), 0, 1) : 0;   // death slide 0 -> 1
+    this._dieB = dieB;
     const lead = INTERP + (this._latS || 0.06), s2 = this._s2 || (this._s2 = {});
     for (const f of this.fish) {
       if (!sampleBuf(f.buf, rt, s)) continue;
-      if (f === this.player && f._predSnap && this.state === 'playing') { f.R = s.R; this.fishVisuals(f, dt); continue; }   // own fish: predictSelf places it
+      if (f === this.player && f._predSnap && this.state === 'playing') {   // own fish: predictSelf places it
+        f.R = s.R; const pa = f._past || (f._past = {}); pa.x = s.x; pa.y = s.y; pa.a = s.a;   // (its server past, for the death slide)
+        this.fishVisuals(f, dt); continue;
+      }
       if (me) {
-        const near = (me.R + s.R) * SNOUT + 60, d = Math.hypot(s.x - me.x, s.y - me.y), w = clamp(2 - d / near, 0, 1);
+        const near = (me.R + s.R) * SNOUT + 60, d = Math.hypot(s.x - me.x, s.y - me.y), w = clamp(2 - d / near, 0, 1) * (1 - dieB);
         if (w > 0 && sampleAhead(f.buf, rt + lead, s2)) {
           s.x += (s2.x - s.x) * w; s.y += (s2.y - s.y) * w; s.a += angDiff(s.a, s2.a) * w;
         }
@@ -1567,6 +1582,11 @@ class Game {
   }
   // right after a kill: a big picker of taunts (HAHA, 😂, EZ, GG...), gone after 4 s
   showTaunts() {
+    if (this.input.touchMode) {   // touch: no picker over the sea, the emote button glows for a few seconds instead
+      const b = document.getElementById('emoteBtn'); if (!b || this.state !== 'playing') return;
+      b.classList.add('nudge'); clearTimeout(this._nudgeT); this._nudgeT = setTimeout(() => b.classList.remove('nudge'), 4000);
+      return;
+    }
     const el = document.getElementById('tauntPop'); if (!el || this.state !== 'playing') return;
     const owned = this.ownedEmotes(), keyOf = i => owned.indexOf(i) + 1;
     const list = [...TAUNTS.filter(i => owned.includes(i)), ...owned.filter(i => !TAUNTS.includes(i))].slice(0, 6);
@@ -1574,11 +1594,22 @@ class Game {
     el.classList.add('on');
     clearTimeout(this._tauntT); this._tauntT = setTimeout(() => this.hideTaunts(), 4000);
   }
-  hideTaunts() { const el = document.getElementById('tauntPop'); if (el) el.classList.remove('on'); clearTimeout(this._tauntT); }
+  hideTaunts() { const el = document.getElementById('tauntPop'); if (el) el.classList.remove('on'); clearTimeout(this._tauntT); this.openEmotes(false); }
+  // touch: the emote panel opens from its button and closes after a pick, a second tap, or 5 s
+  openEmotes(open) {
+    if (!!this._emoteOpen === !!open) return;
+    this._emoteOpen = !!open; clearTimeout(this._emoteOpenT);
+    if (open) this._emoteOpenT = setTimeout(() => this.openEmotes(false), 5000);
+    const b = document.getElementById('emoteBtn');
+    if (b) { b.classList.toggle('open', !!open); if (open) b.classList.remove('nudge'); }
+    this.updateEmoteBar();
+  }
   updateEmoteBar(show) {
     const el = document.getElementById('emoteBar'); if (!el) return;
     if (show !== undefined) this._emoteShow = show;
-    el.style.display = this._emoteShow && this.state === 'playing' ? 'flex' : 'none';
+    const on = this._emoteShow && this.state === 'playing', touch = this.input.touchMode;
+    el.style.display = on && (!touch || this._emoteOpen) ? 'flex' : 'none';   // touch: only while opened from its button
+    const btn = document.getElementById('emoteBtn'); if (btn) btn.style.display = on && touch ? 'flex' : 'none';
     const list = this.ownedEmotes(), key = list.join();
     if (key !== this._emoteKey) {
       this._emoteKey = key;
@@ -1723,8 +1754,23 @@ class Game {
     // touch screens use the screen's area (not its short side), so a phone held sideways zooms in and fish stay readable
     const base = this.input.touchMode ? clamp(Math.sqrt(this.w * this.h) / 660, 0.7, 1.3) : clamp(Math.min(this.w, this.h) / 820, 0.55, 1.35);
     let zt = base, tx = null, ty = null, follow = 6;
-    if (p) { tx = p.x; ty = p.y; zt = base / (1 + (p.R - 12) * 0.012) * (1 - 0.07 * p.boostGlow); }
-    else if (this.camTarget) { tx = this.camTarget.x; ty = this.camTarget.y; follow = this.state === 'menu' ? 1.5 : 3; zt = base * (this.state === 'menu' ? 0.8 : 0.9); }
+    const touch = this.input.touchMode;
+    if (p) {
+      // touch: same close-up for a fresh fish, but zoom out faster as it grows, so a mid-size fish sees about as much as on a PC
+      tx = p.x; ty = p.y; zt = base / (1 + (p.R - 12) * (touch ? TOUCH_ZOOM_GROW : 0.012)) * (1 - 0.07 * p.boostGlow);
+      // touch: look-ahead, the camera slides toward where the fish is heading (more sea in front, less behind)
+      let lx = 0, ly = 0;
+      if (touch && p.alive) {
+        const ex = this.w / 2 / cam.zoom, ey = this.h / 2 / cam.zoom, c = Math.cos(p.angle), sn = Math.sin(p.angle);
+        const reach = ex * ey / Math.hypot(ey * c, ex * sn);   // distance to the screen edge in the heading direction
+        const go = clamp(p.lastSpeed / (BASE_SPEED * swimSizeK(p.R)), 0, 1);
+        lx = c * reach * LOOK_AHEAD * go; ly = sn * reach * LOOK_AHEAD * go;
+      }
+      const k = Math.min(1, dt * 1.6);   // slow ease: turning doesn't whip the camera around
+      cam.lx = lerp(cam.lx || 0, lx, k); cam.ly = lerp(cam.ly || 0, ly, k);
+      tx += cam.lx; ty += cam.ly;
+    } else { cam.lx = cam.ly = 0; }
+    if (!p && this.camTarget) { tx = this.camTarget.x; ty = this.camTarget.y; follow = this.state === 'menu' ? 1.5 : 3; zt = base * (this.state === 'menu' ? 0.8 : 0.9); }
     if (tx !== null) {
       if (Math.hypot(tx - cam.x, ty - cam.y) > 4000) { cam.x = tx; cam.y = ty; }   // first frame / respawn far away: jump
       cam.x = lerp(cam.x, tx, Math.min(1, dt * follow)); cam.y = lerp(cam.y, ty, Math.min(1, dt * follow));
@@ -1939,6 +1985,9 @@ class Game {
     const eb = document.getElementById('emoteBar');
     eb.addEventListener('pointerdown', e => { const b = e.target.closest('[data-emote]'); if (b) { e.preventDefault(); e.stopPropagation(); this.sendEmote(+b.dataset.emote); } });
     eb.addEventListener('touchstart', e => e.stopPropagation(), { passive: true });
+    const ebt = document.getElementById('emoteBtn');
+    ebt.addEventListener('pointerdown', e => { e.preventDefault(); e.stopPropagation(); this.openEmotes(!this._emoteOpen); });
+    ebt.addEventListener('touchstart', e => e.stopPropagation(), { passive: true });
     const rf = document.getElementById('recFmt');
     rf.value = this.recFmt; rf.disabled = !this.rec;
     rf.onchange = () => { this.recFmt = rf.value === 'tall' ? 'tall' : 'wide'; try { localStorage.setItem('spearfish_recfmt', this.recFmt); } catch (e) { /* ignore */ } };
@@ -2136,7 +2185,52 @@ class Game {
     this.drawLightRays(ctx);
     this.drawLabels(ctx);
     this.drawTexts(ctx);
+    if (this.input.touchMode && !this.promo) this.drawEdgeArrows(ctx);
     this.drawHUD(ctx);
+  }
+  // touch: arrows on the screen edge for what is just off screen: bigger fish (red), other fish of a size to matter (white),
+  // torpedoes coming at you (orange). The closer it is, the bigger and brighter the arrow.
+  drawEdgeArrows(ctx) {
+    const p = this.player;
+    if (this.state !== 'playing' || !p || !p.alive) return;
+    const W = this.w, H = this.h, z = this.cam.zoom, pad = 22, [px, py] = this.w2s(p.x, p.y);
+    const range = Math.hypot(W, H) / 2 / z + RADAR_MARGIN, marks = this._edgeMarks || (this._edgeMarks = []);
+    marks.length = 0;
+    const add = (x, y, r, d, kind) => {
+      const [sx, sy] = this.w2s(x, y), m = r * z;
+      if (sx > -m && sx < W + m && sy > -m && sy < H + m) return;   // on screen: nothing to show
+      if (d < range) marks.push({ sx, sy, d, kind });
+    };
+    for (const f of this.fish) {
+      if (!f.alive || f === p || f.R < p.R * 0.6) continue;           // much smaller fish are no threat: skip
+      add(f.x, f.y, f.R * 1.4, Math.hypot(f.x - p.x, f.y - p.y), f.R > p.R * 1.15 ? 'big' : 'fish');
+    }
+    for (const t of this.torpedoes) {
+      if (t.state !== 'FIRED' || t.ownerId === p.id) continue;
+      const dx = p.x - t.x, dy = p.y - t.y, d = Math.hypot(dx, dy);
+      if ((Math.cos(t.angle) * dx + Math.sin(t.angle) * dy) / (d || 1) > 0.5) add(t.x, t.y, t.r, d, 'torp');   // heading my way
+    }
+    if (!marks.length) return;
+    marks.sort((a, b) => a.d - b.d);
+    ctx.save();
+    for (let i = 0; i < Math.min(6, marks.length); i++) {
+      const m = marks[i], dx = m.sx - px, dy = m.sy - py, a = Math.atan2(dy, dx);
+      // where the line player -> target leaves the screen (inset by pad)
+      let k = Infinity;
+      if (dx > 0) k = Math.min(k, (W - pad - px) / dx); else if (dx < 0) k = Math.min(k, (pad - px) / dx);
+      if (dy > 0) k = Math.min(k, (H - pad - py) / dy); else if (dy < 0) k = Math.min(k, (pad - py) / dy);
+      if (!Number.isFinite(k) || k <= 0) continue;
+      const ax = px + dx * k, ay = py + dy * k;
+      const near = clamp(1 - m.d / range, 0, 1), s = 7 + 7 * near;
+      const pulse = m.kind === 'torp' ? 0.75 + 0.25 * Math.sin(this.time * 14) : 1;
+      ctx.globalAlpha = (0.55 + 0.45 * near) * pulse;
+      ctx.fillStyle = m.kind === 'big' ? '#ff4d4d' : m.kind === 'torp' ? '#ffa630' : '#e8f4ff';
+      ctx.strokeStyle = 'rgba(0,10,25,0.7)'; ctx.lineWidth = 2;
+      ctx.save(); ctx.translate(ax, ay); ctx.rotate(a);
+      ctx.beginPath(); ctx.moveTo(s, 0); ctx.lineTo(-s * 0.8, -s * 0.75); ctx.lineTo(-s * 0.4, 0); ctx.lineTo(-s * 0.8, s * 0.75); ctx.closePath();
+      ctx.stroke(); ctx.fill(); ctx.restore();
+    }
+    ctx.restore();
   }
   // Kelvin-style wake: two arms leave the tail and spread wider the older they get
   drawWakes(ctx) {
@@ -2646,10 +2740,10 @@ class Game {
     ctx.translate(f.x, f.y); ctx.rotate(f.angle);
     if (f.iframes > 0 && Math.floor(time * 18) % 2 === 0) ctx.globalAlpha = 0.4;
     const amp = f.swimAmp ?? 1;
-    // tail fin angle = the body's swim wave carried on through the fin (chord from fin root to fin tip), boosted because
-    // the fin is more flexible than the body, plus a small trailing flex. Being the same wave, fin and body never kink apart.
+    // tail fin angle = the body's swim wave carried on through the fin (chord from fin root to fin tip), scaled down because the wave grows fast past the body;
+    // plus a small trailing flex. Being the same wave, fin and body never kink apart.
     const wv = (x0, x1) => Math.atan2(swimWave(f, x0) - swimWave(f, x1), x0 - x1);
-    const wag = wv(-1.2 * R, -2.05 * R) * (1.7 + f.boostGlow * 0.5) + Math.sin(f.swim + 0.4 - WAVE_K * 1.3 - 0.5) * 0.06 * amp;
+    const wag = wv(-1.2 * R, -2.05 * R) * (0.7 + f.boostGlow * 0.3) + Math.sin(f.swim + 0.4 - WAVE_K * 1.3 - 0.5) * 0.06 * amp;
     const bendA = Math.atan2(bendY(f, -1.2 * R) - bendY(f, -1.25 * R), 0.05 * R);   // tail-root tangent of the turn curl
     // turning: the body curls into a C toward the inside of the turn (spineY), while the tail fin flicks the other way,
     // out of the turn, harder while the bend is still growing (the push that swings the fish round)
@@ -2937,7 +3031,7 @@ class Game {
         const ey = y - 34, et = EMOTES[f.emote.i] || '', txt = /^[A-Z]+$/.test(et);
         if (txt) ctx.font = `900 ${Math.round(24 * pop)}px "Segoe UI",sans-serif`;
         const bw = Math.max(60, ctx.measureText(et).width + 26);
-        ctx.fillStyle = 'rgba(255,255,255,.94)'; this.roundRect(ctx, sx - bw / 2, ey - 22, bw, 44, 16); ctx.fill();
+        ctx.fillStyle = this.input.touchMode ? 'rgba(255,255,255,.22)' : 'rgba(255,255,255,.94)'; this.roundRect(ctx, sx - bw / 2, ey - 22, bw, 44, 16); ctx.fill();   // touch: see-through
         ctx.beginPath(); ctx.moveTo(sx - 7, ey + 21); ctx.lineTo(sx, ey + 30); ctx.lineTo(sx + 7, ey + 21); ctx.fill();   // speech-bubble tail
         ctx.fillStyle = txt ? '#e8364f' : '#10263a'; ctx.fillText(et, sx, ey + 1);
         ctx.globalAlpha = 1; ctx.font = `700 ${f.isPlayer ? 14 : 12}px "Segoe UI",sans-serif`;
@@ -3171,8 +3265,9 @@ class Game {
   }
   // phone version of the bottom bar: one slim strip (level, scales, progress). Boost and torpedo show on their buttons.
   drawPhoneBar(ctx, p) {
-    const W = this.w, H = this.h, portrait = H > W;
-    const w = Math.min(250, W - 190), h = 34, x = (W - w) / 2, y = portrait ? H - this.stickZone() - h - 6 : 8;
+    const W = this.w;
+    // top-left, right under the minimap (78 px at 8,8), so the middle of the screen stays free for the game
+    const w = Math.min(190, W * 0.45), h = 34, x = 8, y = 8 + 78 + 6;
     this.panel(ctx, x, y, w, h);
     const L = p.level;
     ctx.textBaseline = 'middle';
