@@ -165,10 +165,19 @@ function scaleSprite(h) {
 /* =====================================================================
    Particles & floating text
    ===================================================================== */
+// colour strings shared by all particles (was a new hsl() string per particle per frame, parsed again by the canvas)
+const colCache = new Map();
+function hslCol(h, s, l) {
+  const k = (((Math.round(h) % 360) + 360) % 360) * 1e6 + Math.round(s) * 1e3 + Math.round(l);
+  let c = colCache.get(k); if (!c) { c = `hsl(${Math.round(h)},${Math.round(s)}%,${Math.round(l)}%)`; colCache.set(k, c); }
+  return c;
+}
 class Particle {
   constructor(x, y, vx, vy, life, size, h, s, l, type, drag, grow) {
     this.x = x; this.y = y; this.vx = vx; this.vy = vy; this.life = life; this.max = life; this.size = size;
     this.h = h; this.s = s; this.l = l; this.type = type; this.drag = drag; this.grow = grow;
+    // looked up once here, not every frame
+    if (type === 'glow') this.spr = glowSprite(h, s, l); else this.col = hslCol(h, s, l);
   }
   update(dt) {
     this.life -= dt;
@@ -182,29 +191,29 @@ class Particle {
     if (this.type === 'glow') {
       ctx.globalAlpha = a;
       const s = this.size * (0.6 + a * 0.4);
-      blit(ctx, glowSprite(this.h, this.s, this.l), this.x - s, this.y - s, s * 2, s * 2);
+      blit(ctx, this.spr, this.x - s, this.y - s, s * 2, s * 2);
     } else if (this.type === 'wake') {      // short water-wake line spreading sideways
       const ca = Math.cos(this.a), sa = Math.sin(this.a);
       ctx.globalAlpha = a * a * 0.4;
-      ctx.strokeStyle = `hsl(${this.h},${this.s}%,${this.l}%)`;
+      ctx.strokeStyle = this.col;
       ctx.lineWidth = Math.max(0.8, this.size * 0.12 * a);
       ctx.beginPath(); ctx.moveTo(this.x - ca * this.size, this.y - sa * this.size); ctx.lineTo(this.x + ca * this.size, this.y + sa * this.size); ctx.stroke();
     } else if (this.type === 'spark') {
       ctx.globalAlpha = a;
-      ctx.strokeStyle = `hsl(${this.h},${this.s}%,${this.l}%)`;
+      ctx.strokeStyle = this.col;
       ctx.lineWidth = this.size;
       ctx.beginPath(); ctx.moveTo(this.x, this.y); ctx.lineTo(this.x - this.vx * 0.035, this.y - this.vy * 0.035); ctx.stroke();
     } else if (this.type === 'ring') {
       ctx.globalAlpha = a * 0.9;
-      ctx.strokeStyle = `hsl(${this.h},${this.s}%,${this.l}%)`;
+      ctx.strokeStyle = this.col;
       ctx.lineWidth = Math.max(0.5, 6 * a);
       ctx.beginPath(); ctx.arc(this.x, this.y, Math.max(0.1, this.size), 0, TAU); ctx.stroke();
     } else if (this.type === 'heart' || this.type === 'star' || this.type === 'coin') {
       ctx.globalAlpha = a;
-      drawShapeParticle(ctx, this.type, this.x, this.y, this.size, `hsl(${this.h},${this.s}%,${this.l}%)`);
+      drawShapeParticle(ctx, this.type, this.x, this.y, this.size, this.col);
     } else { // bubble
       ctx.globalAlpha = a * 0.55;
-      ctx.strokeStyle = `hsl(${this.h},${this.s}%,${this.l}%)`;
+      ctx.strokeStyle = this.col;
       ctx.lineWidth = 1;
       ctx.beginPath(); ctx.arc(this.x, this.y, Math.max(0.1, this.size), 0, TAU); ctx.stroke();
     }
@@ -830,7 +839,12 @@ class Game {
       // our account (stars + unlocked species) is kept by the server; this browser only remembers the secret token
       let token = null; try { token = localStorage.getItem('spearfish_token'); } catch (e) { /* ignore */ }
       this.sendJSON({ t: 'hello', token, did: deviceId() }); this.pingTimer = setInterval(() => this.sendJSON({ t: 'ping', c: performance.now() }), 2000); };
-    ws.onmessage = e => { if (typeof e.data === 'string') this.onJSON(JSON.parse(e.data)); else this.onSnapshot(e.data); };
+    ws.onmessage = e => {
+      // when the message reached the page (not when this busy main thread got to it): keeps a slow frame out of the ping
+      const now = performance.now(), ts = e.timeStamp; this._rxT = ts > now - 1000 && ts <= now ? ts : now;
+      if (typeof e.data === 'string') this.onJSON(JSON.parse(e.data)); else this.onSnapshot(e.data);
+      this._netMs = (this._netMs || 0) + performance.now() - now;   // decoding network messages (shown on the F readout)
+    };
     ws.onclose = () => {
       clearInterval(this.pingTimer);
       this.resetWorld();
@@ -884,7 +898,7 @@ class Game {
       // neighbours) back to the server's own past view, so it shows the spear point really in the belly
       case 'died': if (this.state === 'playing') this._dieT0 = performance.now() / 1000; setTimeout(() => { this._dieT0 = 0; this.onDied(m); }, INTERP * 1000); break;
       case 'pong': {   // median of the last 5 readings: one slow frame on the phone doesn't show up as a ping spike
-        const pg = this._pings || (this._pings = []); pg.push(performance.now() - m.c); if (pg.length > 5) pg.shift();
+        const pg = this._pings || (this._pings = []); pg.push(Math.max(0, (this._rxT || performance.now()) - m.c)); if (pg.length > 5) pg.shift();
         this.ping = Math.round([...pg].sort((x, y) => x - y)[pg.length >> 1]);
         break;
       }
@@ -1110,6 +1124,7 @@ class Game {
       const da = angDiff(p.angle, sp.a), dx = sp.x - p.x, dy = sp.y - p.y;
       e.a += da; e.x += dx; e.y += dy; p.angle += da; p.x += dx; p.y += dy;
     }
+    if (sp && Math.abs(sp.x - p.x) + Math.abs(sp.y - p.y) < 150) { const push = this.sweptByOthers(p); if (push) { e.x += push.x; e.y += push.y; } }
     for (let i = 0; i < 2; i++) { const push = this.solidSelf(p); if (!push) break; e.x += push.x; e.y += push.y; }   // 2 rounds: one push can lead into another fish
     this.saveSolid(p);
     if (this._dieB > 0 && p._past) {   // dying: slide onto the server's past position (same time line as the killer now)
@@ -1160,10 +1175,51 @@ class Game {
     }
     return false;
   }
+  // is f's spear (base bx,by -> tip tx,ty) legitimately going into p's belly? (the server's spearMayEnter, no cooldowns)
+  enteringBelly(f, tx, ty, p) {
+    const pc = Math.cos(p.angle), ps = Math.sin(p.angle);
+    const lx = (tx - p.x) * pc + (ty - p.y) * ps, ly = -(tx - p.x) * ps + (ty - p.y) * pc;
+    return Math.cos(f.angle) * -ps + Math.sin(f.angle) * pc < SH.BELLY_DOT && ly > 0 && Math.abs(lx) < (SH.BELLY_ZONE.rx + 0.05) * p.R;
+  }
+  // did another fish's spear shaft pass across one of my body circles since last frame (it swung, or I moved fast)?
+  // Then push me back to the side I came from, like the server does, instead of out through the far side.
+  sweptByOthers(p) {
+    const P = this._solidPrev; if (!P || !P.c) return null;
+    const cur = this.circlesOf(p, this._myCirc || (this._myCirc = new Float64Array(BODY_CIRCLES.length * 3)));
+    let best = 0, bx = 0, by = 0;
+    for (const f of this.drawList) {
+      if (f === p || !f.alive || !f._spr || f._scN !== P.n) continue;
+      const reach = (p.R + f.R) * SNOUT + 40;
+      if (Math.abs(f.x - p.x) > reach || Math.abs(f.y - p.y) > reach) continue;
+      const S = this.spearOf(f);
+      if (this.enteringBelly(f, S.tx, S.ty, p)) continue;
+      const q = f._spr, ex = S.tx - S.bx, ey = S.ty - S.by, L2 = ex * ex + ey * ey || 1, L = Math.sqrt(L2);
+      const pex = q[2] - q[0], pey = q[3] - q[1], pL2 = pex * pex + pey * pey || 1, pL = Math.sqrt(pL2);
+      for (let i = 0; i < cur.length; i += 3) {
+        const cx = cur[i], cy = cur[i + 1], r = cur[i + 2], px = P.c[i], py = P.c[i + 1];
+        const sNow = (ex * (cy - S.by) - ey * (cx - S.bx)) / L, sPrev = (pex * (py - q[1]) - pey * (px - q[0])) / pL;
+        if (sNow * sPrev >= 0 || Math.abs(sPrev) < r * 0.5) continue;
+        const tNow = ((cx - S.bx) * ex + (cy - S.by) * ey) / L2, tPrev = ((px - q[0]) * pex + (py - q[1]) * pey) / pL2;
+        const tX = tPrev + (tNow - tPrev) * (sPrev / (sPrev - sNow)), slack = r / L;
+        if (tX < -slack || tX > 1 + slack) continue;
+        const depth = Math.abs(sNow) + r + 1.5;
+        if (depth > best) { best = depth; const sg = sPrev > 0 ? 1 : -1; bx = -ey / L * sg * depth; by = ex / L * sg * depth; }
+      }
+    }
+    if (!best) return null;
+    const m = Math.hypot(bx, by), cap = Math.max(p.R * 2, 60);
+    if (m > cap) { bx *= cap / m; by *= cap / m; }
+    p.x += bx; p.y += by; p.px = p.x; p.py = p.y;
+    return { x: bx, y: by };
+  }
   saveSolid(p) {
     const n = (this._solidPrev ? this._solidPrev.n : 0) + 1, S = this.spearOf(p);
-    this._solidPrev = { n, a: p.angle, x: p.x, y: p.y, bx: S.bx, by: S.by, tx: S.tx, ty: S.ty };
-    for (const f of this.drawList) if (f !== p) { f._sc = this.circlesOf(f, f._sc || new Float64Array(BODY_CIRCLES.length * 3)); f._scN = n; }
+    this._solidPrev = { n, a: p.angle, x: p.x, y: p.y, bx: S.bx, by: S.by, tx: S.tx, ty: S.ty,
+      c: this.circlesOf(p, (this._solidPrev && this._solidPrev.c) || new Float64Array(BODY_CIRCLES.length * 3)) };
+    for (const f of this.drawList) if (f !== p) {
+      f._sc = this.circlesOf(f, f._sc || new Float64Array(BODY_CIRCLES.length * 3)); f._scN = n;
+      const T = this.spearOf(f), q = f._spr || (f._spr = new Float64Array(4)); q[0] = T.bx; q[1] = T.by; q[2] = T.tx; q[3] = T.ty;
+    }
   }
   // push your (predicted) fish out of the other fish on screen: your spear vs their bodies, your body vs their bodies and
   // spears. Only your fish moves (the others are drawn where the server had them). A spear going into a belly may enter.
@@ -1187,9 +1243,14 @@ class Game {
       const nx = -fs, ny = fc, lx = (tx - f.x) * fc + (ty - f.y) * fs, ly = -(tx - f.x) * fs + (ty - f.y) * fc;
       const intoBelly = c * nx + sn * ny < SH.BELLY_DOT && ly > 0 && Math.abs(lx) < (SH.BELLY_ZONE.rx + 0.05) * f.R;
       const fsk = SH.snoutK(f.R), fbx = f.x + fc * f.R * 1.1, fby = f.y + fs * f.R * 1.1, ftx = f.x + fc * f.R * fsk, fty = f.y + fs * f.R * fsk;
+      const keep = (sk - 1.1) * R - SH.BELLY_FLESH * f.R;   // my spear's part that must stay outside its body when stabbing its belly
+      // 5: its spear going into MY belly may enter my body (the server lets it): only its part behind BELLY_FLESH x my R pushes me
+      const theirs = this.enteringBelly(f, ftx, fty, p), fkeep = theirs ? (fsk - 1.1) * f.R - SH.BELLY_FLESH * R : (fsk - 1.1) * f.R;
+      const fex = fbx + fc * Math.max(0, fkeep), fey = fby + fs * Math.max(0, fkeep);
       for (const [ox, oy, orr] of BODY_CIRCLES) {
         const cx = f.x + fc * ox * f.R - fs * oy * f.R, cy = f.y + fs * ox * f.R + fc * oy * f.R, cr = orr * f.R;
         if (!intoBelly) segPush(bx, by, tx, ty, cx, cy, cr, 1);                       // my spear vs its body
+        else if (keep > 0) segPush(bx, by, bx + c * keep, by + sn * keep, cx, cy, cr, 1);   // ...going into its belly: only the tip part may be inside
         for (const [mx, my, mr] of BODY_CIRCLES) {                                      // my body vs its body
           const ax = p.x + c * mx * R - sn * my * R, ay = p.y + sn * mx * R + c * my * R;
           const dx = ax - cx, dy = ay - cy, d = Math.hypot(dx, dy), pen = mr * R + cr - d;
@@ -1198,7 +1259,7 @@ class Game {
       }
       for (const [mx, my, mr] of BODY_CIRCLES) {                                        // its spear vs my body
         const ax = p.x + c * mx * R - sn * my * R, ay = p.y + sn * mx * R + c * my * R;
-        segPush(fbx, fby, ftx, fty, ax, ay, mr * R, -1);
+        if (fkeep > 0) segPush(fbx, fby, fex, fey, ax, ay, mr * R, -1);
       }
     }
     if (!px && !py) return null;
@@ -1285,7 +1346,7 @@ class Game {
     }
     f.wasDashing = f.dashing;
     f.trailT -= dt;
-    if (f.trailT <= 0 && vis) {
+    if (f.trailT <= 0 && vis && f.R * this.cam.zoom > 5) {   // a fish only a few px on screen: its bubbles wouldn't show
       f.trailT = f.dashing ? 0.045 : 0.09;
       const c = Math.cos(f.angle), s = Math.sin(f.angle);
       const tx = f.x - c * f.R * 1.6, ty = f.y - s * f.R * 1.6;
@@ -1743,12 +1804,15 @@ class Game {
   }
   loop(now) {
     requestAnimationFrame(t => this.loop(t));      // first: an error in this frame must not stop the game
+    const w0 = performance.now();
     try { this.frame(now); }
     catch (err) {
       this.errN = (this.errN || 0) + 1; this.lastErr = String(err && err.message || err);
       if (this.errN <= 5) console.error('frame error', err);
       try { this.ctx.setTransform(1, 0, 0, 1, 0, 0); this.ctx.globalAlpha = 1; this.ctx.globalCompositeOperation = 'source-over'; } catch (e) { /* ignore */ }
     }
+    const pf = this.perf, wk = performance.now() - w0;   // this frame's own work (update + draw), not the wait for vsync
+    if (wk < 250) pf.work = pf.work === undefined ? wk : pf.work + (wk - pf.work) * 0.05;
   }
   // keep the picture alive: lost canvases are rebuilt, a broken camera / position is reset
   healthCheck() {
@@ -1770,7 +1834,11 @@ class Game {
     this.lastErr = 'canvas restored (' + why + ')'; this.rebuilds = (this.rebuilds || 0) + 1;
     console.warn('sprites rebuilt:', why);
   }
+  // profiler for the F readout: ms per part of the frame (smoothed), so a slow device shows where its time goes
+  pm(k) { const t = performance.now(), P = this.prof, v = P[k] || 0; P[k] = v + ((t - this._pt) - v) * 0.05; this._pt = t; }
   frame(now) {
+    this._pt = performance.now(); const P = this.prof || (this.prof = {});
+    P.net = (P.net || 0) + ((this._netMs || 0) - (P.net || 0)) * 0.05; this._netMs = 0;
     if (now - (this._hcT || 0) > 1000 || !Number.isFinite(this.cam.x)) { this._hcT = now; this.healthCheck(); }
     this.trackPerf(now - this.last);
     let dt = (now - this.last) / 1000; this.last = now;
@@ -1793,6 +1861,7 @@ class Game {
     try { this.sound.setBoost(boosting ? 1 : 0, pl ? pl.lastSpeed : 0); this.sound.ambient(dt, this.state === 'playing'); }
     catch (e) { this.lastErr = 'sound: ' + e.message; }   // sound must never cost us the picture
     this.updateCamera(dt);
+    this.pm('upd');
     this.render();
     if (this.rec && this.rec.on) {
       const pl = this.player;
@@ -2147,9 +2216,11 @@ class Game {
     pf.check += rawMs / 1000;
     if (pf.check < 1.5) return;
     pf.check = 0;
-    if (pf.lastDown) {   // a step down that didn't help means the display is refresh-capped (e.g. 30 Hz low-power mode)
+    if (pf.lastDown) {   // a step down that didn't help, while frames are mostly idle: the display is refresh-capped (e.g. 30 Hz low-power mode)
+      // A busy frame (work near the 16.7 ms budget) is NOT capped: 25 -> 19 ms still shows 30 FPS (vsync rounds it), so keep
+      // stepping down instead of going back up, or a slow machine stays stuck at 30 FPS on high quality forever.
       const before = pf.lastDown; pf.lastDown = 0;
-      if (pf.avg > before * 0.9 && pf.avg < 36) { pf.fails[this.quality - 1]--; this.setQuality(this.quality - 1); pf.cappedUntil = this.time + 20; return; }   // looks refresh-capped: pause, retry later
+      if (pf.avg > before * 0.9 && pf.avg < 36 && (pf.work || 0) < 9) { pf.fails[this.quality - 1]--; this.setQuality(this.quality - 1); pf.cappedUntil = this.time + 20; return; }   // looks refresh-capped: pause, retry later
     }
     if (pf.avg > 22 && !(this.time < (pf.cappedUntil || 0)) && this.quality < QUALITY.length - 1) {   // under ~45 FPS
       pf.fails[this.quality]++; pf.lastDown = pf.avg; this.setQuality(this.quality + 1); pf.good = 0;
@@ -2200,7 +2271,9 @@ class Game {
     const vx0 = cam.x - hw, vx1 = cam.x + hw, vy0 = cam.y - hh, vy1 = cam.y + hh;
     this.drawSeafloor(ctx, vx0, vy0, vx1, vy1);
     this.drawWhirlpool(ctx);
+    this.pm('bg');
     this.drawItems(ctx, vx0, vy0, vx1, vy1);
+    this.pm('items');
     for (const r of this.rocks) {
       if (r.x + r.r + 50 < vx0 || r.x - r.r - 50 > vx1 || r.y + r.r + 50 < vy0 || r.y - r.r - 50 > vy1) continue;
       ctx.drawImage(r.sprite, r.x - r.sprite.width / 2, r.y - r.sprite.height / 2);
@@ -2219,30 +2292,56 @@ class Game {
       ctx.restore();
     }
     // fish: every fish on screen in full detail (the server does the simulation, the client only draws what it sees)
+    this.pm('misc');
     const list = this.drawList; list.length = 0;
     for (const f of this.fish) if (f.alive && this.onScreen(f.x, f.y, f.R * 4)) { f._camD = dist2(f.x, f.y, cam.x, cam.y); list.push(f); }
     list.sort((a, b) => a._camD - b._camD);
     const detail = this.detailSet; detail.clear();
-    for (const f of list) detail.add(f);
+    // full detail for every fish on screen at top quality; lower levels (picked by trackPerf on a slow device) keep it for
+    // the nearest qual.fish plus any fish big on screen, the rest are drawn as cheap silhouettes
+    const cap = this.qual.fish;
+    for (let i = 0, n = 0; i < list.length; i++) { const f = list[i]; if (n < cap || f.R * z > 40) { detail.add(f); n++; } }
     if (p && p.alive) detail.add(p);
     this.drawWakes(ctx);
     this.drawBoostTrails(ctx);
     for (let i = list.length - 1; i >= 0; i--) this.drawFish(ctx, list[i], !detail.has(list[i]));   // far ones first, near ones on top
+    this.pm('fish'); this._nDetail = detail.size;
     // (belly cue outline removed: a belly only lights up / blinks when it is actually struck and loses scales)
     for (const t of this.torpedoes) if (t.state === 'FIRED' && this.onScreen(t.x, t.y, 80)) this.drawTorpedo(ctx, t);
     // particles (additive)
     ctx.globalCompositeOperation = 'lighter';
-    for (const pt of this.particles) if (pt.x > vx0 - 60 && pt.x < vx1 + 60 && pt.y > vy0 - 60 && pt.y < vy1 + 60) pt.draw(ctx);
+    // bubbles (most particles) are batched: one path per colour and alpha band instead of a stroke each
+    const bb = this._bubB || (this._bubB = new Map()), BA = 6; for (const v of bb.values()) v.length = 0;
+    const minS = 0.4 / z;   // smaller than ~half a pixel on screen: not drawn
+    for (const pt of this.particles) {
+      if (!(pt.x > vx0 - 60 && pt.x < vx1 + 60 && pt.y > vy0 - 60 && pt.y < vy1 + 60)) continue;
+      if (pt.type === 'bubble') {
+        if (pt.size < minS || pt.life <= 0) continue;
+        const band = Math.min(BA - 1, Math.floor(clamp(pt.life / pt.max, 0, 1) * BA)), key = pt.col + band;
+        let arr = bb.get(key); if (!arr) { arr = []; arr.col = pt.col; arr.band = band; bb.set(key, arr); }
+        arr.push(pt);
+      } else pt.draw(ctx);
+    }
+    ctx.lineWidth = 1;
+    for (const arr of bb.values()) {
+      if (!arr.length) continue;
+      ctx.globalAlpha = (arr.band + 0.5) / BA * 0.55; ctx.strokeStyle = arr.col; ctx.beginPath();
+      for (const pt of arr) { const r = Math.max(0.1, pt.size); ctx.moveTo(pt.x + r, pt.y); ctx.arc(pt.x, pt.y, r, 0, TAU); }
+      ctx.stroke();
+    }
     ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
     // arena boundary, food rain circle
     this.drawBounds(ctx); this.drawFrenzy(ctx);
+    this.pm('fx');
     // screen-space layers
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     this.drawLightRays(ctx);
     this.drawLabels(ctx);
     this.drawTexts(ctx);
     if (this.input.touchMode && !this.promo) this.drawEdgeArrows(ctx);
+    this.pm('ui');
     this.drawHUD(ctx);
+    this.pm('hud');
   }
   // touch: arrows on the screen edge for what is just off screen: bigger fish (red), other fish of a size to matter (white),
   // torpedoes coming at you (orange). The closer it is, the bigger and brighter the arrow.
@@ -2515,6 +2614,24 @@ class Game {
   }
   // short hints for new players, each shown once per device
   updateTips(dt) {
+    // first look at another fish: its belly blinks for 3 s with an arrow ("stab here"). Client only, once per device.
+    const g = this.bellyGuide;
+    if (g) { g.t -= dt; const f = this.fishMap.get(g.id); if (g.t <= 0 || !f || !f.alive || f.goneAt) this.bellyGuide = null; }
+    else if (!this.tipsSeen.has('belly') && this.aliveT > 1.5 && this.player && this.player.alive) {
+      const p = this.player, near = 700 * 700 / Math.max(0.3, this.cam.zoom) ** 2;
+      let best = null, bd = near, bigger = false;
+      for (const f of this.fish) {
+        if (f === p || !f.alive || f.goneAt || !this.onScreen(f.x, f.y, -20)) continue;
+        const d = dist2(f.x, f.y, p.x, p.y), big = f.scales > p.scales;
+        if (d < bd || (bigger && !big && d < near)) { if (!best || !big || bigger) { best = f; bd = d; bigger = big; } }   // prefer prey (smaller) fish
+      }
+      if (best) {
+        this.bellyGuide = { id: best.id, t: 3 };
+        this.tipsSeen.add('belly'); this.tip = { text: 'Stab the BLINKING BELLY with your spear!', t: 5 };
+        try { localStorage.setItem('spearfish_tips', JSON.stringify([...this.tipsSeen])); } catch (e) { /* ignore */ }
+        return;
+      }
+    }
     if (this.tip) { this.tip.t -= dt; if (this.tip.t <= 0) { this.tip = null; this.tipGap = 1.5; } return; }
     if ((this.tipGap -= dt) > 0) return;
     const p = this.player, touch = this.input.touchMode, T = this.aliveT, others = (this.lb.hp || []).length > 1;
@@ -2936,13 +3053,18 @@ class Game {
       const bs = this.bodySprite(f, body, back, belly), k = R / bs.R, ga = ctx.globalAlpha;
       if (tier === 16) ctx.globalAlpha = ga * 0.5;   // ghost: see-through body
       const dx0 = -bs.ox * k, dw = bs.w * k, sx = bs.pw / dw, dy = -bs.oy * k, dh = bs.h * k;
-      for (let i = 0; i < BODY_STRIPS; i++) {
-        const a = dx0 + dw * i / BODY_STRIPS, b = dx0 + dw * (i + 1) / BODY_STRIPS, ya = sp(a), sl = (sp(b) - ya) / (b - a);
-        const ov = i < BODY_STRIPS - 1 ? Math.min(b - a, 0.8 / this.cam.zoom) : 0;   // tiny overlap hides seams
-        ctx.save(); ctx.transform(1, sl, 0, 1, 0, ya - sl * a);
+      // strips by on-screen size: a small fish can't show 12 kinks, and each strip is one more drawImage
+      const spx = R * this.cam.zoom, ns = spx < 14 ? 4 : spx < 32 ? 8 : BODY_STRIPS;
+      // per strip: set the skewed transform directly (fish matrix x shear) instead of save / transform / restore
+      const M = ctx.getTransform(), ma = M.a, mb = M.b, mc = M.c, md = M.d, me = M.e, mf = M.f;
+      for (let i = 0; i < ns; i++) {
+        const a = dx0 + dw * i / ns, b = dx0 + dw * (i + 1) / ns, ya = sp(a), sl = (sp(b) - ya) / (b - a);
+        const ov = i < ns - 1 ? Math.min(b - a, 0.8 / this.cam.zoom) : 0;   // tiny overlap hides seams
+        const ty = ya - sl * a;
+        ctx.setTransform(ma + mc * sl, mb + md * sl, mc, md, me + mc * ty, mf + md * ty);
         ctx.drawImage(bs.c, (a - dx0) * sx, 0, (b - a + ov) * sx, bs.ph, a, dy, b - a + ov, dh);
-        ctx.restore();
       }
+      ctx.setTransform(ma, mb, mc, md, me, mf);
       ctx.globalAlpha = ga;
       // iridescent sheen sweeping along the body: a moving soft glow (no clip needed)
       const shx = ((time * 0.45 + f.id * 0.37) % 2.2) * 3.4 * R - 2.2 * R;
@@ -3138,7 +3260,9 @@ class Game {
     if (this.perf.showFps) {
       ctx.textAlign = 'center'; ctx.textBaseline = 'top'; ctx.font = '700 12px "Segoe UI",sans-serif';
       ctx.fillStyle = this.perf.fps < 45 ? '#ff9d7a' : '#9fffc8';
-      ctx.fillText(`${Math.round(this.perf.fps)} FPS (${this.perf.avg.toFixed(1)} ms) · ping ${this.ping} ms · ${this.drawList.length} fish on screen / ${this.lb.n} in room · ${this.lb.h} players · room ${this.roomId} · quality ${QUALITY.length - this.quality}/${QUALITY.length}${this.lastErr ? ' · ⚠ ' + this.lastErr + (this.errN ? ' (' + this.errN + ' errors)' : '') : ''} · F to hide`, W / 2, touch ? 112 : 6);
+      ctx.fillText(`${Math.round(this.perf.fps)} FPS (${this.perf.avg.toFixed(1)} ms, work ${(this.perf.work || 0).toFixed(1)} ms) · ping ${this.ping} ms · ${this.drawList.length} fish on screen / ${this.lb.n} in room · ${this.lb.h} players · room ${this.roomId} · quality ${QUALITY.length - this.quality}/${QUALITY.length}${this.lastErr ? ' · ⚠ ' + this.lastErr + (this.errN ? ' (' + this.errN + ' errors)' : '') : ''} · F to hide`, W / 2, touch ? 112 : 6);
+      { const P = this.prof || {}, f = v => (v || 0).toFixed(1);
+        ctx.fillText(`net ${f(P.net)} · update ${f(P.upd)} · nen ${f(P.bg)} · moi ${f(P.items)} (${this.items.length}) · khac ${f(P.misc)} · ca ${f(P.fish)} (${this._nDetail || 0} chi tiet) · hieu ung ${f(P.fx)} (${this.particles.length} hat) · chu ${f(P.ui)} · HUD ${f(P.hud)} ms`, W / 2, (touch ? 112 : 6) + 16); }
     }
     if (touch && this.state === 'playing' && p && p.alive) this.drawSticks(ctx, p);
     this.drawFrenzyArrow(ctx); this.drawTip(ctx);

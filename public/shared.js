@@ -108,10 +108,10 @@ export const foodWorth = it => it.kind === 'orb' ? it.value * SCALE_PER : it.val
 //   dpr: max canvas pixel ratio · fish: fish drawn in full detail (the rest use a cheap silhouette)
 //   labels: name tags drawn · particles: particle cap · rays/caustics: decorative light layers
 export const QUALITY = [
-  { dpr: 2,    fish: 12, labels: 14, particles: 1500, rays: true,  caustics: true },
-  { dpr: 1.5,  fish: 9,  labels: 11, particles: 1000, rays: true,  caustics: true },
-  { dpr: 1,    fish: 6,  labels: 9,  particles: 650,  rays: false, caustics: true },
-  { dpr: 0.75, fish: 4,  labels: 7,  particles: 400,  rays: false, caustics: false },
+  { dpr: 2,    fish: Infinity, labels: 14, particles: 900,  rays: true,  caustics: true },   // fish: how many on screen get full detail
+  { dpr: 1.5,  fish: 24, labels: 11, particles: 600, rays: true,  caustics: true },
+  { dpr: 1,    fish: 12, labels: 9,  particles: 400,  rays: false, caustics: true },
+  { dpr: 0.75, fish: 6,  labels: 7,  particles: 200,  rays: false, caustics: false },
 ];
 export const TORPEDO_TARGET = 100;                         // idle torpedoes on the whole map (was ~460: lighter for the server)
 export const TORPEDO_REFILL = 8;
@@ -133,10 +133,10 @@ export const BOUNTY_MIN = 100;
 export const bountyStars = scales => Math.max(10, Math.min(100, Math.round(scales / 10)));                         // a missing idle torpedo comes back after ~8 s on average (more missing = faster refill)
 // Bots come in 4 skill tiers (rolled once per bot):
 //   1 Easy   35%: harmless (15%: only eats and runs, can't hurt) + dumb (20%: slow, short-sighted, bad aim)
-//   2 Normal 45%: ordinary hunters
+//   2 Normal 39%: ordinary hunters
 //   3 Skilled 17%: quicker reactions, better aim, see further, a little bolder
-//   4 Expert  3%: "genius" - near-instant, perfect aim, hunts players and circles to their belly
-export const GENIUS_BOT_CHANCE = 0.03;             // tier 4
+//   4 Expert  9%: "genius" - near-instant, perfect aim, hunts players and circles to their belly
+export const GENIUS_BOT_CHANCE = 0.09;             // tier 4 (was 3%: tripled 2026-12-15, taken from the Normal tier)
 export const SKILLED_BOT_CHANCE = 0.17;            // tier 3
 // Bots are a little softer on human players (bot-vs-bot fights are unchanged):
 // they notice a player's spear later, hunt players less eagerly and don't always turn to guard their belly.
@@ -149,6 +149,9 @@ export const MARK_SCALES = 300, MARK_MAX = 3;
 export const reactSizeK = R => 1 + 0.6 * (1 - Math.exp(-Math.max(0, R - 18) / 90));
 export const DUMB_BOT_CHANCE = 0.2;                // ~1 bot in 5 is a slow, short-sighted "easy" bot
 export const HARMLESS_BOT_CHANCE = 0.15;           // ~1 bot in 7 is harmless: it only eats and runs, and can't hurt anyone
+// server cost: a fish farther than HOT_R from every human (nobody can see it) is simulated every other tick with a double
+// step (30 Hz, the snapshot rate anyway), so its picture is just as smooth; near a player everything runs at 60 Hz
+export const HOT_R = 3200;
 export const BOT_COUNT = MAX_FISH - 1;                  // one slot kept for the player
 export const TORPEDO_SPEED = 680;
 export const TORPEDO_RANGE = 650;
@@ -291,7 +294,10 @@ export const PALETTES = {
 };
 // belly strikes made easier: a bigger zone (A), a looser angle (B) and, for human players, a light aim assist (C)
 export const BELLY_ZONE = { cy: 0.32, rx: 0.55, ry: 0.22 };   // the drawn belly patch (0.5R x 0.2R) + 10% leniency, inside the body   // long, flat strip hugging the belly inside the body outline (was 0.75 x 0.40)
-export const BELLY_DOT = -0.08;      // heading . belly normal must be below this: anything coming in from the belly side, up to ~85 deg off straight
+export const BELLY_DOT = -0.08;
+// a spear entering a belly may only sink this far (x victim R) into the body: past that its shaft collides again, so a spear
+// lying almost flat along a fish (shallow angle, tip under the belly patch but never reaching it) can't sit inside its body
+export const BELLY_FLESH = 0.45;      // heading . belly normal must be below this: anything coming in from the belly side, up to ~85 deg off straight
 // aim assist: if your stick/cursor points within ASSIST.cone rad of a reachable belly, your heading is pulled ASSIST.pull of the way onto it
 export const SPEAR_POINT_MAX = 12;   // px: longest wounding tip (small fish keep their 12%: R 18 ~3.6 px, R 50 ~9 px)
 export const ASSIST = { cone: 0.6, pull: 0.65, extra: 120 };
@@ -1363,8 +1369,11 @@ export class World {
     return ex * ex + ey * ey <= 1;
   }
   // true while A's spear point is legitimately on its way into B's belly patch: only then may it enter B's outline
+  // geometry only, no cooldowns: the client tests the same (it can't know them). With the cooldowns here, a spear resting in
+  // a belly turned solid for the 0.35 s after each nibble (attackCD / iframes) and was shoved out, then slid back in: the
+  // fish jerked ~3x a second while the client kept it in. Wounding still waits for the cooldowns (checkStrike's canWound);
+  // how deep it may sit is capped by BELLY_FLESH.
   spearMayEnter(A, B) {
-    if (A.attackCD > 0 || B.iframes > 0) return false;
     const n = B.bellyNormal();
     if (Math.cos(A.angle) * n.x + Math.sin(A.angle) * n.y >= BELLY_DOT) return false;
     const [tlx, tly] = this.toLocal(B, A.hb.tip.x, A.hb.tip.y);
@@ -1374,6 +1383,7 @@ export class World {
     const mA = A.body, mB = B.body, tot = mA + mB;
     A.x -= nx * depth * (mB / tot); A.y -= ny * depth * (mB / tot);
     B.x += nx * depth * (mA / tot); B.y += ny * depth * (mA / tot);
+    A._pushed = B._pushed = true;   // its hitbox must be recomputed even if it rests this tick
     const vr = (B.vx - A.vx) * nx + (B.vy - A.vy) * ny;
     if (vr < 0) {
       const J = -(1 + 0.2) * vr / (1 / mA + 1 / mB);
@@ -1382,8 +1392,14 @@ export class World {
     }
   }
   spearVsBody(A, B) {
-    if (this.spearMayEnter(A, B)) return false;
-    const a = A.hb.base, b = A.hb.tip, ex = b.x - a.x, ey = b.y - a.y, L2 = ex * ex + ey * ey || 1;
+    const a = A.hb.base, entering = this.spearMayEnter(A, B);
+    let b = A.hb.tip, ex = b.x - a.x, ey = b.y - a.y, L2 = ex * ex + ey * ey || 1;
+    if (entering) {   // going into the belly: only the last BELLY_FLESH x B.R of the spear may be inside B
+      const L = Math.sqrt(L2), keep = L - BELLY_FLESH * B.R;
+      if (keep <= 0) return false;
+      const k = keep / L; b = this._cutTip || (this._cutTip = { x: 0, y: 0 });
+      b.x = a.x + ex * k; b.y = a.y + ey * k; ex *= k; ey *= k; L2 = ex * ex + ey * ey || 1;
+    }
     let best = 0, bnx = 0, bny = 0;
     for (const c of B.hb.circles) {
       const t = clamp(((c.x - a.x) * ex + (c.y - a.y) * ey) / L2, 0, 1);
@@ -1399,7 +1415,7 @@ export class World {
     // step than a small body is thick). Then push it back to the side it came from: resolving by the nearest point
     // instead would shove a deeply overlapped body out through the far side, i.e. let it pass through the spear.
     const pa = A.phb, pb = B.phb;
-    if (pa && pb) {
+    if (pa && pb && !entering) {
       const L = Math.sqrt(L2), pex = pa.tx - pa.bx, pey = pa.ty - pa.by, pL2 = pex * pex + pey * pey || 1;
       let cross = 0, cnx = 0, cny = 0;
       for (let i = 0; i < B.hb.circles.length; i++) {
@@ -1459,7 +1475,12 @@ export class World {
     if (A.attackCD > 0 || approaching) return;
     for (const c of hb.circles) {
       if (segPointDist2(ha.mid.x, ha.mid.y, ha.tip.x, ha.tip.y, c.x, c.y) < c.r * c.r) {
-        A.attackCD = 0.22; this.knock(A, B, 250, ha.tip.x, ha.tip.y); return;
+        // only a fresh poke bounces: a spear kept pressed against the body (touching again within 0.3 s) used to be
+        // knocked back every 0.22 s (attackCD), so both fish jerked ~4x a second. Pressed, it just stays solid (spearVsBody).
+        const fresh = A._pokeId !== B.id || this.time - A._pokeT > 0.3;
+        A._pokeId = B.id; A._pokeT = this.time; A.attackCD = 0.22;
+        if (fresh) this.knock(A, B, 250, ha.tip.x, ha.tip.y);
+        return;
       }
     }
     if (segSegDist2(ha.base, ha.tip, hb.base, hb.tip) < 9) {
@@ -1502,11 +1523,11 @@ export class World {
     // each pair is handled by its bigger fish, which searches only its own reach: pairs interact within
     // (A.R + B.R) * SNOUT + 20 <= 2 * A.R * SNOUT + 20, so small fish no longer search as far as the biggest boss reaches
     for (const A of this.fish) {
-      if (!A.alive) continue;
+      if (!A.alive || !A._dt) continue;   // resting this tick (far from every player): its pairs are checked on its next step
       const reach = A.R * (2 * SNOUT + 1.5) + 20;
       const near = this.fishGrid.query(A.x, A.y, reach, this.tmp);
       for (const B of near) {
-        if (B === A || !B.alive || !A.alive || B.R > A.R || (B.R === A.R && B.id <= A.id)) continue;
+        if (B === A || !B.alive || !A.alive || B.R > A.R || (B.R === A.R && B.id <= A.id) || !(A._dt || B._dt)) continue;   // neither moved
         const rr = (A.R + B.R) * SNOUT + 20;
         if (dist2(A.x, A.y, B.x, B.y) > rr * rr) continue;
         this.checkStrike(A, B);
@@ -1518,7 +1539,7 @@ export class World {
   }
   rockCollisions() {
     for (const f of this.fish) {
-      if (!f.alive) continue;
+      if (!f.alive || !f._dt) continue;   // resting this tick: it hasn't moved
       for (const r of this.rocksNear(f.x, f.y, f.R * (SNOUT + 1.5))) {
         const dx = f.x - r.x, dy = f.y - r.y, m = r.hitR + f.R * 0.8;
         if (dx * dx + dy * dy < m * m) {
@@ -1568,8 +1589,8 @@ export class World {
     this.droppedCount = dropped;
     // eating & magnet
     for (const f of this.fish) {
-      if (!f.alive) continue;
-      const m = f.hb.mouth, eatR = f.R * 0.9, magR = f.R * 1.7 + 28;
+      if (!f.alive || !f._dt) continue;   // resting this tick: eats on its next (double) step
+      const fdt = f._dt, m = f.hb.mouth, eatR = f.R * 0.9, magR = f.R * 1.7 + 28;
       const cand = this.itemGrid.query(m.x, m.y, magR, this.tmp2);
       for (const it of cand) {
         if (it.dead) continue;
@@ -1581,7 +1602,7 @@ export class World {
           f.addProgress(it.kind === 'orb' ? it.value * SCALE_PER : it.value);
           if (f.isPlayer) this.tell(f, 'ate', { o: it.kind === 'orb' ? 1 : 0 });
         } else if (d2 < magR * magR && ((it.kind !== 'orb' && !it.spill) || (age > 0.45 && (it.from !== f || (age > 2 && !it.trail))))) {
-          const d = Math.sqrt(d2) || 1, pull = (1 - d / magR) * 520 * dt;
+          const d = Math.sqrt(d2) || 1, pull = (1 - d / magR) * 520 * fdt;
           it.x += dx / d * pull; it.y += dy / d * pull;
           grid.move(it);
         }
@@ -1647,6 +1668,20 @@ export class World {
   }
 
   /* ---------- one fixed simulation step ---------- */
+  // which fish step this tick, and by how much (f._dt; 0 = rests this tick). Every fish keeps the time of its last step
+  // (simT), so a far fish steps exactly the time it missed, and one that comes near a player picks up 60 Hz seamlessly.
+  markHot(dt) {
+    const tick = this.tickN, hot = this.hotList || (this.hotList = []), R = HOT_R;
+    for (const f of this.fish) if (f.isPlayer && f.alive) {   // last tick's grid: positions are at most one step old
+      for (const o of this.fishGrid.query(f.x, f.y, R, hot)) if (Math.abs(o.x - f.x) < R && Math.abs(o.y - f.y) < R) o._hot = tick;
+      f._hot = tick;
+    }
+    for (const f of this.fish) {
+      if (f.simT === undefined) f.simT = this.time - dt;
+      if (f._hot === tick || f.boss || (f.id + tick) % 2 === 0) { f._dt = Math.min(0.1, this.time - f.simT); f.simT = this.time; }
+      else f._dt = 0;
+    }
+  }
   update(dt) {
     this.time += dt; this.tickN = (this.tickN + 1) % 1e9;
     this.whirl.rot += dt * 0.55;
@@ -1655,16 +1690,21 @@ export class World {
     const big = this.bigHumans || (this.bigHumans = []); big.length = 0;
     for (const f of this.fish) if (f.isPlayer && f.alive && f.scales >= MARK_SCALES) { f.hunters = 0; big.push(f); }
     if (big.length) for (const b of this.bots) if (b.mark && b.mark.alive && b.f.alive) b.mark.hunters = (b.mark.hunters || 0) + 1;
-    for (const b of this.bots) b.update(dt);
-    for (const f of this.fish) if (f.alive) f.update(dt);
+    this.markHot(dt);
+    for (const b of this.bots) if (b.f._dt) b.update(b.f._dt);
+    for (const f of this.fish) if (f.alive && f._dt) f.update(f._dt);
     // bosses regrow ~BOSS_REGEN scales/s toward their spawn size, so belly stabs dent them but they stay colossal
     for (const f of this.fish) if (f.boss && f.alive && f.scales < f.bossSize) f.addProgress(scaleCost(f.scales) * BOSS_REGEN * dt);
     this.fishGrid.clear();
     this.maxR = 0; this.maxReach = 0;
-    for (const f of this.fish) if (f.alive) { f.computeHB(); this.fishGrid.insert(f); if (f.R > this.maxR) this.maxR = f.R; const rc = f.R * (SNOUT + 1.5); if (rc > this.maxReach) this.maxReach = rc; }
+    for (const f of this.fish) if (f.alive) { if (f._dt || !f.hb) f.computeHB(); this.fishGrid.insert(f); if (f.R > this.maxR) this.maxR = f.R; const rc = f.R * (SNOUT + 1.5); if (rc > this.maxReach) this.maxReach = rc; }
     this.rockCollisions();
     this.fishCombat();
-    for (const f of this.fish) if (f.alive) { f.computeHB(); savePrevHB(f); }
+    // hitboxes after combat; the previous one (for the swept spear tests) is kept from a fish's last own step
+    for (const f of this.fish) if (f.alive) {
+      if (f._dt) { f.computeHB(); savePrevHB(f); } else if (f._pushed) f.computeHB();
+      f._pushed = false;
+    }
     this.updateItems(dt);
     this.updateTorpedoes(dt);
     // cleanup dead fish / bots
