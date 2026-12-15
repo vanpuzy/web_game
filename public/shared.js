@@ -172,8 +172,12 @@ export const SPECIES_PRICE = [0, 500, 0, 10000, 500, 1500, 10000, 4000, 1500, 15
 export const SPECIES_TIER = p => p === 0 ? 'Free' : p <= 500 ? 'Common' : p <= 1500 ? 'Rare' : p <= 4000 ? 'Epic' : p <= 10000 ? 'Legendary' : 'Mythic';
 // the order the species picker shows them in: plainest first, flashiest last
 export const STYLE_ORDER = [0, 2, 10, 13, 14, 4, 11, 1, 16, 8, 20, 5, 9, 7, 15, 19, 17, 6, 12, 3, 18];
-// scarcity: how many bots in a room may wear a species of each tier (free ones: any number). Mythic is players only.
-export const BOT_TIER_CAP = { Common: 6, Rare: 3, Epic: 1, Legendary: 1, Mythic: 0 };
+// scarcity: bots wear the first 5 species of the picker; every other species is given to exactly one bot when the
+// room is created; after that, every RARE_RESEED_EVERY s up to RARE_RESEED_N species no fish in the room wears are
+// handed to the next bots that spawn. Any other respawning bot is one of these 5. Scarce, so players want to buy them.
+export const BOT_COMMON = STYLE_ORDER.slice(0, 5);   // Normal, Swordfish, Shark, Mackerel, Piranha
+export const BOT_RARE = STYLE_ORDER.slice(5);
+export const RARE_RESEED_EVERY = 60, RARE_RESEED_N = 2;     // bots live ~20-30 s, so this keeps ~1 scarce fish around on average
 // daily check-in: ★ for day 1..7 of a streak (missing a day starts again at day 1; after day 7 it loops)
 export const DAILY_REWARDS = [30, 50, 80, 120, 160, 220, 400];
 export const DAY_TZ_H = 7;   // a "day" starts at midnight Vietnam time (UTC+7)
@@ -305,8 +309,6 @@ export const fishTurn = R => clamp(9.5 / (1 + Math.max(0, R - 18) * 0.005), 6, 9
 export const fishKB = R => 1 + clamp((R - 12) / 120, 0, 1) * 0.6;                         // knockback multiplier 1 .. 1.6
 // remove elements in place (no new array each frame = less garbage-collection stutter)
 export function compact(arr, keep) { let j = 0; for (let i = 0; i < arr.length; i++) { const v = arr[i]; if (keep(v)) arr[j++] = v; } arr.length = j; return arr; }
-export const RARE_BOT_CHANCE = 0.4;                      // chance a respawning bot takes a still-free rare species
-export const RARE_PER_SPECIES = 3;                       // at most this many bots wear each rare species (never one a player has)
 export const SKIN_HUES = [190, 160, 115, 48, 22, 345, 285, 225];
 // Bosses: a few colossal bots (400-800 scales) that patrol around the whirlpool. Slow and wide-turning,
 // slow to react and they don't turn to guard their belly, so a team of small fish can bring one down;
@@ -909,6 +911,7 @@ export class World {
   constructor() {
     this.time = 0;
     this.fish = []; this.bots = []; this.items = []; this.torpedoes = []; this.rocks = []; this.respawns = [];
+    this.rareQueue = []; this.rareT = RARE_RESEED_EVERY;   // scarce species waiting for the next spawning bots
     this.fishGrid = new SpatialHash(256); this.itemGrid = new SpatialHash(128);
     this.tmp = []; this.tmp2 = []; this.rockTmp = []; this.deadItems = 0; this.itemCount = 0; this.planktonCount = 0; this.foodValue = 0;
     this.maxR = 0; this.maxReach = 0;
@@ -1090,6 +1093,9 @@ export class World {
     }
     const names = BOT_NAMES.slice().sort(() => Math.random() - 0.5);
     dist.forEach((s, i) => this.spawnBot(s, names[i % names.length]));
+    // one bot (never a boss) of each scarce species, once: when it dies, a common bot takes its place
+    const pool = this.bots.filter(b => !b.f.boss).sort(() => Math.random() - 0.5);
+    BOT_RARE.forEach((st, i) => { if (pool[i]) pool[i].f.style = st; });
   }
   freeSpot(margin = 150, avoidBig = 0) {
     for (let tries = 0; tries < 40; tries++) {
@@ -1129,21 +1135,6 @@ export class World {
     const p = this.freeSpot(120);
     this.torpedoes.push(new Torpedo(this.newTorpedoId(), p.x, p.y, val));
   }
-  // Paid species are scarce: at most BOT_TIER_CAP bots per species of each tier, and bots never copy one a human already has.
-  // Everyone else is a Normal fish (style 0).
-  rareStyleForBot() {
-    const count = new Array(STYLES.length).fill(0);
-    for (const f of this.fish) if (f.alive) count[f.style] += f.isPlayer ? 1000 : 1;   // a player's species is off limits
-    if (Math.random() < RARE_BOT_CHANCE) {   // a paid species, while its tier still has room (BOT_TIER_CAP)
-      const open = [];
-      for (let s = 0; s < STYLES.length; s++) {
-        const p = SPECIES_PRICE[s]; if (!p) continue;
-        if (count[s] < (BOT_TIER_CAP[SPECIES_TIER(p)] ?? RARE_PER_SPECIES)) open.push(s);
-      }
-      if (open.length) return pick(open);
-    }
-    return pick(FREE_SPECIES);   // otherwise one of the free starters
-  }
   spawnBoss() {
     const used = new Set(this.fish.map(f => f.name));
     const name = BOSS_NAMES.find(n => !used.has(n)) || pick(BOSS_NAMES);
@@ -1159,10 +1150,20 @@ export class World {
     return f;
   }
   bossCount() { let n = 0; for (const f of this.fish) if (f.alive && f.boss) n++; return n; }
+  reseedRare() {
+    const worn = new Set(this.rareQueue);
+    for (const f of this.fish) if (f.alive) worn.add(f.style);   // bots and players alike: a player's species stays unique
+    const missing = BOT_RARE.filter(s => !worn.has(s));
+    for (let i = 0; i < RARE_RESEED_N && missing.length; i++) this.rareQueue.push(missing.splice(randi(0, missing.length - 1), 1)[0]);
+  }
   spawnBot(scales, name, boss = false) {
     const hue = pick(SKIN_HUES) + rand(-12, 12);
+    // a scarce species only if one is queued (room creation / reseedRare), else one of the 5 common ones;
+    // a scarce fish starts mid-sized, so it lives long enough to be seen
+    const rare = !boss && this.rareQueue.length > 0, style = rare ? this.rareQueue.pop() : pick(BOT_COMMON);
+    if (rare) scales = Math.max(scales, randi(30, 80));
     const p = this.freeSpot(200, this.humanCount() ? Math.max(scales, 5) : 0);
-    const f = new Fish(this, { name, hue, scales, x: p.x, y: p.y, style: this.rareStyleForBot() });
+    const f = new Fish(this, { name, hue, scales, x: p.x, y: p.y, style });
     f.boss = boss;
     if (boss) f.cos = { hat: 'hat_crown', spear: 'spear_gold', name: 'name_gold' };
     else if (Math.random() < 0.18) {        // some bots wear a store item or two
@@ -1671,6 +1672,8 @@ export class World {
       this.fish = this.fish.filter(f => f.alive);
       this.bots = this.bots.filter(b => b.f.alive || (b.release(), false));
     }
+    // every few minutes: queue 1-2 scarce species that no fish in the room wears (one pass over the fish, nothing per tick)
+    if ((this.rareT -= dt) <= 0) { this.rareT = RARE_RESEED_EVERY; this.reseedRare(); }
     // respawns keep the ocean populated (never above the room capacity)
     let nReady = 0;
     for (const r of this.respawns) if ((r.t -= dt) <= 0) nReady++;
