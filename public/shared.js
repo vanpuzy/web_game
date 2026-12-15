@@ -462,20 +462,25 @@ export function makeHB() {
   return { tip: { x: 0, y: 0 }, base: { x: 0, y: 0 }, mid: { x: 0, y: 0 }, point: { x: 0, y: 0 }, mouth: { x: 0, y: 0 }, belly: { x: 0, y: 0, r: 0 },
     circles: BODY_CIRCLES.map(() => ({ x: 0, y: 0, r: 0 })) };
 }
+// local (lx, ly) of a fish at (x, y) facing (c, s) -> world, written into o (a plain function: no closure per call)
+function hbL(o, x, y, c, s, lx, ly) { o.x = x + lx * c - ly * s; o.y = y + lx * s + ly * c; }
 export function computeHB(f) {
-  const R = f.R, c = Math.cos(f.angle), s = Math.sin(f.angle), x = f.x, y = f.y, hb = f.hb;
-  const L = (lx, ly, o) => { o.x = x + lx * c - ly * s; o.y = y + lx * s + ly * c; return o; };
+  const R = f.R, x = f.x, y = f.y, hb = f.hb;
+  // the world calls this twice a tick (before and after collisions): skip it when the fish hasn't moved, turned or grown
+  if (hb.kx === x && hb.ky === y && hb.ka === f.angle && hb.kR === R) return;
+  hb.kx = x; hb.ky = y; hb.ka = f.angle; hb.kR = R;
+  const c = Math.cos(f.angle), s = Math.sin(f.angle);
   const sn = snoutK(R);
-  L(sn * R, 0, hb.tip);
-  L(1.1 * R, 0, hb.base);
-  L((1.1 + (sn - 1.1) * 0.45) * R, 0, hb.mid);
+  hbL(hb.tip, x, y, c, s, sn * R, 0);
+  hbL(hb.base, x, y, c, s, 1.1 * R, 0);
+  hbL(hb.mid, x, y, c, s, (1.1 + (sn - 1.1) * 0.45) * R, 0);
   // start of the sharp tip: only the last 12% of the spear wounds, but at most SPEAR_POINT_MAX px - on a big fish 12%
   // was 22-35 px, longer than a small fish's whole belly patch, so a strike counted well before the very tip got there
-  L(sn * R - Math.min((sn - 1.1) * 0.12 * R, SPEAR_POINT_MAX), 0, hb.point);
-  L(1.0 * R, 0, hb.mouth);
-  L(0, 0.32 * R, hb.belly); hb.belly.r = 0.3 * R;   // centre of the drawn belly patch (+y side); exact test: World.inBelly
+  hbL(hb.point, x, y, c, s, sn * R - Math.min((sn - 1.1) * 0.12 * R, SPEAR_POINT_MAX), 0);
+  hbL(hb.mouth, x, y, c, s, 1.0 * R, 0);
+  hbL(hb.belly, x, y, c, s, 0, 0.32 * R); hb.belly.r = 0.3 * R;   // centre of the drawn belly patch (+y side); exact test: World.inBelly
   for (let i = 0; i < BODY_CIRCLES.length; i++) {
-    const b = BODY_CIRCLES[i]; L(b[0] * R, b[1] * R, hb.circles[i]); hb.circles[i].r = b[2] * R;
+    const b = BODY_CIRCLES[i]; hbL(hb.circles[i], x, y, c, s, b[0] * R, b[1] * R); hb.circles[i].r = b[2] * R;
   }
 }
 // end-of-tick copy of the spear and body circles: next tick's collision test uses it to catch a body that crossed
@@ -1512,6 +1517,7 @@ export class World {
   }
   rockCollisions() {
     for (const f of this.fish) {
+      if (!f.alive) continue;
       for (const r of this.rocksNear(f.x, f.y, f.R * (SNOUT + 1.5))) {
         const dx = f.x - r.x, dy = f.y - r.y, m = r.hitR + f.R * 0.8;
         if (dx * dx + dy * dy < m * m) {
@@ -1666,7 +1672,9 @@ export class World {
       this.bots = this.bots.filter(b => b.f.alive || (b.release(), false));
     }
     // respawns keep the ocean populated (never above the room capacity)
-    for (const r of this.respawns) r.t -= dt;
+    let nReady = 0;
+    for (const r of this.respawns) if ((r.t -= dt) <= 0) nReady++;
+    if (!nReady) return;                                    // the usual tick: no new arrays
     const ready = this.respawns.filter(r => r.t <= 0);
     this.respawns = this.respawns.filter(r => r.t > 0);
     for (let i = 0; i < ready.length; i++) {
