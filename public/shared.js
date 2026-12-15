@@ -1,4 +1,4 @@
-// Spearsea.io shared code: config, simulation (World/Fish/BotController/Torpedo) and the network protocol.
+// Jabfish.io shared code: config, simulation (World/Fish/BotController/Torpedo) and the network protocol.
 // Runs on the server (authoritative simulation) and in the browser (constants, sizes, protocol). No DOM here.
 export const ITEM_ID = { n: 0 };
 
@@ -33,7 +33,7 @@ export function segSegDist2(a, b, c, d) {
    ===================================================================== */
 // Room capacity like slither.io: at most MAX_FISH fish (players + bots) in one arena.
 // Bots fill every free slot and a dead bot is replaced, but the room never goes above the cap.
-export const MAX_FISH = 350;
+export const MAX_FISH = 480;
 // The arena grows with the room size (~1.8M px² per fish): 80 fish -> 12000², 350 -> 25100², 500 -> 30000².
 // Food, rocks and torpedoes scale with the area. Max ~32000 so positions fit the u16 wire format.
 const WORLD_SIDE = Math.min(32000, Math.round(Math.sqrt(MAX_FISH) * 1342 / 100) * 100);
@@ -141,6 +141,9 @@ export const SKILLED_BOT_CHANCE = 0.17;            // tier 3
 // Bots are a little softer on human players (bot-vs-bot fights are unchanged):
 // they notice a player's spear later, hunt players less eagerly and don't always turn to guard their belly.
 export const BOT_VS_HUMAN = { danger: 0.75, hunt: 0.7, guard: 0.45, geniusFocus: 1.6 };
+// Genius bots that SEE a big human (MARK_SCALES+ scales, inside their normal sight) go after it first, mostly nibbling its belly.
+// No tracking from afar; it is let go once it gets a little past sight. At most MARK_MAX genius bots on one player.
+export const MARK_SCALES = 300, MARK_MAX = 3;
 // Big bots are sluggish: their decisions come slower and they notice a striker at their belly less often, so small fish
 // can nibble a giant's belly. reactSizeK = how much longer each think takes: R=18 x1.0 · R=48 x1.16 · R=122 x1.42 · R=198 x1.52
 export const reactSizeK = R => 1 + 0.6 * (1 - Math.exp(-Math.max(0, R - 18) / 90));
@@ -161,9 +164,20 @@ export const STYLES = ['Normal', 'Marlin', 'Swordfish', 'Leviathan', 'Tuna', 'Ti
   'Clownfish', 'Shark', 'Puffer', 'Betta', 'Mackerel', 'Piranha', 'Volt Eel', 'Ghost', 'Parrotfish', 'Dragon', 'Butterfly', 'Arowana'];
 // Shop: price in stars ★ per species (0 = free starter). Stars are earned by playing (starsForRun) and
 // spent on the server, which is the only place that decides what a player owns.
-//   starters: Normal, Marlin, Swordfish, Tuna, Clownfish · common 500 · rare 1500 · epic 4000 · legendary 10000
-export const SPECIES_PRICE = [0, 0, 0, 10000, 0, 500, 1500, 500, 1500, 0, 1500, 500, 1500, 500, 1500, 4000, 4000, 500, 10000, 500, 10000];
-export const SPECIES_TIER = p => p === 0 ? 'Free' : p <= 500 ? 'Common' : p <= 1500 ? 'Rare' : p <= 4000 ? 'Epic' : 'Legendary';
+// Priced by how flashy the fish looks: the plainer, the cheaper; only 4 plain starters are free.
+//   free: Normal, Swordfish, Shark, Mackerel · common 500 · rare 1500 · epic 4000 · legendary 10000 · mythic 25000
+// (Indexes never change: they are saved in accounts and sent in snapshots. Accounts made before this price list
+//  already have the old free starters - Marlin, Tuna, Clownfish - in their owned list, so they keep them.)
+export const SPECIES_PRICE = [0, 500, 0, 10000, 500, 1500, 10000, 4000, 1500, 1500, 0, 500, 10000, 0, 500, 4000, 1500, 4000, 25000, 4000, 1500];
+export const SPECIES_TIER = p => p === 0 ? 'Free' : p <= 500 ? 'Common' : p <= 1500 ? 'Rare' : p <= 4000 ? 'Epic' : p <= 10000 ? 'Legendary' : 'Mythic';
+// the order the species picker shows them in: plainest first, flashiest last
+export const STYLE_ORDER = [0, 2, 10, 13, 14, 4, 11, 1, 16, 8, 20, 5, 9, 7, 15, 19, 17, 6, 12, 3, 18];
+// scarcity: how many bots in a room may wear a species of each tier (free ones: any number). Mythic is players only.
+export const BOT_TIER_CAP = { Common: 6, Rare: 3, Epic: 1, Legendary: 1, Mythic: 0 };
+// daily check-in: ★ for day 1..7 of a streak (missing a day starts again at day 1; after day 7 it loops)
+export const DAILY_REWARDS = [30, 50, 80, 120, 160, 220, 400];
+export const DAY_TZ_H = 7;   // a "day" starts at midnight Vietnam time (UTC+7)
+export const dayIndex = (t = Date.now()) => Math.floor((t + DAY_TZ_H * 3600000) / 86400000);
 export const FREE_SPECIES = SPECIES_PRICE.map((p, i) => p === 0 ? i : -1).filter(i => i >= 0);
 // stars for one life: 1 per 5 peak scales + 3 per kill + 1 per 30 s survived, at most 500
 // (a decent 10-minute run with peak 200 and 5 kills: 40 + 15 + 20 = 75 ★)
@@ -658,6 +672,10 @@ export class BotController {
     this.mode = 'forage';
   }
   setGoal(x, y) { this.goalX = x; this.goalY = y; }
+  // a dead bot drops its references: its last query buffers (fish and food it saw) and targets.
+  // Without this, dead bot -> old food -> item.from -> another dead fish -> its bot -> ... formed an endless chain
+  // that the GC could never free (~100 MB/hour per room).
+  release() { this.near.length = 0; this.items.length = 0; this.fleeFrom = null; this.mark = null; this.hold = null; }
   onStrike(victim) { if (this.f.scales < victim.scales) { this.retreatT = this.genius ? rand(0.3, 0.5) : rand(1.2, 2.0); this.fleeFrom = victim; } }
   update(dt) {
     const f = this.f; if (!f.alive) return;
@@ -699,11 +717,28 @@ export class BotController {
     if (ly < m) vy += (m - ly) / m * 2.2; if (hy < m) vy -= (m - hy) / m * 2.2;
     return Math.atan2(vy, vx);
   }
+  // the big human this genius goes after: the current one while still valid (no flip-flopping), else the nearest free one
+  pickMark() {
+    const f = this.f, list = this.g.bigHumans || [], R2 = (this.sight * 1.2) ** 2;
+    let m = this.mark;
+    if (m && (!m.alive || m.scales < MARK_SCALES || dist2(f.x, f.y, m.x, m.y) > R2)) m = null;
+    if (!m) {
+      let bd = this.sight * this.sight;
+      for (const h of list) {
+        if (h.hunters >= MARK_MAX) continue;
+        const d = dist2(f.x, f.y, h.x, h.y); if (d < bd) { bd = d; m = h; }
+      }
+      if (m) m.hunters++;
+    }
+    return (this.mark = m);
+  }
   think() {
     const f = this.f, g = this.g;
     const dumb = this.dumb, genius = this.genius, sight = this.sight;
     const near = g.fishGrid.query(f.x, f.y, sight, this.near);
     let threat = null, threatD = 1e9, prey = null, preyS = 0, belly = null, bellyS = 0, bellyThreat = null, shooter = null;
+    // genius: keep (or pick) a big human to go after; it outranks every other target below
+    const mark = genius && !f.boss ? this.pickMark() : null;
     for (const o of near) {
       if (o === f || !o.alive) continue;
       const dx = o.x - f.x, dy = o.y - f.y, d = Math.hypot(dx, dy) || 1;
@@ -745,6 +780,10 @@ export class BotController {
         // and the bigger it is, the more often it misses the striker (guard chance / reactSizeK: a 300-scale bot guards ~70% as often)
         if (onBellySide > 0.2 && oFacing > 0.5 && Math.random() < (o.isPlayer ? BOT_VS_HUMAN.guard : 1) / reactSizeK(f.R)) bellyThreat = o;
       }
+    }
+    if (mark) {   // set here so it outranks every other target found in the loop above
+      if (f.scales > mark.scales) { if (mark.iframes <= 0.2) { prey = mark; preyS = 1e9; } }
+      else if (f.scales >= 1 && mark.iframes <= 0.2) { belly = mark; bellyS = 1e9; }
     }
     this.dash = false;
     // 1) dodge incoming torpedoes (dumb bots don't)
@@ -792,7 +831,7 @@ export class BotController {
       for (const o of near) {
         if (o === f || !o.alive) continue;
         const d = Math.hypot(o.x - f.x, o.y - f.y); if (d > 720) continue;
-        const s = (Math.min(o.scales, f.towed.value) + 1) / (d + 100);
+        const s = (Math.min(o.scales, f.towed.value) + 1) / (d + 100) * (o === mark ? 3 : 1);
         if (s > bs) { bs = s; best = o; }
       }
       if (best) {
@@ -814,7 +853,7 @@ export class BotController {
     if (prey && preyS > (genius ? 0.0008 : 0.0035)) {
       const b = this.bellyApproach(prey);
       const d = Math.hypot(b.x - f.x, b.y - f.y);
-      if (d < (genius ? 1100 : 650)) {
+      if (d < (genius ? (prey === mark ? this.sight * 1.2 : 1100) : 650)) {
         const lead = genius ? Math.min(0.7, d / Math.max(150, f.lastSpeed || 150)) : 0.25;
         this.setGoal(b.x + prey.vx * lead, b.y + prey.vy * lead);
         this.dash = genius ? d < 520 + f.R * 2 && f.fuel > 0.08 : d < 230 + f.R * 2 && f.fuel > 0.3;
@@ -911,6 +950,7 @@ export class World {
   }
   killItem(it) {
     it.dead = true; this.itemGrid.remove(it); this.itemCount--; this.foodValue -= foodWorth(it);
+    it.from = null;   // don't keep the fish that dropped it alive (see BotController.release)
     if (it.kind !== 'orb' && !it.ttl) this.planktonCount--;
     if (it.active) this.deadItems++;
   }
@@ -1084,14 +1124,20 @@ export class World {
     const p = this.freeSpot(120);
     this.torpedoes.push(new Torpedo(this.newTorpedoId(), p.x, p.y, val));
   }
-  // Rare species are scarce: at most RARE_PER_SPECIES bots per special style, and bots never copy one a human already has.
+  // Paid species are scarce: at most BOT_TIER_CAP bots per species of each tier, and bots never copy one a human already has.
   // Everyone else is a Normal fish (style 0).
   rareStyleForBot() {
     const count = new Array(STYLES.length).fill(0);
     for (const f of this.fish) if (f.alive) count[f.style] += f.isPlayer ? 1000 : 1;   // a player's species is off limits
-    const free = [];
-    for (let s = 1; s < STYLES.length; s++) if (count[s] < RARE_PER_SPECIES) free.push(s);
-    return free.length && Math.random() < RARE_BOT_CHANCE ? pick(free) : 0;
+    if (Math.random() < RARE_BOT_CHANCE) {   // a paid species, while its tier still has room (BOT_TIER_CAP)
+      const open = [];
+      for (let s = 0; s < STYLES.length; s++) {
+        const p = SPECIES_PRICE[s]; if (!p) continue;
+        if (count[s] < (BOT_TIER_CAP[SPECIES_TIER(p)] ?? RARE_PER_SPECIES)) open.push(s);
+      }
+      if (open.length) return pick(open);
+    }
+    return pick(FREE_SPECIES);   // otherwise one of the free starters
   }
   spawnBoss() {
     const used = new Set(this.fish.map(f => f.name));
@@ -1134,12 +1180,12 @@ export class World {
     if (this.fish.length >= this.fishCap()) {
       let worst = null;
       for (const b of this.bots) if (b.f.alive && (!worst || b.f.scales < worst.f.scales)) worst = b;
-      if (worst) { worst.f.alive = false; this.fish = this.fish.filter(f => f !== worst.f); this.bots = this.bots.filter(b => b !== worst); this.respawns.push({ t: rand(2, 4.5) }); }
+      if (worst) { worst.f.alive = false; worst.release(); this.fish = this.fish.filter(f => f !== worst.f); this.bots = this.bots.filter(b => b !== worst); this.respawns.push({ t: rand(2, 4.5) }); }
     }
     const near = this.spotNearPlayers(), p = near || this.freeSpot(400, 3);
     const f = new Fish(this, { name, hue, style, scales: 3, x: p.x, y: p.y, isPlayer: true });
     // the player's rare fish stays unique: a bot wearing the same species turns into a Normal fish
-    if (f.style) for (const b of this.bots) if (b.f.style === f.style) b.f.style = 0;
+    if (SPECIES_PRICE[f.style]) for (const b of this.bots) if (b.f.style === f.style) b.f.style = 0;
     f.angle = f.ctrl.angle = f.ctrl.aim = near ? near.face : Math.atan2(this.whirl.y - f.y, this.whirl.x - f.x);
     this.fish.push(f);
     this.starterFood(f);
@@ -1598,6 +1644,10 @@ export class World {
     this.time += dt; this.tickN = (this.tickN + 1) % 1e9;
     this.whirl.rot += dt * 0.55;
     this.updateZone(dt); this.updateFrenzy(dt);
+    // big humans the genius bots may mark, and how many already mark each one
+    const big = this.bigHumans || (this.bigHumans = []); big.length = 0;
+    for (const f of this.fish) if (f.isPlayer && f.alive && f.scales >= MARK_SCALES) { f.hunters = 0; big.push(f); }
+    if (big.length) for (const b of this.bots) if (b.mark && b.mark.alive && b.f.alive) b.mark.hunters = (b.mark.hunters || 0) + 1;
     for (const b of this.bots) b.update(dt);
     for (const f of this.fish) if (f.alive) f.update(dt);
     // bosses regrow ~BOSS_REGEN scales/s toward their spawn size, so belly stabs dent them but they stay colossal
@@ -1613,7 +1663,7 @@ export class World {
     // cleanup dead fish / bots
     if (this.fish.some(f => !f.alive)) {
       this.fish = this.fish.filter(f => f.alive);
-      this.bots = this.bots.filter(b => b.f.alive);
+      this.bots = this.bots.filter(b => b.f.alive || (b.release(), false));
     }
     // respawns keep the ocean populated (never above the room capacity)
     for (const r of this.respawns) r.t -= dt;

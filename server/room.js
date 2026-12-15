@@ -8,6 +8,7 @@
 //                  { t: 'stats', ... }                             once a second
 import { parentPort, workerData } from 'node:worker_threads';
 import { performance } from 'node:perf_hooks';
+import v8 from 'node:v8';
 import {
   World, WORLD, STYLES, TAU, clamp, sanitizeName,
   NET, MSG_SNAP, FISH_BYTES, TORP_BYTES, ADD_BYTES, MOVE_BYTES, GONE_BYTES, SNAP_HEADER,
@@ -160,6 +161,8 @@ class Room {
     if (me && !fishList.includes(me)) fishList.push(me);
     // names of fish this client hasn't seen yet
     const names = [];
+    // forget dead fish now and then: ids are reused, and the map would otherwise keep up to 65k dead fish alive per client
+    if (this.tick % 600 === 0) for (const [id, f] of c.names) if (!f.alive) c.names.delete(id);
     for (const f of fishList) if (c.names.get(f.id) !== f) { c.names.set(f.id, f); names.push(f.cos ? [f.id, f.name, f.isPlayer ? 1 : 0, f.cos] : [f.id, f.name, f.isPlayer ? 1 : 0]); }
     if (names.length) parts.push(JSON.stringify({ t: 'names', l: names }));
     // torpedoes in view
@@ -339,6 +342,7 @@ class Room {
     const ticks = Math.max(1, this.ticks), s = {
       t: 'stats', clients: this.clients.size, players: this.world.humanCount(), fish: this.world.fish.length,
       items: this.world.itemCount, sim: +(this.stepMs / ticks).toFixed(2), send: +(this.snapMs / ticks).toFixed(2),
+      heap: Math.round(v8.getHeapStatistics().used_heap_size / 1048576),   // this room's JS heap, MB (memory watch)
     };
     this.stepMs = this.snapMs = 0; this.ticks = 0;
     return s;

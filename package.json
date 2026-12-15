@@ -1,7 +1,7 @@
 {
-  "name": "spearsea-io",
+  "name": "jabfish-io",
   "version": "1.0.0",
-  "description": "Spearsea.io: Scale & Torpedo - online multiplayer (Node.js server + browser client)",
+  "description": "Jabfish.io: Scale & Torpedo - online multiplayer (Node.js server + browser client)",
   "scripts": {
     "start": "node --env-file-if-exists=.env server/index.js",
     "dev": "node --env-file-if-exists=.env --watch server/index.js"

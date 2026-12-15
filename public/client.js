@@ -1,4 +1,4 @@
-// Spearsea.io browser client: renders the server's world, sends controls, plays sounds. No game rules here.
+// Jabfish.io browser client: renders the server's world, sends controls, plays sounds. No game rules here.
 
 import * as SH from './shared.js';
 import { drawHat, hatPlace, spearLook, nameColor, trailParticle, killBurst, drawShapeParticle } from './cosmetics.js';
@@ -12,6 +12,19 @@ const APP_SERVER = String(window.SPEARFISH_SERVER || '').replace(/\/+$/, '');
 const SERVER_ORIGIN = APP_SERVER || location.origin;
 // already full screen: the native app, a home-screen install, or the Fullscreen API
 const isStandalone = () => !!APP_SERVER || !!navigator.standalone || matchMedia('(display-mode: fullscreen), (display-mode: standalone)').matches;
+// anonymous id for this browser / app install, made once: lets the server count returning players (D1 / D7 retention)
+// even before they have a saved account. Nothing personal in it.
+function deviceId() {
+  try {
+    let d = localStorage.getItem('jabfish_did');
+    if (!d || !/^[A-Za-z0-9_-]{8,40}$/.test(d)) {
+      const b = new Uint8Array(12); crypto.getRandomValues(b);
+      d = Array.from(b, x => x.toString(36).padStart(2, '0')).join('').slice(0, 20);
+      localStorage.setItem('jabfish_did', d);
+    }
+    return d;
+  } catch (e) { return null; }
+}
 function goFullscreen() {
   const d = document, el = d.documentElement;
   if (isStandalone() || d.fullscreenElement || d.webkitFullscreenElement) return;
@@ -664,7 +677,7 @@ class ReplayRecorder {
       g = c.createLinearGradient(0, h - 230 * u, 0, h); g.addColorStop(0, 'rgba(1,10,24,0)'); g.addColorStop(1, 'rgba(1,10,24,.9)');
       c.fillStyle = g; c.fillRect(0, h - 230 * u, w, 230 * u);
       c.textAlign = 'center';
-      c.font = `900 ${52 * u}px "Segoe UI",system-ui,sans-serif`; c.fillStyle = '#7fe7ff'; c.fillText('SPEARSEA.IO', w / 2, 62 * u);
+      c.font = `900 ${52 * u}px "Segoe UI",system-ui,sans-serif`; c.fillStyle = '#7fe7ff'; c.fillText('JABFISH.IO', w / 2, 62 * u);
       c.font = `700 ${22 * u}px "Segoe UI",system-ui,sans-serif`; c.fillStyle = '#ffb36b'; c.fillText('play free in your browser', w / 2, 104 * u);
       if (ii.name) {
         c.font = `900 ${46 * u}px "Segoe UI",system-ui,sans-serif`; c.fillStyle = '#ffffff'; c.fillText(ii.name, w / 2, h - 140 * u);
@@ -680,8 +693,8 @@ class ReplayRecorder {
         c.fillStyle = '#ffffff'; c.fillText(t, 20 * u, h - 25 * u);
       }
       c.textAlign = 'right'; c.font = `900 ${Math.round(h * 0.035)}px "Segoe UI",system-ui,sans-serif`;
-      c.fillStyle = 'rgba(0,0,0,.45)'; c.fillText('Spearsea.io', w - 10, h - 20 * u);
-      c.fillStyle = 'rgba(140,240,255,.9)'; c.fillText('Spearsea.io', w - 12, h - 22 * u);
+      c.fillStyle = 'rgba(0,0,0,.45)'; c.fillText('Jabfish.io', w - 10, h - 20 * u);
+      c.fillStyle = 'rgba(140,240,255,.9)'; c.fillText('Jabfish.io', w - 12, h - 22 * u);
     }
   }
   // a highlight: hand back the longest running segment and keep recording (that slot restarts)
@@ -816,7 +829,7 @@ class Game {
       this.retry = 0; this.setNet('');
       // our account (stars + unlocked species) is kept by the server; this browser only remembers the secret token
       let token = null; try { token = localStorage.getItem('spearfish_token'); } catch (e) { /* ignore */ }
-      this.sendJSON({ t: 'hello', token }); this.pingTimer = setInterval(() => this.sendJSON({ t: 'ping', c: performance.now() }), 2000); };
+      this.sendJSON({ t: 'hello', token, did: deviceId() }); this.pingTimer = setInterval(() => this.sendJSON({ t: 'ping', c: performance.now() }), 2000); };
     ws.onmessage = e => { if (typeof e.data === 'string') this.onJSON(JSON.parse(e.data)); else this.onSnapshot(e.data); };
     ws.onclose = () => {
       clearInterval(this.pingTimer);
@@ -884,6 +897,11 @@ class Game {
         if (m.paid) { this.sfx('evolve'); this.shopMsg(`Payment received: you now have ${m.stars.toLocaleString()} ★`, true); this.store.msg('Payment received, thank you! ★ added.', true); }
         this.updateShopUI(); this.updateAcctUI(); this.store.render(); this.updateEmoteBar();
         if (this.loginNote) { this.shopMsg(...this.loginNote); this.loginNote = null; }
+        this.updateDaily();
+        break;
+      case 'dailyRes':
+        if (m.ok) { this.sfx('evolve'); this.dailyMsg(`+${m.stars} ★ collected! Come back tomorrow for more.`, true); setTimeout(() => this.openDaily(false), 1600); }
+        else this.dailyMsg(m.err === 'claimed' ? 'Already collected today. Come back tomorrow!' : 'Could not collect', false);
         break;
       case 'loginUrl':
         if (m.url) location.href = m.url;
@@ -1565,9 +1583,9 @@ class Game {
   }
   async invite() {
     if (!this.roomCode) return;
-    const url = this.inviteURL(), text = 'Join me in Spearsea.io! Same ocean, let\'s hunt together 🐟🗡️';
+    const url = this.inviteURL(), text = 'Join me in Jabfish.io! Same ocean, let\'s hunt together 🐟🗡️';
     try {
-      if (navigator.share) { await navigator.share({ title: 'Spearsea.io', text, url }); return; }
+      if (navigator.share) { await navigator.share({ title: 'Jabfish.io', text, url }); return; }
       await navigator.clipboard.writeText(`${text} ${url}`);
       this.shopMsg('Invite link copied! Friends who open it join your room.', true); this.shareMsg('Invite link copied!');
     } catch (e) { if (e && e.name !== 'AbortError') window.prompt('Send this link to your friends:', url); }
@@ -1619,10 +1637,10 @@ class Game {
   shareURL() { return this.lastRid ? `${SERVER_ORIGIN}/s/${this.lastRid}` : SERVER_ORIGIN + '/'; }
   shareText() {
     const d = this.death || {};
-    if (this.replayLabel && this.replayLabel.startsWith('🏆')) return `${this.replayLabel.slice(2).trim()}! ${d.peak || 0} scales, ${d.kills || 0} kills in Spearsea.io. Can you beat me?`;
-    return `I reached ${d.peak || 0} scales and took down ${d.kills || 0} fish in Spearsea.io! Can you beat me?`;
+    if (this.replayLabel && this.replayLabel.startsWith('🏆')) return `${this.replayLabel.slice(2).trim()}! ${d.peak || 0} scales, ${d.kills || 0} kills in Jabfish.io. Can you beat me?`;
+    return `I reached ${d.peak || 0} scales and took down ${d.kills || 0} fish in Jabfish.io! Can you beat me?`;
   }
-  replayName() { return `spearsea-${(this.death && this.death.peak) || 0}-scales${this.recFmt === 'tall' ? '-vertical' : ''}-${(this.clipSel + 1) || 1}.${this.replay && /mp4/.test(this.replay.type) ? 'mp4' : 'webm'}`; }
+  replayName() { return `jabfish-${(this.death && this.death.peak) || 0}-scales${this.recFmt === 'tall' ? '-vertical' : ''}-${(this.clipSel + 1) || 1}.${this.replay && /mp4/.test(this.replay.type) ? 'mp4' : 'webm'}`; }
   updateShareUI() {
     const show = (id, on) => { const el = document.getElementById(id); if (el) el.style.display = on ? '' : 'none'; };
     show('shareBtn', !!navigator.share && (!!this.replay || !!this.lastRid));
@@ -1637,8 +1655,8 @@ class Game {
     const file = this.replay ? new File([this.replay], this.replayName(), { type: this.replay.type }) : null;
     try {
       // phones: the system share sheet can post the clip straight to TikTok, Facebook, Messenger, Zalo...
-      if (file && navigator.canShare && navigator.canShare({ files: [file] })) await navigator.share({ files: [file], title: 'Spearsea.io', text: `${text} ${url}` });
-      else if (navigator.share) await navigator.share({ title: 'Spearsea.io', text, url });
+      if (file && navigator.canShare && navigator.canShare({ files: [file] })) await navigator.share({ files: [file], title: 'Jabfish.io', text: `${text} ${url}` });
+      else if (navigator.share) await navigator.share({ title: 'Jabfish.io', text, url });
       else await this.copyLink();
     } catch (e) { if (e && e.name !== 'AbortError') this.shareMsg('Could not share from this browser. Try Save video or Copy link.'); }
   }
@@ -1656,6 +1674,35 @@ class Game {
   shareFacebook() {
     window.open(`https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(this.shareURL())}`, '_blank', 'noopener,width=640,height=560');
   }
+  /* ---------- daily check-in: 7-day streak of ★ (the server decides, see accounts.claimDaily) ---------- */
+  updateDaily() {
+    const d = this.prof && this.prof.daily, btn = document.getElementById('dailyBtn');
+    if (!d || !btn) return;
+    btn.classList.remove('hidden'); btn.classList.toggle('ready', !d.done);
+    btn.innerHTML = d.done ? `🎁 Daily · day ${d.streak}` : `🎁 Daily reward <b>+${d.rewards[d.slot]} ★</b>`;
+    this.renderDaily();
+    // first profile of the visit with an uncollected reward: open the check-in by itself (once)
+    if (!d.done && !this._dailyShown && this.state === 'menu') { this._dailyShown = true; setTimeout(() => this.openDaily(true), 500); }
+  }
+  renderDaily() {
+    const d = this.prof && this.prof.daily, el = document.getElementById('dailyDays'); if (!d || !el) return;
+    const got = d.done ? d.slot + 1 : d.slot;          // days of this loop already collected
+    el.innerHTML = d.rewards.map((r, i) => `<div class="dd${i < got ? ' got' : ''}${i === d.slot && !d.done ? ' now' : ''}${i === 6 ? ' big' : ''}">
+      <small>Day ${i + 1}</small><b>${i < got ? '✓' : (i === 6 ? '💎' : '★')}</b><span>${r} ★</span></div>`).join('');
+    document.getElementById('dailyStreak').textContent = d.streak > 0
+      ? `🔥 ${d.streak}-day streak${d.done ? '' : ' · collect today to keep it'}` : 'Play every day: the rewards grow to 400 ★ on day 7!';
+    const c = document.getElementById('dailyClaim');
+    if (d.done) {
+      const ms = Math.max(0, d.next - Date.now()), h = Math.floor(ms / 3600000), m = Math.floor(ms / 60000) % 60;
+      c.textContent = `Next reward in ${h}h ${m}m`; c.disabled = true;
+    } else { c.textContent = `COLLECT +${d.rewards[d.slot]} ★`; c.disabled = false; }
+  }
+  openDaily(open) {
+    const el = document.getElementById('daily'); if (!el) return;
+    el.classList.toggle('hidden', !open);
+    if (open) { this.renderDaily(); this.dailyMsg('', true); }
+  }
+  dailyMsg(text, good) { const el = document.getElementById('dailyMsg'); if (el) { el.textContent = text; el.className = good ? 'good' : 'bad'; } }
   /* ---------- shop: stars ★ and locked species ---------- */
   buySelected() {
     const i = this.selectedStyle, price = SPECIES_PRICE[i], have = this.profile ? this.profile.stars : 0;
@@ -1677,8 +1724,8 @@ class Game {
     const vip = this.prof && this.prof.vipUntil > Date.now();
     if (bal) bal.innerHTML = p ? `★ <b>${p.stars.toLocaleString()}</b> <button class="plus" data-store="stars" title="Get more stars">＋</button>${vip ? ' <span class="vipb">VIP</span>' : ''} <span title="Your player ID (for support)">· ID ${p.id}</span>` : '';
     const cards = document.querySelectorAll('#styles .stc');
-    cards.forEach((b, i) => {
-      const locked = !this.owns(i);
+    cards.forEach(b => {
+      const i = +b.dataset.i, locked = !this.owns(i);
       b.classList.toggle('locked', locked);
       b.querySelector('.price').textContent = locked ? `🔒 ${SPECIES_PRICE[i] >= 1000 ? SPECIES_PRICE[i] / 1000 + 'k' : SPECIES_PRICE[i]} ★` : '';
       b.title = locked ? `${STYLES[i]} · ${SPECIES_TIER(SPECIES_PRICE[i])} · ${SPECIES_PRICE[i].toLocaleString()} ★` : STYLES[i];
@@ -1940,9 +1987,10 @@ class Game {
     const st = document.getElementById('styles');
     try { this.selectedStyle = clamp(+localStorage.getItem('spearfish_style') || 0, 0, STYLES.length - 1); } catch (e) { this.selectedStyle = 0; }
     this.previews = [];
-    STYLES.forEach((name, i) => {
-      const b = document.createElement('div');
-      b.className = 'stc' + (i === this.selectedStyle ? ' sel' : '');
+    SH.STYLE_ORDER.forEach(i => {   // plainest first, flashiest (and dearest) last
+      const name = STYLES[i], b = document.createElement('div');
+      b.className = 'stc tier-' + SPECIES_TIER(SPECIES_PRICE[i]).toLowerCase() + (i === this.selectedStyle ? ' sel' : '');
+      b.dataset.i = i;
       const cv = document.createElement('canvas'), lab = document.createElement('div');
       const price = document.createElement('div'); price.className = 'price';
       lab.textContent = name; b.appendChild(cv); b.appendChild(lab); b.appendChild(price);
@@ -1963,6 +2011,10 @@ class Game {
     // so it gets a one-line tip to add the game to the home screen, which opens it full screen.
     const play = () => { if (this.input.touchMode) goFullscreen(); this.start(); };
     document.getElementById('playBtn').onclick = play;
+    document.getElementById('dailyBtn').onclick = () => { this.sfx('click'); this.openDaily(true); };
+    document.getElementById('dailyX').onclick = () => this.openDaily(false);
+    document.getElementById('dailyClaim').onclick = () => { this.sfx('click'); this.sendJSON({ t: 'daily' }); };
+    document.getElementById('daily').onclick = e => { if (e.target.id === 'daily') this.openDaily(false); };
     document.getElementById('againBtn').onclick = play;
     const tip = document.getElementById('homeTip');
     let tipOff = false; try { tipOff = localStorage.getItem('spearfish_hometip') === '0'; } catch (e) { /* ignore */ }

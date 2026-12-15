@@ -1,4 +1,4 @@
-# Spearsea.io: Scale & Torpedo (online)
+# Jabfish.io: Scale & Torpedo (online)
 
 Game .io nhiều người chơi: server Node.js chạy toàn bộ luật chơi, trình duyệt chỉ vẽ, phát âm thanh và gửi điều khiển.
 
@@ -37,7 +37,7 @@ Mở nhiều tab hoặc nhiều máy trong cùng mạng (`http://<ip-máy>:3000`
 | `MAX_PLAYERS_PER_ROOM` | `150` | Số kết nối (người chơi) tối đa mỗi phòng; phần còn lại của 500 chỗ là bot |
 | `MAX_ROOMS` | số nhân CPU | Số phòng tối đa (mỗi phòng một luồng); đầy thì người mới bị từ chối và client tự thử lại |
 | `DATA_DIR` | `./data` | Thư mục chứa database `game.db` (nhớ sao lưu thư mục này) |
-| `PUBLIC_URL` | (trống) | Địa chỉ https công khai của game, vd. `https://spearsea.io`. Cần cho đăng nhập và link chia sẻ |
+| `PUBLIC_URL` | (trống) | Địa chỉ https công khai của game, vd. `https://jabfish.io`. Cần cho đăng nhập và link chia sẻ |
 | `FACEBOOK_APP_ID`, `FACEBOOK_APP_SECRET` | (trống = tắt) | Bật nút đăng nhập Facebook |
 | `TIKTOK_CLIENT_KEY`, `TIKTOK_CLIENT_SECRET` | (trống = tắt) | Bật nút đăng nhập TikTok |
 | `ADMIN_TOKEN` | (trống = tắt) | Mật khẩu cho `POST /admin/grant` (tặng sao / loài cá) |
@@ -149,7 +149,7 @@ Trong app, các gói mua ★ bằng tiền thật đang bị tắt: App Store v�
 
 Bất kỳ nơi nào chạy được Node.js lâu dài (VPS, Render, Railway, Fly.io…; **không** dùng được hosting tĩnh hay serverless vì cần WebSocket luôn mở):
 
-1. Đưa code lên, chạy `npm install --omit=dev` rồi `npm start` (hoặc dùng `pm2 start server/index.js --name spearsea`).
+1. Đưa code lên, chạy `npm install --omit=dev` rồi `npm start` (hoặc dùng `pm2 start server/index.js --name jabfish`).
 2. Đặt `PORT` theo yêu cầu của nhà cung cấp.
 3. Nếu dùng HTTPS qua reverse proxy (nginx, Caddy, Cloudflare), proxy phải chuyển tiếp WebSocket ở đường dẫn `/ws`. Client tự dùng `wss://` khi trang mở bằng `https://`.
 

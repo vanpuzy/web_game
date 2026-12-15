@@ -3,14 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-<title>Spearsea.io: Scale & Torpedo</title>
+<title>Jabfish.io: Scale & Torpedo</title>
 <!-- installable: 'Add to Home Screen' opens the game full screen (the only full-screen way on iPhone) -->
 <link rel="manifest" href="/manifest.webmanifest">
 <meta name="theme-color" content="#031426">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black">
-<meta name="apple-mobile-web-app-title" content="Spearsea.io">
+<meta name="apple-mobile-web-app-title" content="Jabfish.io">
 <link rel="apple-touch-icon" href="/icon-180.png">
 <link rel="icon" type="image/png" href="/icon-192.png">
 <meta name="claude:search" content="A top-down .io-style arena game where you play a spear-nosed fish in a glowing ocean. Eat plankton to grow and level up without limit (pick one of four body styles), spear the glowing belly weak spot of rival fish, and tow numbered torpedoes to fire at enemies. Online multiplayer: a Node.js server runs the game and every player shares the same ocean. Features a slither.io-style 14000 px arena with up to 80 fish per room, a whirlpool, coral rocks, a leaderboard, minimap and touch controls.">
@@ -209,6 +209,31 @@
   html body.touch #emoteBar button{height:36px;min-width:36px;font-size:18px;border-radius:10px;background:rgba(3,20,38,.25);border-color:rgba(120,220,255,.25)}
   html body.touch #emoteBar button small{display:none}
   html body.touch #tauntPop{display:none}
+  /* species tiers: the rarer, the brighter the frame and price tag */
+  .stc.tier-common .price{color:#bfe9ff}
+  .stc.tier-rare{border-color:rgba(90,170,255,.55)}.stc.tier-rare .price{color:#7fc3ff}
+  .stc.tier-epic{border-color:rgba(190,110,255,.7);box-shadow:inset 0 0 10px rgba(190,110,255,.25)}.stc.tier-epic .price{color:#d7a6ff}
+  .stc.tier-legendary{border-color:rgba(255,190,60,.85);box-shadow:inset 0 0 12px rgba(255,190,60,.3)}.stc.tier-legendary .price{color:#ffd76a}
+  .stc.tier-mythic{border-color:#ff5fa8;box-shadow:inset 0 0 14px rgba(255,80,160,.4),0 0 10px rgba(255,80,160,.35);animation:mythic 2.4s linear infinite}
+  .stc.tier-mythic .price{color:#ff9bd0}
+  @keyframes mythic{0%,100%{border-color:#ff5fa8}33%{border-color:#ffd76a}66%{border-color:#7fe7ff}}
+  /* daily check-in */
+  #dailyBtn{display:block;margin:6px auto 0;background:rgba(255,215,106,.14);color:#ffe59a;border:1px solid rgba(255,215,106,.35)}
+  #dailyBtn.hidden{display:none}
+  #dailyBtn.ready{background:linear-gradient(180deg,#ffd76a,#ff9f2e);color:#3a1d00;animation:dailyPulse 1.6s ease-in-out infinite}
+  @keyframes dailyPulse{0%,100%{transform:scale(1)}50%{transform:scale(1.06)}}
+  #daily{z-index:30}#daily .panel{width:min(520px,95vw)}
+  #daily h2{margin:0 0 4px;color:#ffd76a}
+  #dailyStreak{color:#cfe6f2;font-size:14px;margin-bottom:12px}
+  #dailyDays{display:grid;grid-template-columns:repeat(7,1fr);gap:6px;margin-bottom:14px}
+  .dd{background:rgba(0,20,40,.55);border:1px solid rgba(120,220,255,.2);border-radius:10px;padding:6px 2px;display:flex;flex-direction:column;align-items:center;gap:2px}
+  .dd small{font-size:10px;color:#9fc3d6}.dd b{font-size:20px;color:#ffd76a}.dd span{font-size:11px;font-weight:800;color:#e8f7ff}
+  .dd.got{opacity:.5}.dd.got b{color:#5dff9a}
+  .dd.now{border-color:#ffd76a;box-shadow:0 0 12px rgba(255,215,106,.5);background:rgba(255,215,106,.12)}
+  .dd.big{border-color:rgba(255,95,168,.6)}
+  #dailyClaim:disabled{opacity:.55;cursor:default}
+  #dailyMsg{min-height:18px;margin-top:8px;font-size:13px}#dailyMsg.good{color:#5dff9a}#dailyMsg.bad{color:#ff8a8a}
+  .dx{position:absolute;top:10px;right:12px;background:none;border:none;color:#9fc3d6;font-size:20px;cursor:pointer}
 </style>
 </head>
 <body>
@@ -217,9 +242,10 @@
 <div id="menu" class="overlay">
   <div class="panel">
     <div id="menuSnd" class="sndBtn" role="button" aria-label="Toggle sound"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="spk" d="M4 9h4l5-4v14l-5-4H4z"/><path class="wave" d="M16 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12"/><path class="cross" d="M16.5 9.5l5 5M21.5 9.5l-5 5"/></svg></div>
-    <h1>Spearsea<span>.io</span></h1>
+    <h1>Jabfish<span>.io</span></h1>
     <div class="sub">Scale &amp; Torpedo</div>
     <div id="starBal"></div>
+    <button class="lbtn hidden" id="dailyBtn">🎁 Daily reward</button>
     <div id="acct"></div>
     <div id="hist" class="hidden"></div>
     <input id="nameInput" maxlength="16" placeholder="Enter your name" autocomplete="off">
@@ -245,6 +271,17 @@
       🚀 Swim over a <b>torpedo</b> with value ≤ your scales to tow it. <b>Right-click / Space</b> fires it.<br>
       💨 <b>Hold left mouse / Shift</b> to boost: it burns your own scales, so eat first. Keep your own belly away from spears.
     </details>
+  </div>
+</div>
+
+<div id="daily" class="overlay hidden">
+  <div class="panel">
+    <button id="dailyX" class="dx" aria-label="Close">✕</button>
+    <h2>🎁 Daily reward</h2>
+    <div id="dailyStreak"></div>
+    <div id="dailyDays"></div>
+    <button class="btn" id="dailyClaim">COLLECT</button>
+    <div id="dailyMsg"></div>
   </div>
 </div>
 

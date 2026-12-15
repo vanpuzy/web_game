@@ -1,4 +1,4 @@
-// Spearsea.io game server: serves the client (public/) and routes players to game rooms.
+// Jabfish.io game server: serves the client (public/) and routes players to game rooms.
 // Every room runs in its own worker thread (server/room.js), so a machine with N cores can run ~N busy rooms;
 // this main thread only owns the HTTP / WebSocket sockets and forwards bytes.
 //   npm install && npm start          ->  http://localhost:3000
@@ -16,6 +16,7 @@ import crypto from 'node:crypto';
 import { WebSocketServer } from 'ws';
 import { STYLES, SPECIES_PRICE, starsForRun, sanitizeName, VIP_STAR_BONUS } from '../public/shared.js';
 import * as accounts from './accounts.js';
+import * as metrics from './metrics.js';
 import * as social from './social.js';
 import * as payments from './payments.js';
 
@@ -43,6 +44,7 @@ const server = http.createServer((req, res) => {
   }
   if (url.pathname === '/favicon.ico') { res.writeHead(204); res.end(); return; }
   if (url.pathname === '/admin/grant') { adminGrant(req, res); return; }
+  if (url.pathname === '/admin/stats') { adminStats(req, res, url); return; }
   const cb = url.pathname.match(/^\/auth\/(facebook|tiktok)\/callback$/);
   if (cb) { social.handleCallback(cb[1], url, res, accounts); return; }
   const sh = url.pathname.match(/^\/s\/([A-Za-z0-9_-]{4,20})$/);
@@ -85,26 +87,36 @@ function adminGrant(req, res) {
     reply(200, { ok: true, id: a.id, stars: a.stars, owned: [...a.owned].map(i => STYLES[i]) });
   });
 }
+/* ---------------- admin: player metrics (retention, play time, paying rate), see metrics.js ----------------
+   open http://<server>/admin/stats?key=<ADMIN_TOKEN> in a browser (add &format=json for JSON)      */
+function adminStats(req, res, url) {
+  const key = url.searchParams.get('key') || String(req.headers.authorization || '').replace(/^Bearer /, '');
+  const ok = ADMIN_TOKEN && key.length === ADMIN_TOKEN.length && crypto.timingSafeEqual(Buffer.from(key), Buffer.from(ADMIN_TOKEN));
+  if (!ok) { res.writeHead(ADMIN_TOKEN ? 401 : 404, { 'content-type': 'text/plain' }); res.end(ADMIN_TOKEN ? 'unauthorized' : 'not found'); return; }
+  const r = metrics.report(Math.max(1, Math.min(120, +url.searchParams.get('days') || 30)));
+  if (url.searchParams.get('format') === 'json') { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(r)); return; }
+  res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }); res.end(metrics.reportHTML(r));
+}
 /* ---------------- share page: /s/<rid> shows one run, with Open Graph tags for Facebook / Messenger / Zalo previews ---------------- */
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 function sharePage(rid, req, res) {
   const r = accounts.getRun(rid);
   if (!r) { res.writeHead(302, { location: '/' }); res.end(); return; }
   const who = r.name || r.acct_name || 'A Spearfish', mins = Math.floor(r.secs / 60), secs = r.secs % 60;
-  const title = `${who} reached ${r.peak} scales in Spearsea.io`;
+  const title = `${who} reached ${r.peak} scales in Jabfish.io`;
   const desc = `${STYLES[r.style] || 'Fish'} · ${r.kills} fish eliminated · survived ${mins}m ${secs}s. Can you beat it?`;
   const base = process.env.PUBLIC_URL ? process.env.PUBLIC_URL.replace(/\/+$/, '') : `http://${req.headers.host}`;
   res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=300' });
   res.end(`<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(title)}</title>
-<meta property="og:type" content="website"><meta property="og:site_name" content="Spearsea.io">
+<meta property="og:type" content="website"><meta property="og:site_name" content="Jabfish.io">
 <meta property="og:title" content="${esc(title)}"><meta property="og:description" content="${esc(desc)}">
 <meta property="og:url" content="${esc(base + '/s/' + rid)}"><meta name="twitter:card" content="summary">
 <style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#021422;color:#e8f7ff;font-family:"Segoe UI",system-ui,sans-serif;text-align:center}
 .c{padding:32px 28px;border-radius:22px;background:linear-gradient(160deg,#0a3250,#041428);border:1px solid rgba(120,220,255,.25);max-width:420px}
 h1{margin:0 0 4px;font-size:30px;color:#5fd6ff}.n{font-size:56px;font-weight:900;color:#ffd76a;margin:10px 0 0}.l{color:#9fc3d6;font-size:13px;letter-spacing:2px;text-transform:uppercase}
 p{color:#cfe6f2}a{display:inline-block;margin-top:14px;padding:14px 30px;border-radius:14px;background:linear-gradient(180deg,#8cf5ff,#29c4ff);color:#03223a;font-weight:900;font-size:20px;text-decoration:none}</style>
-</head><body><div class="c"><h1>Spearsea.io</h1><p>${esc(who)}</p><div class="n">${r.peak}</div><div class="l">peak scales</div>
+</head><body><div class="c"><h1>Jabfish.io</h1><p>${esc(who)}</p><div class="n">${r.peak}</div><div class="l">peak scales</div>
 <p>${esc(desc)}</p><a href="/">PLAY NOW</a></div></body></html>`);
 }
 
@@ -117,6 +129,7 @@ function pushProfile(a, extra) {
 /* ---------------- rooms (one worker thread each) ---------------- */
 const rooms = [];
 const clients = new Map();          // cid -> { id, ws, room, acct, slow, bytes, msgs, msgWindow }
+const lastDid = new Map();          // cid -> device id for metrics, kept as long as lastAcct
 const lastAcct = new Map();         // cid -> account, kept a little after a socket closes (its final award arrives later)
 let roomSeq = 0, clientSeq = 0;
 // invite code of a room, e.g. "K7QM2": short, no look-alike characters
@@ -147,6 +160,7 @@ function openRoom() {
       while (a.merged) a = a.merged;
       const { stars: n, bonus } = accounts.rewardRun(a, starsForRun(m), VIP_STAR_BONUS);
       const rid = accounts.recordRun(a, { ...m, stars: n });
+      metrics.run(lastDid.get(m.cid), a.id, m.secs);
       pushProfile(a, { gained: n, vipBonus: bonus, rid });
     }
   });
@@ -203,6 +217,8 @@ wss.on('connection', (ws, req) => {
     if (m.t === 'hello') {
       if (c.acct) return;
       c.acct = accounts.getOrCreate(m.token); lastAcct.set(c.id, c.acct);
+      c.did = metrics.cleanDid(m.did, c.acct.id); c.t0 = Date.now(); lastDid.set(c.id, c.did);
+      metrics.session(c.did, c.acct.saved ? c.acct.id : null);
       // testing only: DEV_STARS=100000 tops every account up to that many ★ when it connects
       if (DEV_STARS > 0 && c.acct.stars < DEV_STARS) accounts.grant(c.acct, { stars: DEV_STARS - c.acct.stars });
       ws.send(JSON.stringify({ ...accounts.profile(c.acct), providers: social.enabledProviders(), pay: payments.provider() }));
@@ -231,6 +247,12 @@ wss.on('connection', (ws, req) => {
       if (!err) pushProfile(c.acct);
       return;
     }
+    if (m.t === 'daily') {      // daily check-in
+      const r = accounts.claimDaily(c.acct);
+      ws.send(JSON.stringify({ t: 'dailyRes', ok: !r.err, ...r }));
+      if (!r.err) pushProfile(c.acct);
+      return;
+    }
     if (m.t === 'checkout') {    // real money -> ★
       const acct = c.acct;
       payments.checkout(accounts, acct, m.pack, c.origin).then(r => { if (ws.readyState === 1) ws.send(JSON.stringify({ t: 'checkoutRes', pack: m.pack, ...r })); });
@@ -246,7 +268,8 @@ wss.on('connection', (ws, req) => {
   });
   ws.on('close', () => {
     clients.delete(c.id);
-    setTimeout(() => lastAcct.delete(c.id), 15000);
+    if (c.did) metrics.online(c.did, c.acct && c.acct.saved ? c.acct.id : null, (Date.now() - c.t0) / 1000);
+    setTimeout(() => { lastAcct.delete(c.id); lastDid.delete(c.id); }, 15000);
     if (room.clients.delete(c.id) && !room.closing) room.worker.postMessage(['leave', c.id]);
     if (!room.clients.size) room.emptySince = performance.now();
   });
@@ -254,9 +277,17 @@ wss.on('connection', (ws, req) => {
 });
 
 /* ---------------- housekeeping ---------------- */
-let logT = performance.now();
+let logT = performance.now(), pruneT = performance.now();
 setInterval(() => {
   const now = performance.now();
+  // every 5 min: forget accounts nobody is connected with (see accounts.pruneCache)
+  if (now - pruneT > 5 * 60 * 1000) {
+    pruneT = now;
+    const inUse = new Set();
+    for (const c of clients.values()) if (c.acct) inUse.add(c.acct);
+    for (const a of lastAcct.values()) inUse.add(a);
+    accounts.pruneCache(inUse);
+  }
   // close extra rooms that have been empty for a minute (always keep one warm)
   for (const r of [...rooms]) if (rooms.length > 1 && !r.clients.size && now - r.emptySince > 60000) { console.log(`room ${r.id} closed`); closeRoom(r); }
   if (now - logT > LOG_EVERY * 1000) {
@@ -264,8 +295,11 @@ setInterval(() => {
     for (const r of rooms) {
       const s = r.stats, kb = r.bytes / 1024 / secs; r.bytes = 0;
       console.log(`room ${r.id}: ${r.clients.size} clients, ${s.players ?? 0} playing, ${s.fish ?? 0} fish, ${s.items ?? 0} items | ` +
-        `sim ${s.sim ?? 0} ms/tick, send ${s.send ?? 0} ms/tick | out ${kb.toFixed(1)} KB/s`);
+        `sim ${s.sim ?? 0} ms/tick, send ${s.send ?? 0} ms/tick | out ${kb.toFixed(1)} KB/s | heap ${s.heap ?? '?'} MB`);
     }
+    const mu = process.memoryUsage();   // whole process (all rooms) + the main thread's own heap: watch these for slow growth
+    console.log(`memory: rss ${(mu.rss / 1048576).toFixed(0)} MB, main heap ${(mu.heapUsed / 1048576).toFixed(0)} MB, ` +
+      `buffers ${(mu.arrayBuffers / 1048576).toFixed(0)} MB, cached accounts ${accounts.cacheSize()}, sockets ${clients.size}`);
   }
 }, 1000);
 
@@ -274,4 +308,4 @@ for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { accounts.flush(
 process.on('exit', () => accounts.flush());
 
 openRoom();
-server.listen(PORT, () => console.log(`Spearsea.io server on http://localhost:${PORT}  (ws path /ws, up to ${MAX_ROOMS} rooms x ${MAX_PLAYERS_PER_ROOM} players)`));
+server.listen(PORT, () => console.log(`Jabfish.io server on http://localhost:${PORT}  (ws path /ws, up to ${MAX_ROOMS} rooms x ${MAX_PLAYERS_PER_ROOM} players)`));

@@ -43,7 +43,7 @@ export async function checkout(accounts, acct, packId, origin) {
       'line_items[0][quantity]': '1',
       'line_items[0][price_data][currency]': 'usd',
       'line_items[0][price_data][unit_amount]': String(Math.round(o.pack.usd * 100)),
-      'line_items[0][price_data][product_data][name]': `Spearsea.io · ${o.pack.name} (${o.pack.stars.toLocaleString('en-US')} ★)`,
+      'line_items[0][price_data][product_data][name]': `Jabfish.io · ${o.pack.name} (${o.pack.stars.toLocaleString('en-US')} ★)`,
     });
     const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 15000);
     const r = await fetch('https://api.stripe.com/v1/checkout/sessions', {

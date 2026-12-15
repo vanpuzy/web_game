@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import {
   STYLES, SPECIES_PRICE, FREE_SPECIES, COS, COS_SLOTS, FREE_COSMETICS, PREMIUM_PRICE, VIP_DAYS, STAR_PACKS,
-  monthIndex, vipItemFor, seasonNumber, seasonEnds, seasonReward, SEASON_TIERS, SEASON_XP_PER_TIER,
+  monthIndex, vipItemFor, seasonNumber, seasonEnds, seasonReward, SEASON_TIERS, SEASON_XP_PER_TIER, DAILY_REWARDS, dayIndex, DAY_TZ_H,
 } from '../public/shared.js';
 
 const DATA_DIR = process.env.DATA_DIR || path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'data');
@@ -83,9 +83,10 @@ function readExtra(a, json) {
   a.load = {}; for (const k of COS_SLOTS) if (x.load && COS[x.load[k]] && a.cos.has(x.load[k])) a.load[k] = x.load[k];
   a.noAds = !!x.noAds; a.vipUntil = x.vipUntil || 0; a.vipClaimed = x.vipClaimed || 0; a.starter = !!x.starter;
   a.season = x.season && x.season.m ? x.season : null;
+  a.daily = x.daily && Number.isInteger(x.daily.d) ? x.daily : { d: -1, n: 0 };   // last check-in day + streak length
 }
 const writeExtra = a => JSON.stringify({ cos: [...a.cos].filter(id => !FREE_COSMETICS.includes(id)), load: a.load, noAds: a.noAds,
-  vipUntil: a.vipUntil, vipClaimed: a.vipClaimed, starter: a.starter, season: a.season });
+  vipUntil: a.vipUntil, vipClaimed: a.vipClaimed, starter: a.starter, season: a.season, daily: a.daily });
 function worthSaving(a) { return a.saved || a.stars > 0 || a.earned > 0 || a.owned.size > FREE_SPECIES.length || a.fb || a.tt || a.cos.size > FREE_COSMETICS.length; }
 function save(a) {
   if (!worthSaving(a)) return;
@@ -121,6 +122,16 @@ export function getOrCreate(token) {
   cache.set(a.token, a);
   return a;
 }
+// The cache used to keep every account seen since the server started, guests included (every new visitor),
+// so memory grew for as long as the server ran. Drop accounts no socket uses that weren't seen for a while:
+// saved ones are already in the database (every change is written right away), unsaved guests own nothing.
+const CACHE_IDLE_MS = 30 * 60 * 1000;
+export function pruneCache(inUse) {
+  const old = Date.now() - CACHE_IDLE_MS; let n = 0;
+  for (const [token, a] of cache) if (!inUse.has(a) && a.seen < old) { cache.delete(token); n++; }
+  return n;
+}
+export const cacheSize = () => cache.size;
 export function findById(id) {
   id = String(id || '').toUpperCase();
   for (const a of cache.values()) if (a.id === id) return a;
@@ -136,7 +147,7 @@ export function profile(a) {
     games: st.games, kills: st.kills,
     runs: a.saved ? q.recent.all(a.id).map(r => ({ rid: r.rid, at: r.at, style: r.style, peak: r.peak, kills: r.kills, secs: r.secs, stars: r.stars, how: r.how, by: r.by_name })) : [],
     cos: [...a.cos], load: a.load, noAds: a.noAds || vipActive(a), vipUntil: a.vipUntil, vipGift: vipGift(a), starter: a.starter,
-    season: seasonState(a), now: Date.now(),
+    season: seasonState(a), daily: dailyState(a), now: Date.now(),
   };
 }
 
@@ -195,6 +206,7 @@ export function linkIdentity(a, provider, ext, displayName) {
       for (const c of a.cos) owner.cos.add(c);
       owner.noAds = owner.noAds || a.noAds; owner.starter = owner.starter || a.starter;
       owner.vipUntil = Math.max(owner.vipUntil, a.vipUntil);
+      if (a.daily && a.daily.d > owner.daily.d) owner.daily = a.daily;
       if (a.season && (!owner.season || owner.season.m < a.season.m)) owner.season = a.season;
       else if (a.season && owner.season.m === a.season.m) { owner.season.xp += a.season.xp; owner.season.prem = owner.season.prem || a.season.prem; }
       if (a.saved) { q.moveRuns.run(owner.id, a.id); q.del.run(a.id); }
@@ -210,6 +222,24 @@ export function linkIdentity(a, provider, ext, displayName) {
   if (!a.name && displayName) a.name = displayName;
   a.saved = true; save(a);
   return a;
+}
+
+/* ---------------- daily check-in: ★ every day, more for a longer streak (DAILY_REWARDS, 7-day loop) ---------------- */
+export function dailyState(a) {
+  const today = dayIndex(), d = a.daily || { d: -1, n: 0 };
+  const done = d.d === today, alive = done || d.d === today - 1;       // streak still going?
+  const streak = alive ? d.n : 0;
+  const slot = done ? (streak - 1) % DAILY_REWARDS.length : streak % DAILY_REWARDS.length;   // 0..6: today's day in the loop
+  return { done, streak, slot, rewards: DAILY_REWARDS, next: (today + 1) * 86400000 - DAY_TZ_H * 3600000 };   // when tomorrow's check-in opens
+}
+// returns { err } or { stars, slot }
+export function claimDaily(a) {
+  if (!a) return { err: 'no-account' };
+  const st = dailyState(a); if (st.done) return { err: 'claimed' };
+  const stars = DAILY_REWARDS[st.slot];
+  a.daily = { d: dayIndex(), n: st.streak + 1 };
+  a.stars += stars; a.earned += stars; a.saved = true; save(a);
+  return { stars, slot: st.slot };
 }
 
 /* ---------------- store: cosmetics, VIP, season pass (all paid with ★) ---------------- */
