@@ -738,15 +738,19 @@ const STREAKS = {
 };
 // species (by style index) whose own fins replace the default fin on that side
 // body flex: the spine stays straight in front of SPINE_PIVOT (× R) and curves behind it, up to the tail root
-const BEND_MAX = 0.55, SPINE_PIVOT = 0.25, SPINE_LEN = 1.6, BODY_STRIPS = 12;
+const BEND_MAX = 0.6, SPINE_PIVOT = 0.8, SPINE_LEN = 2.1, BODY_STRIPS = 12;   // flex starts just behind the eye
 // swim wave: phase lag head → tail (rad over the flexible part), so the undulation visibly travels down the body
-const WAVE_K = 2.4;
+// the swim wave only bends the rear half (from WAVE_PIVOT × R back): a real fish's front half stays almost still and
+// the push comes from the tail stalk + tail fin. Turns still curl the whole body from just behind the eye (SPINE_PIVOT).
+const WAVE_K = 2.8, WAVE_PIVOT = 0.1, WAVE_LEN = 1.4;
 // sideways offset of the spine at local x (fish frame, x forward): turn bend + a swim wave running head → tail
 // whose amplitude grows toward the tail (like a real fish) and with how hard the fish is swimming (f.swimAmp)
-function spineY(f, x) {
-  const R = f.R, u = clamp((SPINE_PIVOT * R - x) / (SPINE_LEN * R), 0, 1.15), amp = f.swimAmp ?? 1;
-  return R * (u * u * (f.bend || 0) + amp * (0.035 * u + 0.085 * u * u) * Math.sin(f.swim + 0.4 - WAVE_K * u));
+function swimWave(f, x) {   // the swim-wave part alone; reaches past the body so the tail fin can ride the same wave
+  const R = f.R, w = clamp((WAVE_PIVOT * R - x) / (WAVE_LEN * R), 0, 1.7);
+  return R * (f.swimAmp ?? 1) * 0.08 * w * w * Math.sin(f.swim + 0.4 - WAVE_K * w);
 }
+const bendY = (f, x) => { const u = clamp((SPINE_PIVOT * f.R - x) / (SPINE_LEN * f.R), 0, 1.15); return f.R * u * u * (f.bend || 0); };
+function spineY(f, x) { return bendY(f, x) + swimWave(f, x); }
 const OWN_FIN_TOP = new Set([1, 6, 10, 12, 18, 19, 20]), OWN_FIN_BOTTOM = new Set([6, 12, 19, 20]);
 const escHTML = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
@@ -1230,7 +1234,8 @@ class Game {
       f.bendV = (f.bendV || 0) + ((target - (f.bend || 0)) * 70 - (f.bendV || 0) * 11) * h;
       f.bend = clamp((f.bend || 0) + f.bendV * h, -BEND_MAX * 1.15, BEND_MAX * 1.15);
       // beat harder when swimming fast or turning, gentler when drifting
-      const ampT = clamp(0.45 + 0.6 * f.lastSpeed / BASE_SPEED, 0.45, 1.25) + Math.min(0.35, Math.abs(turn) * 0.08) + (f.dashing ? 0.2 : 0);
+      // in a tight turn the fish mostly glides on its C-curl, so the swim wave fades while the body is bent
+      const ampT = (clamp(0.4 + 0.6 * f.lastSpeed / BASE_SPEED, 0.4, 1.2) + (f.dashing ? 0.2 : 0)) * (1 - 0.6 * Math.min(1, Math.abs(f.bend) / BEND_MAX));
       f.swimAmp = lerp(f.swimAmp ?? 1, ampT, Math.min(1, dt * 4));
     }
     f.boostGlow = lerp(f.boostGlow, f.dashing ? 1 : 0, Math.min(1, dt * (f.dashing ? 8 : 2.5)));   // quick in, slow fade out (matches the server-side boost fade)
@@ -2641,12 +2646,15 @@ class Game {
     ctx.translate(f.x, f.y); ctx.rotate(f.angle);
     if (f.iframes > 0 && Math.floor(time * 18) % 2 === 0) ctx.globalAlpha = 0.4;
     const amp = f.swimAmp ?? 1;
-    // tail fin lags the body wave at the tail root, so it whips through each stroke instead of swinging rigidly
-    const wag = Math.sin(f.swim + 0.4 - WAVE_K * 0.9 - 0.9) * (0.2 + f.boostGlow * 0.14) * amp;
+    // tail fin angle = the body's swim wave carried on through the fin (chord from fin root to fin tip), boosted because
+    // the fin is more flexible than the body, plus a small trailing flex. Being the same wave, fin and body never kink apart.
+    const wv = (x0, x1) => Math.atan2(swimWave(f, x0) - swimWave(f, x1), x0 - x1);
+    const wag = wv(-1.2 * R, -2.05 * R) * (1.7 + f.boostGlow * 0.5) + Math.sin(f.swim + 0.4 - WAVE_K * 1.3 - 0.5) * 0.06 * amp;
+    const bendA = Math.atan2(bendY(f, -1.2 * R) - bendY(f, -1.25 * R), 0.05 * R);   // tail-root tangent of the turn curl
     // turning: the body curls into a C toward the inside of the turn (spineY), while the tail fin flicks the other way,
     // out of the turn, harder while the bend is still growing (the push that swings the fish round)
     const tailKick = clamp(1.2 * (f.bend || 0) + 0.05 * (f.bendV || 0), -0.9, 0.9);
-    ctx.rotate(-0.035 * amp * Math.sin(f.swim + 0.4));   // head recoil: the head yaws a little against each tail stroke
+    ctx.rotate(-0.025 * amp * Math.sin(f.swim + 0.4));   // head recoil: the head yaws a little against each tail stroke
     if (f.boostGlow > 0.02) ctx.scale(1 + 0.06 * f.boostGlow, 1 - 0.06 * f.boostGlow);   // streamlined stretch
     // palettes per tier
     let body, back, fin, belly;
@@ -2669,9 +2677,9 @@ class Game {
       ctx.globalAlpha = prev; ctx.globalCompositeOperation = 'source-over';
     }
     // spine: offset + tangent angle at local x (the body bends into turns and ripples with the swim beat)
-    const sp = x => spineY(f, x), spA = x => Math.atan2(sp(x) - sp(x - 0.05 * R), 0.05 * R);
+    const sp = x => spineY(f, x);
     // tail
-    ctx.save(); ctx.translate(-1.2 * R, sp(-1.2 * R)); ctx.rotate(wag + tailKick + spA(-1.2 * R));
+    ctx.save(); ctx.translate(-1.2 * R, sp(-1.2 * R)); ctx.rotate(wag + tailKick + bendA);
     ctx.fillStyle = fin;
     ctx.beginPath();
     const tail = TAILS[tier];
