@@ -883,7 +883,11 @@ class Game {
       // our death: while it is held back, slide the picture from "your time line" (predicted you, extrapolated
       // neighbours) back to the server's own past view, so it shows the spear point really in the belly
       case 'died': if (this.state === 'playing') this._dieT0 = performance.now() / 1000; setTimeout(() => { this._dieT0 = 0; this.onDied(m); }, INTERP * 1000); break;
-      case 'pong': this.ping = Math.round(performance.now() - m.c); break;
+      case 'pong': {   // median of the last 5 readings: one slow frame on the phone doesn't show up as a ping spike
+        const pg = this._pings || (this._pings = []); pg.push(performance.now() - m.c); if (pg.length > 5) pg.shift();
+        this.ping = Math.round([...pg].sort((x, y) => x - y)[pg.length >> 1]);
+        break;
+      }
       case 'profile':
         try { localStorage.setItem('spearfish_token', m.token); } catch (e) { /* ignore */ }
         this.profile = {

@@ -371,9 +371,11 @@ setInterval(() => {
   const now = performance.now();
   acc += (now - last) / 1000 / SLOW; last = now;
   let n = 0;
-  while (acc >= STEP && n < 4) { acc -= STEP; n++; room.step(); }
+  // flush after every step: when the room catches up on 2-4 steps, the first snapshot leaves right away
+  // instead of waiting for the whole batch (fewer bunched / late snapshots on the client)
+  while (acc >= STEP && n < 4) { acc -= STEP; n++; room.step(); flush(); }
   if (n === 4 && acc > STEP) acc = 0;              // overloaded: drop time rather than spiral
-  flush();
+  flush();                                         // replies sent between steps (joined, pong...)
   if (now - statT > 1000) { statT = now; parentPort.postMessage(room.stats()); }
 }, 4);
 parentPort.postMessage(room.stats());
