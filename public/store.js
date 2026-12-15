@@ -1,4 +1,4 @@
-// Spearfish.io store: get ★ (real money), premium (no ads, VIP, season pass), cosmetics, season pass track.
+// Spearsea.io store: get ★ (real money), premium (no ads, VIP, season pass), cosmetics, season pass track.
 // Everything except star packs is paid with ★; the server checks and applies every purchase.
 import {
   STAR_PACKS, PREMIUM_PRICE, VIP_DAYS, VIP_STAR_BONUS, COSMETICS, COS, COS_SLOT_NAME, SEASON_TIERS, SEASON_XP_PER_TIER,

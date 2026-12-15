@@ -3,14 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-<title>Spearfish.io: Scale & Torpedo</title>
+<title>Spearsea.io: Scale & Torpedo</title>
 <!-- installable: 'Add to Home Screen' opens the game full screen (the only full-screen way on iPhone) -->
 <link rel="manifest" href="/manifest.webmanifest">
 <meta name="theme-color" content="#031426">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black">
-<meta name="apple-mobile-web-app-title" content="Spearfish.io">
+<meta name="apple-mobile-web-app-title" content="Spearsea.io">
 <link rel="apple-touch-icon" href="/icon-180.png">
 <link rel="icon" type="image/png" href="/icon-192.png">
 <meta name="claude:search" content="A top-down .io-style arena game where you play a spear-nosed fish in a glowing ocean. Eat plankton to grow and level up without limit (pick one of four body styles), spear the glowing belly weak spot of rival fish, and tow numbered torpedoes to fire at enemies. Online multiplayer: a Node.js server runs the game and every player shares the same ocean. Features a slither.io-style 14000 px arena with up to 80 fish per room, a whirlpool, coral rocks, a leaderboard, minimap and touch controls.">
@@ -41,6 +41,11 @@
   .btn.alt{margin-top:10px;font-size:14px;padding:10px;background:rgba(120,220,255,.12);color:#bfefff;box-shadow:none;border:1px solid rgba(120,220,255,.25)}
   .tips{margin-top:16px;font-size:12.5px;line-height:1.65;color:#9fcbe0;text-align:left}
   .tips b{color:#ffd28a}
+  #hands{display:none;align-items:center;justify-content:center;gap:6px;margin:0 0 12px;font-size:12px;color:#9fc3d6;font-weight:700}
+  body.touch #hands{display:flex}
+  @media (pointer:coarse){#hands{display:flex}}
+  #hands button{flex:1;max-width:180px;padding:8px 6px;border-radius:10px;border:1px solid rgba(120,220,255,.25);background:rgba(120,220,255,.08);color:#bfefff;font-weight:800;font-size:12.5px;cursor:pointer}
+  #hands button.sel{background:rgba(120,220,255,.3);color:#fff;border-color:#bff6ff;box-shadow:0 0 10px rgba(120,230,255,.3)}
   details.tips{margin-top:12px}
   .tips summary{cursor:pointer;list-style:none;text-align:center;font-weight:700;font-size:13px;color:#bfefff;padding:7px;border-radius:10px;background:rgba(120,220,255,.08);border:1px solid rgba(120,220,255,.2)}
   .tips summary::-webkit-details-marker{display:none}
@@ -201,7 +206,7 @@
 <div id="menu" class="overlay">
   <div class="panel">
     <div id="menuSnd" class="sndBtn" role="button" aria-label="Toggle sound"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="spk" d="M4 9h4l5-4v14l-5-4H4z"/><path class="wave" d="M16 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12"/><path class="cross" d="M16.5 9.5l5 5M21.5 9.5l-5 5"/></svg></div>
-    <h1>Spearfish<span>.io</span></h1>
+    <h1>Spearsea<span>.io</span></h1>
     <div class="sub">Scale &amp; Torpedo</div>
     <div id="starBal"></div>
     <div id="acct"></div>
@@ -211,6 +216,7 @@
     <div class="stlabel">Choose your fish</div>
     <div class="styles" id="styles"></div>
     <div id="shopMsg"></div>
+    <div id="hands"><span>📱 Controls</span><button data-h="2" class="sel">✌️ Two hands</button><button data-h="1">☝️ One hand · auto-fire</button></div>
     <button class="btn" id="playBtn">PLAY</button>
     <div id="homeTip" class="hidden">📲 Full screen: tap <b>Share</b> <span class="shr">⎋</span> then <b>Add to Home Screen</b>, and open the game from its icon. <button id="homeTipX" aria-label="Close">✕</button></div>
     <div class="invrow">

@@ -1,4 +1,4 @@
-// Spearfish.io cosmetics: how each store item looks. Cosmetic only: none of this changes the game.
+// Spearsea.io cosmetics: how each store item looks. Cosmetic only: none of this changes the game.
 // Everything is drawn in the fish's local frame (x = forward, nose at +x, R = body radius).
 import { TAU, rand } from './shared.js';
 

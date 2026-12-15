@@ -1,4 +1,4 @@
-// Films Spearfish.io trailers from a DEMO=1 server: vertical 1080x1920, logo + captions + "play" call to action.
+// Films Spearsea.io trailers from a DEMO=1 server: vertical 1080x1920, logo + captions + "play" call to action.
 // usage: node film.js <scene> [outDir]     scenes: t1 t2 t3 v1 v2 v3
 const puppeteer = require('puppeteer-core');
 const fs = require('fs'), path = require('path'), { execFileSync } = require('child_process');
@@ -6,7 +6,7 @@ const K = 4;                                  // slow-motion factor: server SLOW
 const sleep = ms => new Promise(r => setTimeout(r, ms * K));   // all waits are in game time
 const SCENE = process.argv[2] || 'v1', OUT = process.argv[3] || path.join(__dirname, 'videos');
 const URL = 'http://localhost:3123/?promo';
-const SITE = 'spearfish.io';
+const SITE = 'spearsea.io';
 
 // ---------- in-page recorder: game canvas + logo + captions + call to action ----------
 function installRecorder(SITE) {
@@ -15,12 +15,12 @@ function installRecorder(SITE) {
   const logo = (g, cx, cy, size, a = 1) => {
     g.save(); g.globalAlpha = a; g.textAlign = 'center'; g.textBaseline = 'middle';
     g.font = `900 ${size}px "Segoe UI",sans-serif`;
-    const w1 = g.measureText('Spearfish').width, w2 = g.measureText('.io').width, x0 = cx - (w1 + w2) / 2;
+    const w1 = g.measureText('Spearsea').width, w2 = g.measureText('.io').width, x0 = cx - (w1 + w2) / 2;
     g.shadowColor = 'rgba(0,200,255,0.8)'; g.shadowBlur = size * 0.35;
     g.lineWidth = size * 0.12; g.strokeStyle = 'rgba(0,15,35,0.9)'; g.textAlign = 'left';
-    g.strokeText('Spearfish', x0, cy); g.strokeText('.io', x0 + w1, cy);
+    g.strokeText('Spearsea', x0, cy); g.strokeText('.io', x0 + w1, cy);
     const gr = g.createLinearGradient(0, cy - size / 2, 0, cy + size / 2); gr.addColorStop(0, '#ffffff'); gr.addColorStop(1, '#bdf4ff');
-    g.fillStyle = gr; g.fillText('Spearfish', x0, cy); g.fillStyle = '#4fe3ff'; g.fillText('.io', x0 + w1, cy);
+    g.fillStyle = gr; g.fillText('Spearsea', x0, cy); g.fillStyle = '#4fe3ff'; g.fillText('.io', x0 + w1, cy);
     // a little spear under the word
     g.shadowBlur = 0; g.strokeStyle = '#ffd35c'; g.lineWidth = size * 0.07; g.lineCap = 'round';
     g.beginPath(); g.moveTo(x0 + size * 0.1, cy + size * 0.62); g.lineTo(x0 + w1 + w2 - size * 0.25, cy + size * 0.62); g.stroke();

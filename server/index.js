@@ -1,4 +1,4 @@
-// Spearfish.io game server: serves the client (public/) and routes players to game rooms.
+// Spearsea.io game server: serves the client (public/) and routes players to game rooms.
 // Every room runs in its own worker thread (server/room.js), so a machine with N cores can run ~N busy rooms;
 // this main thread only owns the HTTP / WebSocket sockets and forwards bytes.
 //   npm install && npm start          ->  http://localhost:3000
@@ -91,20 +91,20 @@ function sharePage(rid, req, res) {
   const r = accounts.getRun(rid);
   if (!r) { res.writeHead(302, { location: '/' }); res.end(); return; }
   const who = r.name || r.acct_name || 'A Spearfish', mins = Math.floor(r.secs / 60), secs = r.secs % 60;
-  const title = `${who} reached ${r.peak} scales in Spearfish.io`;
+  const title = `${who} reached ${r.peak} scales in Spearsea.io`;
   const desc = `${STYLES[r.style] || 'Fish'} · ${r.kills} fish eliminated · survived ${mins}m ${secs}s. Can you beat it?`;
   const base = process.env.PUBLIC_URL ? process.env.PUBLIC_URL.replace(/\/+$/, '') : `http://${req.headers.host}`;
   res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=300' });
   res.end(`<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(title)}</title>
-<meta property="og:type" content="website"><meta property="og:site_name" content="Spearfish.io">
+<meta property="og:type" content="website"><meta property="og:site_name" content="Spearsea.io">
 <meta property="og:title" content="${esc(title)}"><meta property="og:description" content="${esc(desc)}">
 <meta property="og:url" content="${esc(base + '/s/' + rid)}"><meta name="twitter:card" content="summary">
 <style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#021422;color:#e8f7ff;font-family:"Segoe UI",system-ui,sans-serif;text-align:center}
 .c{padding:32px 28px;border-radius:22px;background:linear-gradient(160deg,#0a3250,#041428);border:1px solid rgba(120,220,255,.25);max-width:420px}
 h1{margin:0 0 4px;font-size:30px;color:#5fd6ff}.n{font-size:56px;font-weight:900;color:#ffd76a;margin:10px 0 0}.l{color:#9fc3d6;font-size:13px;letter-spacing:2px;text-transform:uppercase}
 p{color:#cfe6f2}a{display:inline-block;margin-top:14px;padding:14px 30px;border-radius:14px;background:linear-gradient(180deg,#8cf5ff,#29c4ff);color:#03223a;font-weight:900;font-size:20px;text-decoration:none}</style>
-</head><body><div class="c"><h1>Spearfish.io</h1><p>${esc(who)}</p><div class="n">${r.peak}</div><div class="l">peak scales</div>
+</head><body><div class="c"><h1>Spearsea.io</h1><p>${esc(who)}</p><div class="n">${r.peak}</div><div class="l">peak scales</div>
 <p>${esc(desc)}</p><a href="/">PLAY NOW</a></div></body></html>`);
 }
 
@@ -274,4 +274,4 @@ for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { accounts.flush(
 process.on('exit', () => accounts.flush());
 
 openRoom();
-server.listen(PORT, () => console.log(`Spearfish.io server on http://localhost:${PORT}  (ws path /ws, up to ${MAX_ROOMS} rooms x ${MAX_PLAYERS_PER_ROOM} players)`));
+server.listen(PORT, () => console.log(`Spearsea.io server on http://localhost:${PORT}  (ws path /ws, up to ${MAX_ROOMS} rooms x ${MAX_PLAYERS_PER_ROOM} players)`));

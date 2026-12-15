@@ -1,4 +1,4 @@
-// Spearfish.io browser client: renders the server's world, sends controls, plays sounds. No game rules here.
+// Spearsea.io browser client: renders the server's world, sends controls, plays sounds. No game rules here.
 
 import * as SH from './shared.js';
 import { drawHat, hatPlace, spearLook, nameColor, trailParticle, killBurst, drawShapeParticle } from './cosmetics.js';
@@ -214,6 +214,9 @@ class Input {
     this.g = game;
     this.mx = innerWidth / 2; this.my = innerHeight / 2;
     this.dashKey = false; this.dashMouse = false; this.dashTouch = false; this.firePressed = false;
+    // touch layout: two hands (stick left, BOOST / FIRE right) or one hand (a stick wherever the thumb lands,
+    // push past its ring to boost, torpedoes fire on their own)
+    try { this.oneHand = localStorage.getItem('spearfish_hands') === '1'; } catch (e) { this.oneHand = false; }
     // start in touch mode only when the primary pointer is a finger; switch live on whichever device is used
     const mq = q => !!(window.matchMedia && window.matchMedia(q).matches);
     this.touchMode = mq('(pointer: coarse)') || (!mq('(any-pointer: fine)') && navigator.maxTouchPoints > 0);
@@ -258,6 +261,10 @@ class Input {
       e.preventDefault(); this.setTouchMode(true);
       const fb = this.buttons().fire;
       for (const t of e.changedTouches) {
+        if (this.oneHand) {
+          if (!this.joy.active) Object.assign(this.joy, { active: true, id: t.identifier, bx: t.clientX, by: t.clientY, x: t.clientX, y: t.clientY });
+          continue;
+        }
         if (fb.show && ft.id === null && Math.hypot(t.clientX - fb.x, t.clientY - fb.y) < fb.r * 1.3) {
           Object.assign(ft, { id: t.identifier, bx: fb.x, by: fb.y, x: t.clientX, y: t.clientY, moved: false });
           this.aim.active = false;
@@ -272,6 +279,7 @@ class Input {
       for (const t of e.changedTouches) {
         if (t.identifier === this.joy.id) {
           const j = this.joy; j.x = t.clientX; j.y = t.clientY;   // the base stays put; the knob is clamped when drawn
+          if (this.oneHand) this.dashTouch = Math.hypot(j.x - j.bx, j.y - j.by) > max * ONE_HAND_BOOST;   // pushed past the ring: boost
         } else if (t.identifier === ft.id) {
           ft.x = t.clientX; ft.y = t.clientY;
           const dx = ft.x - ft.bx, dy = ft.y - ft.by, d = Math.hypot(dx, dy);
@@ -282,7 +290,7 @@ class Input {
     }, { passive: false });
     const end = (e, ok) => {
       for (const t of e.changedTouches) {
-        if (t.identifier === this.joy.id) { this.joy.active = false; this.joy.id = null; }
+        if (t.identifier === this.joy.id) { this.joy.active = false; this.joy.id = null; if (this.oneHand) this.dashTouch = false; }
         else if (t.identifier === bt.id) { bt.id = null; this.dashTouch = false; }
         else if (t.identifier === ft.id) {
           if (ok && this.aim.active) { this.fireAim = this.aim.angle; this.firePressed = true; }
@@ -297,7 +305,7 @@ class Input {
   buttons() {
     const r = this.stickR, W = innerWidth, H = innerHeight, pad = r * 0.45 + 20;
     const boost = { x: W - pad - r, y: H - pad - r, r }, move = { x: pad + r, y: H - pad - r, r };
-    const p = this.g.player, show = !!(p && p.alive && p.towed) || this.ft.id !== null;
+    const p = this.g.player, show = !this.oneHand && (!!(p && p.alive && p.towed) || this.ft.id !== null);
     const fire = { x: boost.x + r * 0.3, y: boost.y - r * 1.95, r: r * 0.68, show };
     return { boost, fire, move };
   }
@@ -314,7 +322,16 @@ class Input {
     this.g.showTouchUI(on);
   }
   get dash() { return this.dashKey || this.dashMouse || this.dashTouch; }
+  setHands(one) {
+    this.oneHand = !!one;
+    try { localStorage.setItem('spearfish_hands', one ? '1' : '0'); } catch (e) { /* ignore */ }
+    this.joy.active = false; this.joy.id = null; this.dashTouch = false;
+    if (this.bt) this.bt.id = null;
+    if (this.ft) { this.ft.id = null; this.ft.moved = false; }
+    for (const b of document.querySelectorAll('#hands button')) b.classList.toggle('sel', (b.dataset.h === '1') === this.oneHand);
+  }
 }
+const ONE_HAND_BOOST = 1.3;   // one-hand stick: drag this many stick radii from where you touched to boost
 
 /* =====================================================================
    Sound: everything synthesized with Web Audio (no audio files)
@@ -647,7 +664,7 @@ class ReplayRecorder {
       g = c.createLinearGradient(0, h - 230 * u, 0, h); g.addColorStop(0, 'rgba(1,10,24,0)'); g.addColorStop(1, 'rgba(1,10,24,.9)');
       c.fillStyle = g; c.fillRect(0, h - 230 * u, w, 230 * u);
       c.textAlign = 'center';
-      c.font = `900 ${52 * u}px "Segoe UI",system-ui,sans-serif`; c.fillStyle = '#7fe7ff'; c.fillText('SPEARFISH.IO', w / 2, 62 * u);
+      c.font = `900 ${52 * u}px "Segoe UI",system-ui,sans-serif`; c.fillStyle = '#7fe7ff'; c.fillText('SPEARSEA.IO', w / 2, 62 * u);
       c.font = `700 ${22 * u}px "Segoe UI",system-ui,sans-serif`; c.fillStyle = '#ffb36b'; c.fillText('play free in your browser', w / 2, 104 * u);
       if (ii.name) {
         c.font = `900 ${46 * u}px "Segoe UI",system-ui,sans-serif`; c.fillStyle = '#ffffff'; c.fillText(ii.name, w / 2, h - 140 * u);
@@ -663,8 +680,8 @@ class ReplayRecorder {
         c.fillStyle = '#ffffff'; c.fillText(t, 20 * u, h - 25 * u);
       }
       c.textAlign = 'right'; c.font = `900 ${Math.round(h * 0.035)}px "Segoe UI",system-ui,sans-serif`;
-      c.fillStyle = 'rgba(0,0,0,.45)'; c.fillText('Spearfish.io', w - 10, h - 20 * u);
-      c.fillStyle = 'rgba(140,240,255,.9)'; c.fillText('Spearfish.io', w - 12, h - 22 * u);
+      c.fillStyle = 'rgba(0,0,0,.45)'; c.fillText('Spearsea.io', w - 10, h - 20 * u);
+      c.fillStyle = 'rgba(140,240,255,.9)'; c.fillText('Spearsea.io', w - 12, h - 22 * u);
     }
   }
   // a highlight: hand back the longest running segment and keep recording (that slot restarts)
@@ -720,6 +737,16 @@ const STREAKS = {
   king: ['KING OF THE SEA!', () => 'You are #1 in this ocean', 48, 4, 'streak2'],
 };
 // species (by style index) whose own fins replace the default fin on that side
+// body flex: the spine stays straight in front of SPINE_PIVOT (× R) and curves behind it, up to the tail root
+const BEND_MAX = 0.55, SPINE_PIVOT = 0.25, SPINE_LEN = 1.6, BODY_STRIPS = 12;
+// swim wave: phase lag head → tail (rad over the flexible part), so the undulation visibly travels down the body
+const WAVE_K = 2.4;
+// sideways offset of the spine at local x (fish frame, x forward): turn bend + a swim wave running head → tail
+// whose amplitude grows toward the tail (like a real fish) and with how hard the fish is swimming (f.swimAmp)
+function spineY(f, x) {
+  const R = f.R, u = clamp((SPINE_PIVOT * R - x) / (SPINE_LEN * R), 0, 1.15), amp = f.swimAmp ?? 1;
+  return R * (u * u * (f.bend || 0) + amp * (0.035 * u + 0.085 * u * u) * Math.sin(f.swim + 0.4 - WAVE_K * u));
+}
 const OWN_FIN_TOP = new Set([1, 6, 10, 12, 18, 19, 20]), OWN_FIN_BOTTOM = new Set([6, 12, 19, 20]);
 const escHTML = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
@@ -954,6 +981,29 @@ class Game {
     this.sendJSON({ t: 'in', a: +c.angle.toFixed(3), th: +c.throttle.toFixed(2), d: c.dash ? 1 : 0, f: c.fire ? 1 : 0, aim: +c.aim.toFixed(3), hw, hh });
     c.fire = false;
   }
+  // one-hand mode: fire the towed torpedo by itself once a fish is in range ahead (within ~35 deg of the heading),
+  // aimed where that fish will be when the torpedo gets there. Returns the aim angle, or null (hold fire).
+  autoAim(p) {
+    const range = SH.TORPEDO_RANGE - 60, cone = 0.6;
+    let best = null, bestScore = Infinity;
+    for (const f of this.fish) {
+      if (f === p || !f.alive || f.goneAt) continue;
+      const dx = f.x - p.x, dy = f.y - p.y, d = Math.hypot(dx, dy) - f.R * 0.5;
+      if (d > range || d < p.R * 1.4) continue;
+      const off = Math.abs(angDiff(p.angle, Math.atan2(dy, dx)));
+      if (off > cone) continue;
+      const score = d * (1 + off * 2);
+      if (score < bestScore) { bestScore = score; best = f; }
+    }
+    if (!best) { this._autoT = 0; return null; }
+    if (!this._autoT || this._autoId !== best.id) { this._autoT = this.time; this._autoId = best.id; return null; }
+    if (this.time - this._autoT < 0.15) return null;          // the target must stay lined up for a moment
+    this._autoT = 0;
+    let vx = 0, vy = 0; const b = best.buf;                    // its velocity from the last two snapshots
+    if (b && b.length > 1) { const z = b[b.length - 1], y = b[b.length - 2], dt = z.t - y.t; if (dt > 1e-3) { vx = (z.x - y.x) / dt; vy = (z.y - y.y) / dt; } }
+    const lead = Math.hypot(best.x - p.x, best.y - p.y) / SH.TORPEDO_SPEED;
+    return Math.atan2(best.y + vy * lead - p.y, best.x + vx * lead - p.x);
+  }
   // mouse / touch -> desired heading, throttle, boost, fire (same feel as the single-player version)
   updatePlayerControl() {
     const p = this.player, inp = this.input, c = this.ctrl || (this.ctrl = { angle: 0, throttle: 1, dash: false, fire: false, aim: 0 });
@@ -972,6 +1022,7 @@ class Game {
     }
     c.dash = inp.dash;
     let fire = false;
+    if (inp.touchMode && inp.oneHand && p.towed && !inp.firePressed) { const a = this.autoAim(p); if (a !== null) { inp.firePressed = true; inp.fireAim = a; } }
     if (inp.firePressed) { if (inp.touchMode && inp.fireAim !== null) c.aim = inp.fireAim; c.fire = true; fire = true; }
     inp.firePressed = false; inp.fireAim = null;
     this.aimAngle = c.aim;
@@ -1170,6 +1221,18 @@ class Game {
   fishVisuals(f, dt) {
     f.flash -= dt; if (f.bellyHitT > 0) f.bellyHitT -= dt;
     f.swim += dt * (5 + f.lastSpeed / 30) * (f.dashing ? 1.5 : 1);
+    // body bend: follows how fast the fish is turning (rad/s), eased so the body flexes into the turn and relaxes after it
+    const turn = f._bendA === undefined || dt <= 0 ? 0 : angDiff(f._bendA, f.angle) / dt;
+    f._bendA = f.angle;
+    // a slightly under-damped spring: the body flexes into the turn, then swings back past straight a touch and settles
+    if (dt > 0) {
+      const h = Math.min(dt, 0.05), target = clamp(turn * 0.13, -BEND_MAX, BEND_MAX);
+      f.bendV = (f.bendV || 0) + ((target - (f.bend || 0)) * 70 - (f.bendV || 0) * 11) * h;
+      f.bend = clamp((f.bend || 0) + f.bendV * h, -BEND_MAX * 1.15, BEND_MAX * 1.15);
+      // beat harder when swimming fast or turning, gentler when drifting
+      const ampT = clamp(0.45 + 0.6 * f.lastSpeed / BASE_SPEED, 0.45, 1.25) + Math.min(0.35, Math.abs(turn) * 0.08) + (f.dashing ? 0.2 : 0);
+      f.swimAmp = lerp(f.swimAmp ?? 1, ampT, Math.min(1, dt * 4));
+    }
     f.boostGlow = lerp(f.boostGlow, f.dashing ? 1 : 0, Math.min(1, dt * (f.dashing ? 8 : 2.5)));   // quick in, slow fade out (matches the server-side boost fade)
     const vis = this.onScreen(f.x, f.y, 200);
     if (f.dashing && !f.wasDashing && vis) {
@@ -1299,7 +1362,7 @@ class Game {
       case 'hook': this.emit(e.x, e.y, 0, 0, 0.5, e.r, 180, 100, 70, 'ring', 0, 120); break;
       case 'hooked':
         this.text(e.x, e.y, `Torpedo ${e.v} hooked!`, '#7fe7ff', 17, 1.2); this.sfx('hook');
-        if (this.input.touchMode && !this.aimHintShown && p) { this.aimHintShown = true; this.text(p.x, p.y + p.R * 2.4, 'Tap FIRE to shoot · drag it to aim', '#ffd9a8', 15, 2.6); }
+        if (this.input.touchMode && !this.input.oneHand && !this.aimHintShown && p) { this.aimHintShown = true; this.text(p.x, p.y + p.R * 2.4, 'Tap FIRE to shoot · drag it to aim', '#ffd9a8', 15, 2.6); }
         break;
       case 'need': this.text(e.x, e.y, `Need ${e.v} Scales`, '#ff9d7a', 16, 1.1); this.sfx('deny'); break;
       case 'gain': this.playerGain(e.n); break;
@@ -1482,9 +1545,9 @@ class Game {
   }
   async invite() {
     if (!this.roomCode) return;
-    const url = this.inviteURL(), text = 'Join me in Spearfish.io! Same ocean, let\'s hunt together 🐟🗡️';
+    const url = this.inviteURL(), text = 'Join me in Spearsea.io! Same ocean, let\'s hunt together 🐟🗡️';
     try {
-      if (navigator.share) { await navigator.share({ title: 'Spearfish.io', text, url }); return; }
+      if (navigator.share) { await navigator.share({ title: 'Spearsea.io', text, url }); return; }
       await navigator.clipboard.writeText(`${text} ${url}`);
       this.shopMsg('Invite link copied! Friends who open it join your room.', true); this.shareMsg('Invite link copied!');
     } catch (e) { if (e && e.name !== 'AbortError') window.prompt('Send this link to your friends:', url); }
@@ -1520,10 +1583,10 @@ class Game {
   shareURL() { return this.lastRid ? `${SERVER_ORIGIN}/s/${this.lastRid}` : SERVER_ORIGIN + '/'; }
   shareText() {
     const d = this.death || {};
-    if (this.replayLabel && this.replayLabel.startsWith('🏆')) return `${this.replayLabel.slice(2).trim()}! ${d.peak || 0} scales, ${d.kills || 0} kills in Spearfish.io. Can you beat me?`;
-    return `I reached ${d.peak || 0} scales and took down ${d.kills || 0} fish in Spearfish.io! Can you beat me?`;
+    if (this.replayLabel && this.replayLabel.startsWith('🏆')) return `${this.replayLabel.slice(2).trim()}! ${d.peak || 0} scales, ${d.kills || 0} kills in Spearsea.io. Can you beat me?`;
+    return `I reached ${d.peak || 0} scales and took down ${d.kills || 0} fish in Spearsea.io! Can you beat me?`;
   }
-  replayName() { return `spearfish-${(this.death && this.death.peak) || 0}-scales${this.recFmt === 'tall' ? '-vertical' : ''}-${(this.clipSel + 1) || 1}.${this.replay && /mp4/.test(this.replay.type) ? 'mp4' : 'webm'}`; }
+  replayName() { return `spearsea-${(this.death && this.death.peak) || 0}-scales${this.recFmt === 'tall' ? '-vertical' : ''}-${(this.clipSel + 1) || 1}.${this.replay && /mp4/.test(this.replay.type) ? 'mp4' : 'webm'}`; }
   updateShareUI() {
     const show = (id, on) => { const el = document.getElementById(id); if (el) el.style.display = on ? '' : 'none'; };
     show('shareBtn', !!navigator.share && (!!this.replay || !!this.lastRid));
@@ -1538,8 +1601,8 @@ class Game {
     const file = this.replay ? new File([this.replay], this.replayName(), { type: this.replay.type }) : null;
     try {
       // phones: the system share sheet can post the clip straight to TikTok, Facebook, Messenger, Zalo...
-      if (file && navigator.canShare && navigator.canShare({ files: [file] })) await navigator.share({ files: [file], title: 'Spearfish.io', text: `${text} ${url}` });
-      else if (navigator.share) await navigator.share({ title: 'Spearfish.io', text, url });
+      if (file && navigator.canShare && navigator.canShare({ files: [file] })) await navigator.share({ files: [file], title: 'Spearsea.io', text: `${text} ${url}` });
+      else if (navigator.share) await navigator.share({ title: 'Spearsea.io', text, url });
       else await this.copyLink();
     } catch (e) { if (e && e.name !== 'AbortError') this.shareMsg('Could not share from this browser. Try Save video or Copy link.'); }
   }
@@ -1877,6 +1940,8 @@ class Game {
     document.getElementById('saveBtn').onclick = () => this.saveVideo();
     document.getElementById('linkBtn').onclick = () => this.copyLink();
     document.getElementById('fbBtn').onclick = () => this.shareFacebook();
+    for (const b of document.querySelectorAll('#hands button')) b.onclick = () => this.input.setHands(b.dataset.h === '1');
+    this.input.setHands(this.input.oneHand);
     const rt = document.getElementById('recToggle');
     rt.checked = this.recOn; rt.disabled = !this.rec;
     if (!this.rec) rt.parentElement.title = 'This browser cannot record video';
@@ -2300,11 +2365,11 @@ class Game {
     const p = this.player, touch = this.input.touchMode, T = this.aliveT, others = (this.lb.hp || []).length > 1;
     const list = [
       ['eat', T > 0.8, 'Eat the glowing food to grow'],
-      ['boost', p.massOK && T > 3, touch ? 'Hold BOOST to sprint · it burns a little of your size' : 'Hold the left mouse button to sprint · it burns a little of your size'],
+      ['boost', p.massOK && T > 3, touch ? (this.input.oneHand ? 'Drag past the ring to sprint · it burns a little of your size' : 'Hold BOOST to sprint · it burns a little of your size') : 'Hold the left mouse button to sprint · it burns a little of your size'],
       ['belly', T > 12, 'Stab the ORANGE BELLY of other fish with your spear'],
       ['size', T > 22, 'Red names are bigger: one belly hit kills you · green names are your prey'],
       ['torp', p.scales >= 5 && T > 30, 'Swim into a torpedo with a GREEN ring to tow it'],
-      ['fire', !!p.towed, touch ? 'Tap FIRE to launch your torpedo' : 'Right-click or Space fires your torpedo'],
+      ['fire', !!p.towed, touch ? (this.input.oneHand ? 'Swim at a fish: your torpedo fires by itself' : 'Tap FIRE to launch your torpedo') : 'Right-click or Space fires your torpedo'],
       ['players', others && T > 40, 'Cyan diamonds on the radar are other players'],
     ];
     for (const [k, ok, text] of list) {
@@ -2562,7 +2627,7 @@ class Game {
       const s = R * (0.3 + 0.12 * run) * (1 - u * 0.3);
       for (const sy of lite ? [-1] : [-1, 1]) {
         if (sy > 0 && i % 2) continue;                                       // fewer lights low on the flank
-        const y = sy * half * (sy < 0 ? 0.62 : 0.9);
+        const y = sy * half * (sy < 0 ? 0.62 : 0.9) + spineY(f, x);
         ctx.globalAlpha = prev * f.boostGlow * tw;
         blit(ctx, glowSprite(lh, 100, 75), x - s, y - s, s * 2, s * 2);
         if (!lite) { ctx.globalAlpha = prev * f.boostGlow * tw; ctx.fillStyle = `hsl(${lh},100%,94%)`; ctx.beginPath(); ctx.arc(x, y, Math.max(1.2, s * 0.26), 0, TAU); ctx.fill(); }
@@ -2575,7 +2640,13 @@ class Game {
     ctx.save();
     ctx.translate(f.x, f.y); ctx.rotate(f.angle);
     if (f.iframes > 0 && Math.floor(time * 18) % 2 === 0) ctx.globalAlpha = 0.4;
-    const wag = Math.sin(f.swim) * (0.22 + f.boostGlow * 0.16);
+    const amp = f.swimAmp ?? 1;
+    // tail fin lags the body wave at the tail root, so it whips through each stroke instead of swinging rigidly
+    const wag = Math.sin(f.swim + 0.4 - WAVE_K * 0.9 - 0.9) * (0.2 + f.boostGlow * 0.14) * amp;
+    // turning: the body curls into a C toward the inside of the turn (spineY), while the tail fin flicks the other way,
+    // out of the turn, harder while the bend is still growing (the push that swings the fish round)
+    const tailKick = clamp(1.2 * (f.bend || 0) + 0.05 * (f.bendV || 0), -0.9, 0.9);
+    ctx.rotate(-0.035 * amp * Math.sin(f.swim + 0.4));   // head recoil: the head yaws a little against each tail stroke
     if (f.boostGlow > 0.02) ctx.scale(1 + 0.06 * f.boostGlow, 1 - 0.06 * f.boostGlow);   // streamlined stretch
     // palettes per tier
     let body, back, fin, belly;
@@ -2597,8 +2668,10 @@ class Game {
       blit(ctx, glowSprite(h + 160, 100, 55), -R * 2.6, -R * 1.8, R * 5.2, R * 3.6);
       ctx.globalAlpha = prev; ctx.globalCompositeOperation = 'source-over';
     }
+    // spine: offset + tangent angle at local x (the body bends into turns and ripples with the swim beat)
+    const sp = x => spineY(f, x), spA = x => Math.atan2(sp(x) - sp(x - 0.05 * R), 0.05 * R);
     // tail
-    ctx.save(); ctx.translate(-1.2 * R, 0); ctx.rotate(wag);
+    ctx.save(); ctx.translate(-1.2 * R, sp(-1.2 * R)); ctx.rotate(wag + tailKick + spA(-1.2 * R));
     ctx.fillStyle = fin;
     ctx.beginPath();
     const tail = TAILS[tier];
@@ -2618,6 +2691,8 @@ class Game {
     // default fins, left out on a side where the species has its own (marlin sail, lionfish spines, shark dorsal,
     // betta / butterfly / arowana fins, dragon crest)
     const fw = Math.sin(f.swim * 0.5) * 0.15;
+    { const x1 = SPINE_PIVOT * R, x2 = -1.3 * R, k = (sp(x2) - sp(x1)) / (x2 - x1);
+      ctx.save(); ctx.transform(1, k, 0, 1, 0, sp(x1) - k * x1); }
     ctx.fillStyle = fin;
     if (!OWN_FIN_TOP.has(tier)) { ctx.beginPath(); ctx.moveTo(0.35 * R, -0.5 * R); ctx.lineTo(-0.25 * R, (-1.05 - fw) * R); ctx.lineTo(-0.1 * R, -0.45 * R); ctx.closePath(); ctx.fill(); }
     if (!OWN_FIN_BOTTOM.has(tier)) { ctx.beginPath(); ctx.moveTo(0.35 * R, 0.5 * R); ctx.lineTo(-0.25 * R, (1.05 + fw) * R); ctx.lineTo(-0.1 * R, 0.45 * R); ctx.closePath(); ctx.fill(); }
@@ -2686,13 +2761,15 @@ class Game {
       ctx.strokeStyle = `hsla(${h + 25},90%,30%,0.6)`; ctx.lineWidth = 1;
       if (!lite) for (let i = 0; i < 5; i++) { const x = 0.6 * R - i * 0.3 * R; ctx.beginPath(); ctx.moveTo(x, -0.25 * R); ctx.lineTo(x - 0.1 * R, -(0.55 + sail * 0.35) * R + i * 0.06 * R); ctx.stroke(); }
     }
-    // body
+    ctx.restore();   // end of the fin shear
+    // body (outline points pushed sideways by the spine)
     const bodyPath = () => {
+      const m = sp(-0.55 * R), t = sp(-1.32 * R);
       ctx.beginPath();
       ctx.moveTo(1.25 * R, 0);
-      ctx.bezierCurveTo(1.05 * R, -0.66 * R, -0.55 * R, -0.7 * R, -1.32 * R, -0.08 * R);
-      ctx.lineTo(-1.32 * R, 0.08 * R);
-      ctx.bezierCurveTo(-0.55 * R, 0.7 * R, 1.05 * R, 0.66 * R, 1.25 * R, 0);
+      ctx.bezierCurveTo(1.05 * R, -0.66 * R, -0.55 * R, -0.7 * R + m, -1.32 * R, -0.08 * R + t);
+      ctx.lineTo(-1.32 * R, 0.08 * R + t);
+      ctx.bezierCurveTo(-0.55 * R, 0.7 * R + m, 1.05 * R, 0.66 * R, 1.25 * R, 0);
       ctx.closePath();
     };
     if (lite) { bodyPath(); ctx.fillStyle = body; ctx.fill(); ctx.lineWidth = Math.max(1, R * 0.05); ctx.strokeStyle = 'rgba(0,10,25,0.45)'; ctx.stroke(); }
@@ -2700,7 +2777,14 @@ class Game {
       // body + texture come from a cached per-fish sprite (re-rendered only when size / zoom changes > 12%)
       const bs = this.bodySprite(f, body, back, belly), k = R / bs.R, ga = ctx.globalAlpha;
       if (tier === 16) ctx.globalAlpha = ga * 0.5;   // ghost: see-through body
-      ctx.drawImage(bs.c, 0, 0, bs.pw, bs.ph, -bs.ox * k, -bs.oy * k, bs.w * k, bs.h * k);
+      const dx0 = -bs.ox * k, dw = bs.w * k, sx = bs.pw / dw, dy = -bs.oy * k, dh = bs.h * k;
+      for (let i = 0; i < BODY_STRIPS; i++) {
+        const a = dx0 + dw * i / BODY_STRIPS, b = dx0 + dw * (i + 1) / BODY_STRIPS, ya = sp(a), sl = (sp(b) - ya) / (b - a);
+        const ov = i < BODY_STRIPS - 1 ? Math.min(b - a, 0.8 / this.cam.zoom) : 0;   // tiny overlap hides seams
+        ctx.save(); ctx.transform(1, sl, 0, 1, 0, ya - sl * a);
+        ctx.drawImage(bs.c, (a - dx0) * sx, 0, (b - a + ov) * sx, bs.ph, a, dy, b - a + ov, dh);
+        ctx.restore();
+      }
       ctx.globalAlpha = ga;
       // iridescent sheen sweeping along the body: a moving soft glow (no clip needed)
       const shx = ((time * 0.45 + f.id * 0.37) % 2.2) * 3.4 * R - 2.2 * R;
@@ -2733,12 +2817,13 @@ class Game {
       for (let i = 0; i < 6; i++) {
         const x = (0.8 - i * 0.36) * R, tw = 0.6 + Math.sin(time * 4 + i + f.id) * 0.4;
         const s = R * 0.22 * tw;
-        blit(ctx, glowSprite(h + 160, 100, 60), x - s, -0.42 * R - s, s * 2, s * 2);
-        if (i % 2 === 0) blit(ctx, glowSprite(h + 160, 100, 60), x - s, 0.6 * R - s, s * 2, s * 2);
+        const o = sp(x);
+        blit(ctx, glowSprite(h + 160, 100, 60), x - s, -0.42 * R - s + o, s * 2, s * 2);
+        if (i % 2 === 0) blit(ctx, glowSprite(h + 160, 100, 60), x - s, 0.6 * R - s + o, s * 2, s * 2);
       }
       ctx.restore();
       ctx.strokeStyle = `hsla(${h + 160},100%,70%,0.55)`; ctx.lineWidth = Math.max(1, R * 0.04);
-      ctx.beginPath(); ctx.moveTo(1.0 * R, -0.1 * R); ctx.quadraticCurveTo(0, -0.3 * R, -1.2 * R, -0.05 * R); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(1.0 * R, -0.1 * R); ctx.quadraticCurveTo(0, -0.3 * R + sp(0), -1.2 * R, -0.05 * R + sp(-1.2 * R)); ctx.stroke();
     }
     // boost: a row of running lights along the flank, blinking head → tail like the Leviathan's spots
     // (instead of a big glow round the whole fish; fades in / out with boostGlow);
@@ -2931,6 +3016,7 @@ class Game {
       ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,10,25,.7)'; ctx.strokeText(t, x, y); ctx.fillStyle = col; ctx.fillText(t, x, y);
     };
     ctx.save();
+    if (inp.oneHand) { this.drawOneHand(ctx, p, r, label); ctx.restore(); return; }
     // ---- left: move
     const j = inp.joy, lb = [pad + r, H - pad - r];   // fixed in the corner
     const lk = j.active ? knob(j.bx, j.by, j.x, j.y) : lb;
@@ -2983,6 +3069,36 @@ class Game {
       label(aiming ? 'release to fire' : on ? 'drag to aim' : 'tap · drag to aim', F.x - F.r - r * 0.95, F.y, aiming ? '#ffcfb8' : '#ffe0c8');   // to its left
     }
     ctx.restore();
+  }
+  // one-hand stick: appears where the thumb lands; outer ring = boost (drag past it), with the boost reserve around it
+  drawOneHand(ctx, p, r, label) {
+    const inp = this.input, j = inp.joy, W = this.w, H = this.h;
+    const R2 = r * ONE_HAND_BOOST, bx = j.active ? j.bx : W / 2, home = H - R2 - 58, by = j.active ? j.by : home;   // idle: in the stick band, above the sound button
+    const say = (t, x, y, col) => {
+      ctx.font = `800 ${Math.round(clamp(r * 0.27, 13, 17))}px "Segoe UI",sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(0,10,25,.75)'; ctx.strokeText(t, x, y); ctx.fillStyle = col; ctx.fillText(t, x, y);
+    };
+    const boosting = p.dashing, can = p.canBoost(), push = inp.dashTouch;
+    // boost ring (dashed) with the reserve arc
+    ctx.globalAlpha = j.active ? 0.55 : 0.25; ctx.strokeStyle = push ? '#ffb36b' : '#d8f6ff'; ctx.lineWidth = 2; ctx.setLineDash([6, 6]);
+    ctx.beginPath(); ctx.arc(bx, by, R2, 0, TAU); ctx.stroke(); ctx.setLineDash([]);
+    ctx.globalAlpha = j.active ? 0.9 : 0.45; ctx.lineWidth = Math.max(4, r * 0.08); ctx.lineCap = 'round';
+    ctx.strokeStyle = p.tired ? '#ff5a4a' : !can ? '#6b7f8c' : boosting ? '#ffb36b' : '#7fe3ff';
+    ctx.beginPath(); ctx.arc(bx, by, R2 + 5, -Math.PI / 2, -Math.PI / 2 + TAU * clamp(p.fuel, 0, 1)); ctx.stroke();
+    // stick
+    ctx.globalAlpha = j.active ? 0.38 : 0.16; ctx.fillStyle = push ? '#ffc58a' : '#9fe6ff';
+    ctx.beginPath(); ctx.arc(bx, by, r, 0, TAU); ctx.fill();
+    const dx = j.x - bx, dy = j.y - by, d = Math.hypot(dx, dy), k = d > R2 ? R2 / d : 1;
+    const lk = j.active ? [bx + dx * k, by + dy * k] : [bx, by];
+    ctx.globalAlpha = j.active ? 0.85 : 0.4; ctx.fillStyle = push ? '#ffd28a' : '#e9fbff';
+    ctx.beginPath(); ctx.arc(lk[0], lk[1], r * 0.42, 0, TAU); ctx.fill();
+    ctx.globalAlpha = 0.8;
+    void label;
+    const top = home - R2 - 18;   // one line of text above the idle stick (the bars sit above this band)
+    if (p.towed) say(`🚀${p.towed.value} auto-fire · swim at a fish`, W / 2, top, '#ffd0b0');
+    else if (!j.active) say('drag anywhere to swim · past the ring = boost', bx, top, '#cfefff');
+    if (j.active && push && !can) say(p.boostWhy(), bx, by - R2 - 18, '#ffcfb8');
+    ctx.globalAlpha = 1;
   }
   // boost panel: whether you can boost, what it costs, and the current scale's progress (what boosting eats)
   drawStamina(ctx, p, x, y, w) {

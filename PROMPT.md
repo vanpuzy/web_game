@@ -216,6 +216,11 @@ Kills give the killer credit for kills and scales extracted. A dead fish also dr
   - **Left half = MOVE:** the stick is fixed in the bottom-left corner (it does not move with the thumb); direction from its centre to the thumb = heading, distance = throttle (0.25–1).
   - **BOOST button (bottom-right corner, radius r):** hold = boost; any touch on the right half that misses FIRE counts as BOOST. A ring around it shows the boost reserve (grey when it can't boost).
   - **FIRE button (radius 0.68 r, above BOOST: 1.95 r higher and 0.3 r toward the edge; the leaderboard shows 5 rows on touch screens under 520 px tall so they don't meet):** shown only while a torpedo is in tow (pops in), with the torpedo value. Tap = fire straight ahead; drag past 55% of r = aim (dashed aim line), release = fire that way; drag back within 35% and release = cancel. Works while BOOST is held (separate touches).
+  - **Two hands / one hand:** a "📱 Controls" choice in the menu (touch screens only; saved as `spearfish_hands` in localStorage). **Two hands** is the layout above.
+    - In **one hand** mode the stick appears wherever the thumb lands, anywhere on the screen. When idle it rests at the bottom centre, above the sound button.
+    - Dragging past 1.3 r (`ONE_HAND_BOOST`, a dashed ring around the stick) = boost; the boost reserve is drawn round that ring.
+    - There are no BOOST or FIRE buttons. A towed torpedo **fires by itself** (`autoAim`) once a fish is within `TORPEDO_RANGE − 60` and within 0.6 rad of your heading, and has stayed lined up for 0.15 s. It is aimed where that fish will be when the torpedo arrives, from the fish's velocity over its last two snapshots.
+    - The tips say "drag past the ring to sprint" and "swim at a fish: your torpedo fires by itself".
   - The minimap moves to the top-left and the HUD bar to the top (above the sticks on a phone held upright); the sound and emote buttons move to the bottom centre / above the bar.
 - Enter starts the game from the menu or the death screen. Releasing all keys on window blur stops dashing.
 

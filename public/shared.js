@@ -1,4 +1,4 @@
-// Spearfish.io shared code: config, simulation (World/Fish/BotController/Torpedo) and the network protocol.
+// Spearsea.io shared code: config, simulation (World/Fish/BotController/Torpedo) and the network protocol.
 // Runs on the server (authoritative simulation) and in the browser (constants, sizes, protocol). No DOM here.
 export const ITEM_ID = { n: 0 };
 
@@ -33,7 +33,7 @@ export function segSegDist2(a, b, c, d) {
    ===================================================================== */
 // Room capacity like slither.io: at most MAX_FISH fish (players + bots) in one arena.
 // Bots fill every free slot and a dead bot is replaced, but the room never goes above the cap.
-export const MAX_FISH = 500;
+export const MAX_FISH = 350;
 // The arena grows with the room size (~1.8M px² per fish): 80 fish -> 12000², 350 -> 25100², 500 -> 30000².
 // Food, rocks and torpedoes scale with the area. Max ~32000 so positions fit the u16 wire format.
 const WORLD_SIDE = Math.min(32000, Math.round(Math.sqrt(MAX_FISH) * 1342 / 100) * 100);

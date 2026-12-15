@@ -1,9 +1,9 @@
 {
-  "name": "spearfish-mobile",
+  "name": "spearsea-mobile",
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "iOS / Android app for Spearfish.io (Capacitor wrapping the web client in ../public)",
+  "description": "iOS / Android app for Spearsea.io (Capacitor wrapping the web client in ../public)",
   "scripts": {
     "web": "node build-web.mjs",
     "sync": "node build-web.mjs && cap sync",
