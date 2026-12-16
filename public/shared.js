@@ -1540,7 +1540,10 @@ export class World {
     // each pair is handled by its bigger fish, which searches only its own reach: pairs interact within
     // (A.R + B.R) * SNOUT + 20 <= 2 * A.R * SNOUT + 20, so small fish no longer search as far as the biggest boss reaches
     for (const A of this.fish) {
-      if (!A.alive || !A._dt) continue;   // resting this tick (far from every player): its pairs are checked on its next step
+      // A resting fish still looks for pairs when it is near a player (tier 0): each pair is handled by its BIGGER fish,
+      // so a 30 Hz bot that rests this tick must still check the smaller human who moved into / speared it (else half
+      // of those hits were missed). Far from players, its pairs wait for its next step.
+      if (!A.alive || (!A._dt && A._tier !== 0)) continue;
       const reach = A.R * (2 * SNOUT + 1.5) + 20;
       const near = this.fishGrid.query(A.x, A.y, reach, this.tmp);
       for (const B of near) {
@@ -1718,6 +1721,7 @@ export class World {
       if (f.simT === undefined) f.simT = this.time - dt;
       const gx = Math.min(cols - 1, Math.max(0, Math.floor(f.x / C))), gy = Math.min(rows - 1, Math.max(0, Math.floor(f.y / C)));
       const tier = f.alive ? tg[gx * rows + gy] : 2;
+      f._tier = tier;
       if (f.boss || (tier === 0 && (f.isPlayer || f.fast)) || (f.id + tick) % (tier === 2 ? 4 : 2) === 0) { f._dt = Math.min(0.1, this.time - f.simT); f.simT = this.time; }
       else f._dt = 0;
     }
