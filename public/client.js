@@ -1893,7 +1893,13 @@ class Game {
     // phones / laptops heated up, throttled and only then started to stutter. ?uncapped draws every refresh.
     const ri = now - (this._rafT ?? now); this._rafT = now;
     if (ri > 0 && ri < 50) this._rafAvg = this._rafAvg ? this._rafAvg + (ri - this._rafAvg) * 0.05 : ri;
-    if (this.fpsCap && this._rafAvg < 10 && now - this.last < 1000 / 60 - this._rafAvg * 0.5) return;
+    // draw every n-th refresh (n = refreshes per 60 Hz frame); the cut-off sits half a refresh before the n-th, so ~1 ms
+    // timestamp jitter can't flip a frame between drawn and skipped (was 1000/60 - avg/2: only 0.7 ms margin at 144 Hz,
+    // so frames alternated 14 / 21 ms = visible judder)
+    if (this.fpsCap && this._rafAvg < 10) {
+      const n = Math.max(1, Math.round(1000 / 60 / this._rafAvg));
+      if (n > 1 && now - this.last < (n - 0.5) * this._rafAvg) return;
+    }
     const w0 = performance.now();
     try { this.frame(now); }
     catch (err) {
