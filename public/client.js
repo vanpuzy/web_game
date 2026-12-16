@@ -862,7 +862,7 @@ class Game {
   sendJSON(o) { if (this.ws && this.ws.readyState === 1) this.ws.send(JSON.stringify(o)); }
   resetWorld() {
     this.fish = []; this.fishMap.clear(); this.items = []; this.itemMap.clear(); this.torpedoes = []; this.torpMap.clear();
-    this.player = null; this.myId = 0; this.toff = undefined;
+    this.player = null; this.myId = 0; this.toff = undefined; this.toffS = undefined;
   }
   onJSON(m) {
     if (m.t === 'b') { for (const x of m.l) this.onJSON(x); return; }   // several messages batched into one
@@ -1108,29 +1108,41 @@ class Game {
     const buf = p.buf, last = buf && buf[buf.length - 1];
     if (!last || last.arr === undefined || dt <= 0) return;
     const prev = buf.length > 1 ? buf[buf.length - 2] : null;
-    const spd = prev && last.t > prev.t ? Math.min(900, Math.hypot(last.x - prev.x, last.y - prev.y) / (last.t - prev.t)) : 0;
-    // timing: use the snapshot's server time mapped through the smoothed clock offset (toff), NOT its raw arrival
+    // velocity (a vector, not just a speed): the server's fish drifts sideways for a while after a turn (its sideways
+    // speed fades at ~3/s), so moving the prediction straight along the heading was wrong on every turn and each new
+    // snapshot pulled it back = the own fish shook while steering
+    const vel = { x: 0, y: 0 };
+    if (prev && last.t > prev.t) {
+      vel.x = (last.x - prev.x) / (last.t - prev.t); vel.y = (last.y - prev.y) / (last.t - prev.t);
+      const m = Math.hypot(vel.x, vel.y); if (m > 900) { vel.x *= 900 / m; vel.y *= 900 / m; }
+    }
+    // timing: use the snapshot's server time mapped through the smoothed clock offset (toffS), NOT its raw arrival
     // time - arrivals jitter by ~+-8 ms on Windows timers, which made the replay window (and the camera) shake 30x/s.
     // The ping is smoothed too, so a new ping reading doesn't jolt the fish.
     const rawLat = Math.min(0.35, (this.ping || 60) / 1000);
     this._latS = this._latS === undefined ? rawLat : this._latS + (rawLat - this._latS) * Math.min(1, dt * 0.5);
-    const turn = SH.fishTurn(p.R) * (p.dashing ? 0.9 : 1), lat = this._latS, toff = this.toff || 0;
+    const dash = p.dashing, turn = SH.fishTurn(p.R) * (dash ? 0.9 : 1), lat = this._latS, toff = this.toffS ?? this.toff ?? 0;
+    const kf = dash ? 7 : 5, kl = dash ? 7 : 3.2;   // the server's forward-speed ease and sideways damping (Fish.update)
     const sim = (snap, v) => {
-      let a = snap.a, x = snap.x, y = snap.y;
-      const from = snap.t + toff - lat;
+      let a = snap.a, x = snap.x, y = snap.y, vx = v.x, vy = v.y;
+      const tgt = Math.hypot(vx, vy), from = snap.t + toff - lat;
       for (const h of hist) {
         if (h.t <= from) continue;
         a += clamp(angDiff(a, h.a), -turn * h.dt, turn * h.dt);
-        x += Math.cos(a) * v * h.dt; y += Math.sin(a) * v * h.dt;
+        const hx = Math.cos(a), hy = Math.sin(a);
+        let vf = vx * hx + vy * hy, vl = -vx * hy + vy * hx;
+        vf += (tgt - vf) * Math.min(1, h.dt * kf); vl -= vl * Math.min(1, h.dt * kl);
+        vx = hx * vf - hy * vl; vy = hy * vf + hx * vl;
+        x += vx * h.dt; y += vy * h.dt;
       }
       return { x, y, a };
     };
-    const r = sim(last, spd), e = p._err || (p._err = { x: 0, y: 0, a: 0 });
+    const r = sim(last, vel), e = p._err || (p._err = { x: 0, y: 0, a: 0 });
     if (p._predSnap && p._predSnap !== last) {           // a new snapshot: keep the picture continuous, fade the correction
       const o = sim(p._predSnap, p._predSpd);
       e.x += o.x - r.x; e.y += o.y - r.y; e.a += angDiff(r.a, o.a);
     }
-    p._predSnap = last; p._predSpd = spd;
+    p._predSnap = last; p._predSpd = vel;
     if (Math.hypot(e.x, e.y) > 300) { e.x = 0; e.y = 0; e.a = 0; }   // respawn / teleport: jump
     const k = Math.exp(-dt * 7); e.x *= k; e.y *= k; e.a *= k;
     const ox = p.x, oy = p.y;
@@ -1305,7 +1317,14 @@ class Game {
       const want = clamp(1 / 30 + (this._jit ?? 0.02) + 0.012, INTERP_MIN, INTERP_MAX), cur = this.interp;
       this.interp = want > cur ? Math.min(want, cur + dt * 0.05) : Math.max(want, cur - dt * 0.02);
     }
-    const rt = performance.now() / 1000 - (this.toff || 0) - this.interp, s = this._s || (this._s = {});
+    // toff follows the fastest snapshot at once (a fast one snaps it down by up to the jitter, 10-40 ms on Wi-Fi / 4G).
+    // Used raw, every snap moved the whole time line: the own fish's replay window and every other fish hopped.
+    // toffS follows it at most 5% of real time (invisible), and jumps only when far off (first snapshot, new room).
+    if (this.toff !== undefined) {
+      const d = this.toff - (this.toffS ?? this.toff);
+      this.toffS = this.toffS === undefined || Math.abs(d) > 0.25 ? this.toff : this.toffS + clamp(d, -dt * 0.05, dt * 0.05);
+    }
+    const rt = performance.now() / 1000 - (this.toffS ?? this.toff ?? 0) - this.interp, s = this._s || (this._s = {});
     if (this.fish.some(f => f.goneAt && rt >= f.goneAt)) {
       this.fish = this.fish.filter(f => { if (!f.goneAt || rt < f.goneAt) return true; if (this.fishMap.get(f.id) === f) this.fishMap.delete(f.id); return false; });
       if (this.player && !this.fishMap.has(this.player.id)) this.player = null;
