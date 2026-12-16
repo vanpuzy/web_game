@@ -109,10 +109,11 @@ export const foodWorth = it => it.kind === 'orb' ? it.value * SCALE_PER : it.val
 // Adaptive quality: drops a level when FPS sags, climbs back when there is headroom.
 //   dpr: max canvas pixel ratio · fish: fish drawn in full detail (the rest use a cheap silhouette)
 //   labels: name tags drawn · particles: particle cap · rays/caustics: decorative light layers
+// particles lowered 2026-12-16 (were 900 / 600 / 400 / 200): fights and crowds boosting filled the cap with bubbles
 export const QUALITY = [
-  { dpr: 2,    fish: 40, labels: 14, particles: 900,  rays: true,  caustics: true },   // fish: the nearest N on screen in full detail (+ any big on screen)
-  { dpr: 1.5,  fish: 24, labels: 11, particles: 600, rays: true,  caustics: false },   // caustics: 6 near-screen-size additive glows a frame, top level only (2026-12-16)
-  { dpr: 1,    fish: 12, labels: 9,  particles: 400,  rays: false, caustics: false },
+  { dpr: 2,    fish: 40, labels: 14, particles: 500,  rays: true,  caustics: true },   // fish: the nearest N on screen in full detail (+ any big on screen)
+  { dpr: 1.5,  fish: 24, labels: 11, particles: 400, rays: true,  caustics: false },   // caustics: 6 near-screen-size additive glows a frame, top level only (2026-12-16)
+  { dpr: 1,    fish: 12, labels: 9,  particles: 300,  rays: false, caustics: false },
   { dpr: 0.75, fish: 6,  labels: 7,  particles: 200,  rays: false, caustics: false },
 ];
 export const TORPEDO_TARGET = 100;                         // idle torpedoes on the whole map (was ~460: lighter for the server)
