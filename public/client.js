@@ -563,8 +563,11 @@ const INTERP = 0.1;   // render other entities this many seconds in the past (sm
 // INTERP_MIN..INTERP_MAX. A steady connection sees the others ~35 ms sooner; a jittery one gets a bigger cushion.
 // The max was 0.12: on Wi-Fi / 4G a ~100 ms hiccup outran it and the other fish stopped, then hopped. A steady
 // connection still sits near the min; only a jittery one grows the cushion.
-const INTERP_MIN = 0.06, INTERP_MAX = 0.2;
-const EXTRAP = 0.15;  // s: when snapshots are late, keep moving the others along their last heading this long, not stop
+// ?oldnet: the smoothing as it was before 2026-12-16 (max cushion 0.12 s, ~17 ms guess-ahead, no hop fading, inputs
+// every 15 ms), to compare on a real device when fish look shaky
+const OLDNET = typeof location !== 'undefined' && /[?&]oldnet\b/.test(location.search);
+const INTERP_MIN = 0.06, INTERP_MAX = OLDNET ? 0.12 : 0.2;
+const EXTRAP = OLDNET ? 0.5 / 30 : 0.15;  // s: when snapshots are late, keep moving the others along their last heading this long, not stop
 class CFish {
   constructor(id) {
     this.id = id; this.buf = []; this.name = '…'; this.human = false; this.isPlayer = false; this.alive = true;
@@ -1045,7 +1048,7 @@ class Game {
     const changed = Math.abs(angDiff(ls.a, c.angle)) > 0.004 || Math.abs(ls.th - c.throttle) > 0.02 || ls.d !== (c.dash ? 1 : 0) || Math.abs(angDiff(ls.aim, c.aim)) > 0.01;
     // at most ~33 inputs/s (was every 15 ms, ~60-66/s: twice what the server needs with 30 Hz snapshots; every input is
     // a socket read on the main thread plus a message to the room). The newest input is always the one applied.
-    if (!force && (now - this.lastSend < 30 || (!changed && now - this.lastSend < 100))) return;
+    if (!force && (now - this.lastSend < (OLDNET ? 15 : 30) || (!changed && now - this.lastSend < 100))) return;
     this.lastSend = now; ls.a = c.angle; ls.th = c.throttle; ls.d = c.dash ? 1 : 0; ls.aim = c.aim;
     this.sendJSON({ t: 'in', a: +c.angle.toFixed(3), th: +c.throttle.toFixed(2), d: c.dash ? 1 : 0, f: c.fire ? 1 : 0, aim: +c.aim.toFixed(3), hw, hh, ox, oy, rd });
     c.fire = false;
@@ -1105,7 +1108,10 @@ class Game {
   // last showed. A new snapshot that disagrees (knockback, aim assist...) is blended in over ~0.15 s, never snapped.
   predictSelf(p, dt) {
     const now = performance.now() / 1000, hist = this.inHist || (this.inHist = []);
-    hist.push({ t: now, dt, a: this.ctrl.angle });
+    // replay the heading the SERVER has been sent (inputs go out at most every 30 ms, see sendInput), not the one
+    // steered this frame: else every turn drifted from the server's answer and was pulled back each snapshot (shake)
+    const ls = this._sent, sa = ls && ls.a !== 9 ? ls.a : this.ctrl.angle;
+    hist.push({ t: now, dt, a: sa });
     while (hist.length && hist[0].t < now - 1) hist.shift();
     const buf = p.buf, last = buf && buf[buf.length - 1];
     if (!last || last.arr === undefined || dt <= 0) return;
@@ -1356,7 +1362,7 @@ class Game {
         }
       }
       f._leSnap = newest;
-      if ((jx || jy) && Math.abs(jx) + Math.abs(jy) < 150) { le.x += jx * (1 - w); le.y += jy * (1 - w); le.a += ja * (1 - w); }   // (not a teleport)
+      if (!OLDNET && (jx || jy) && Math.abs(jx) + Math.abs(jy) < 150) { le.x += jx * (1 - w); le.y += jy * (1 - w); le.a += ja * (1 - w); }   // (not a teleport)
       if (le.x || le.y || le.a) {
         const k = Math.exp(-dt * 12); le.x *= k; le.y *= k; le.a *= k;
         if (Math.abs(le.x) + Math.abs(le.y) < 0.05 && Math.abs(le.a) < 1e-3) le.x = le.y = le.a = 0;
