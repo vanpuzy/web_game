@@ -2114,7 +2114,9 @@ class Game {
 
   /* ---------- setup / helpers ---------- */
   resize() {
-    this.dpr = Math.min(this.qual.dpr, window.devicePixelRatio || 1);
+    // and at most ~4.2 million canvas pixels: a 4K / retina screen at dpr 2 was 8+ MP a frame (4x a 1080p one) for detail
+    // hard to see in motion; 1080p, 1440p and phones are below the cap and unchanged
+    this.dpr = Math.min(this.qual.dpr, window.devicePixelRatio || 1, Math.sqrt(4.2e6 / Math.max(1, innerWidth * innerHeight)));
     this.w = innerWidth; this.h = innerHeight;
     this.canvas.width = Math.floor(this.w * this.dpr); this.canvas.height = Math.floor(this.h * this.dpr);
   }
