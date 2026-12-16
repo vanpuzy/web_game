@@ -263,7 +263,7 @@ wss.on('connection', (ws, req) => {
     }
     if (m.t === 'store') {       // spend ★: buy / equip / claim
       let err;
-      if (m.op === 'buy') err = accounts.storeBuy(c.acct, m.item);
+      if (m.op === 'buy') err = m.item === 'noAds' && !ADS ? 'no-ads-yet' : accounts.storeBuy(c.acct, m.item);
       else if (m.op === 'equip') err = accounts.equip(c.acct, String(m.slot), m.id ? String(m.id) : '');
       else if (m.op === 'claimVip') err = accounts.claimVip(c.acct);
       else if (m.op === 'claimPass') err = accounts.claimPass(c.acct, m.tier, !!m.prem);

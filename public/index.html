@@ -96,6 +96,7 @@
   .btn.buy{background:linear-gradient(180deg,#ffe58a,#ffb21f);box-shadow:0 6px 0 #b9770a,0 10px 30px rgba(255,190,40,.45);font-size:18px}
   .btn.cant{background:linear-gradient(180deg,#5d7686,#3a5263);color:#cfe3ee;box-shadow:0 6px 0 #243846;font-size:18px}
   #deathStars{margin:-4px 0 14px;font-size:17px;font-weight:800;color:#ffd76a;min-height:20px}
+  #adDoubleBtn{display:block;width:100%;margin:-6px 0 12px;padding:10px;font-size:15px}#adDoubleBtn.hidden{display:none}
   /* accounts: social login, history, replay + share */
   #acct{margin:-6px 0 12px;font-size:13px;color:#9fc3d6;display:flex;gap:8px;justify-content:center;align-items:center;flex-wrap:wrap}
   .lbtn{border:none;border-radius:10px;padding:7px 12px;font-size:13px;font-weight:800;cursor:pointer;color:#fff}
@@ -296,6 +297,7 @@
       <div class="stat"><div class="v" id="stExtract">0</div><div class="l">Scales Extracted</div></div>
     </div>
     <div id="deathStars"></div>
+    <button class="lbtn buyb hidden" id="adDoubleBtn"></button>
     <div id="clipTabs"></div>
     <div id="replay" class="hidden"><video id="replayVid" muted loop playsinline autoplay></video></div>
     <div class="shareRow">

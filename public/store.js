@@ -112,11 +112,12 @@ export class Store {
   premiumTab(p, vip) {
     const until = vip ? new Date(p.vipUntil).toLocaleDateString() : '';
     const gift = p.vipGift && COS[p.vipGift];
+    // "Remove ads" is only sold while the server shows ads (p.ads); before that it would be paying for nothing
     return `<div class="prem">
-      <div class="pcard"><div class="pc-i">🚫</div><div class="pc-t"><b>Remove ads</b><br><small>No ads between games, forever.</small></div>
-        ${p.noAds ? '<span class="own">✔ Active</span>' : `<button class="lbtn buyb" data-buy="noAds">★ ${fmt(PREMIUM_PRICE.noAds)}</button>`}</div>
+      ${p.ads ? `<div class="pcard"><div class="pc-i">🚫</div><div class="pc-t"><b>Remove ads</b><br><small>No ads between games, forever.</small></div>
+        ${p.noAds ? '<span class="own">✔ Active</span>' : `<button class="lbtn buyb" data-buy="noAds">★ ${fmt(PREMIUM_PRICE.noAds)}</button>`}</div>` : ''}
       <div class="pcard vip"><div class="pc-i">👑</div><div class="pc-t"><b>VIP · ${VIP_DAYS} days</b><br>
-        <small>No ads · +${VIP_STAR_BONUS * 100}% ★ every game · a VIP-only item every month · VIP badge</small>
+        <small>${p.ads ? 'No ads · ' : ''}+${VIP_STAR_BONUS * 100}% ★ every game · a VIP-only item every month · VIP badge</small>
         ${vip ? `<br><small class="good">Active until ${esc(until)}</small>` : ''}</div>
         <button class="lbtn buyb" data-buy="vip">${vip ? 'Extend' : 'Get'} · ★ ${fmt(PREMIUM_PRICE.vip)}</button></div>
       ${gift ? `<div class="pcard gift"><div class="pc-i">${gift.icon}</div><div class="pc-t"><b>This month's VIP gift</b><br><small>${esc(gift.name)}</small></div>

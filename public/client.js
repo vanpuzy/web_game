@@ -913,6 +913,7 @@ class Game {
         if (m.rid) { this.lastRid = m.rid; this.updateShareUI(); }
         this.prof = { ...m, stars: m.stars };
         this.ads.setup(m.ads);
+        if (!this.ads.cfg) this.prof.ads = null;      // the app (or a server without ads): don't sell "Remove ads" here
         if (m.vipBonus) this.lastGainVip = m.vipBonus;
         if (m.paid) { this.sfx('evolve'); this.shopMsg(`Payment received: you now have ${m.stars.toLocaleString()} ★`, true); this.store.msg('Payment received, thank you! ★ added.', true); }
         this.updateShopUI(); this.updateAcctUI(); this.store.render(); this.updateEmoteBar();
