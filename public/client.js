@@ -885,7 +885,7 @@ class Game {
       // events and our death happen on the server at "now"; the world is drawn INTERP s in the past, so hold them
       // back by INTERP: a kill then shows when the spear tip actually reaches the belly on screen
       case 'ev': setTimeout(() => { for (const e of m.e) this.onEvent(e); }, this.interp * 1000); break;
-      case 'lb': this.lb = m; if (m.mm && m.mm.a) this.radar = Uint8Array.from(atob(m.mm.a), ch => ch.charCodeAt(0)); this.onLbExtras(m); break;   // radar comes every other lb: keep the last one
+      case 'lb': this.lb = m; if (m.mm && m.mm.a) { this.radar = Uint8Array.from(atob(m.mm.a), ch => ch.charCodeAt(0)); this.radarV = (this.radarV || 0) + 1; } this.onLbExtras(m); break;   // radar comes every other lb: keep the last one
       // our death: while it is held back, slide the picture from "your time line" (predicted you, extrapolated
       // neighbours) back to the server's own past view, so it shows the spear point really in the belly
       case 'died': if (this.state === 'playing') this._dieT0 = performance.now() / 1000; setTimeout(() => { this._dieT0 = 0; this.onDied(m); }, this.interp * 1000); break;
@@ -2000,7 +2000,29 @@ class Game {
   }
 
   /* ---------- HUD parts that read server summaries ---------- */
+  // HUD pieces (leaderboard, radar, F readout) are painted into their own small canvas and only repainted when what
+  // they show changes (key); every other frame is one drawImage. Drawing their text / ~450 radar dots each frame cost more.
+  hudLayer(name, key, w, h, paint) {
+    const L = this._hud || (this._hud = {}), dpr = this.dpr, P = 2;   // P: room for the panels' 1 px outline
+    const c = L[name] || (L[name] = { cv: document.createElement('canvas'), key: null });
+    key += '|' + w + '|' + h + '|' + dpr;
+    if (c.key !== key) {
+      c.key = key;
+      c.cv.width = Math.ceil((w + P * 2) * dpr); c.cv.height = Math.ceil((h + P * 2) * dpr);   // (also clears it)
+      const g = c.cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, P * dpr, P * dpr); paint(g);
+    }
+    return c;
+  }
+  blitHud(ctx, c, x, y, w, h) { ctx.drawImage(c.cv, x - 2, y - 2, w + 4, h + 4); }
   drawLeaderboard(ctx, x, y, w, n) {
+    const lb = this.lb, top = lb.top.slice(0, n), pRank = lb.me || 0, extra = pRank > n && this.player ? 1 : 0;
+    const h = 36 + (top.length + extra) * 21 + 6;
+    let key = n + '|' + this.myId + '|' + pRank + '|' + (lb.bty ? lb.bty.join(',') : '');
+    for (const r of top) key += '|' + r.join(',');
+    if (extra) { const p = this.player; key += '|' + p.id + ',' + p.name + ',' + p.scales + ',' + p.level; }
+    this.blitHud(ctx, this.hudLayer('lb', key, w, h, g => this.paintLeaderboard(g, 0, 0, w, n)), x, y, w, h);
+  }
+  paintLeaderboard(ctx, x, y, w, n) {
     const lb = this.lb, top = lb.top.slice(0, n), me = this.myId;
     const pRank = lb.me || 0, extra = pRank > n && this.player ? 1 : 0;
     const lh = 21, h = 36 + (top.length + extra) * lh + 6;
@@ -2039,18 +2061,22 @@ class Game {
     const p = this.player, mm = this.lb.mm || { f: [] };
     // radar: every fish as a dot, coloured by size relative to you: red = bigger (danger), green = smaller (prey), pale = about your size
     const rd = this.radar;
-    if (rd) {
-      const k = WORLD.w / 256 * s, mb = p ? Math.log2(p.scales + 1) * 18 : 60, dot = size < 120 ? 1.3 : 2;
-      const cols = ['rgba(120,255,170,0.75)', 'rgba(230,240,255,0.6)', 'rgba(255,95,95,0.8)'];
-      for (let c = 0; c < 3; c++) {
-        ctx.fillStyle = cols[c];
-        for (let i = 0; i < rd.length; i += 3) {
-          const d = rd[i + 2] - mb, cls = d > 5 ? 2 : d < -5 ? 0 : 1;
-          if (cls !== c) continue;
-          const r = dot * (0.45 + rd[i + 2] / 160);   // bigger fish = bigger dot
-          ctx.fillRect(ox + (rd[i] + 0.5) * k - r / 2, oy + (rd[i + 1] + 0.5) * k - r / 2, r, r);
+    if (rd) {   // repainted when a new radar arrives (1/s), your size changes or the zone moves (see hudLayer)
+      const iw = size - 12, mb = p ? Math.log2(p.scales + 1) * 18 : 60;
+      const key = this.radarV + '|' + Math.round(mb * 4) + '|' + Math.round(Z.x0) + '|' + Math.round(Z.y0) + '|' + Math.round(Z.s);
+      this.blitHud(ctx, this.hudLayer('radar', key, iw, iw, g => {
+        const k = WORLD.w / 256 * s, dot = size < 120 ? 1.3 : 2, lx = -Z.x0 * s, ly = -Z.y0 * s;   // layer origin = (bx, by)
+        const cols = ['rgba(120,255,170,0.75)', 'rgba(230,240,255,0.6)', 'rgba(255,95,95,0.8)'];
+        for (let c = 0; c < 3; c++) {
+          g.fillStyle = cols[c];
+          for (let i = 0; i < rd.length; i += 3) {
+            const d = rd[i + 2] - mb, cls = d > 5 ? 2 : d < -5 ? 0 : 1;
+            if (cls !== c) continue;
+            const r = dot * (0.45 + rd[i + 2] / 160);   // bigger fish = bigger dot
+            g.fillRect(lx + (rd[i] + 0.5) * k - r / 2, ly + (rd[i + 1] + 0.5) * k - r / 2, r, r);
+          }
         }
-      }
+      }), bx, by, iw, iw);
     }
     // food rain: a pulsing gold circle
     const fz = this.frenzy;
@@ -2500,12 +2526,14 @@ class Game {
     for (const f of this.fish) {
       const tr = f.trail, n = tr.length;
       if (!n || !f.alive || !this.detailSet.has(f)) continue;
-      const R = f.R;
-      ctx.fillStyle = `hsl(${f.hue},45%,62%)`;
+      const R = f.R, W = this.wt;
+      if (f._trH !== f.hue) { f._trH = f.hue; f._trC = `hsl(${f.hue},45%,62%)`; }
+      ctx.fillStyle = f._trC;
       for (let i = 0; i < n; i++) {
         const g = tr[i];
         ctx.globalAlpha = 0.16 * ((i + 1) / n) * f.boostGlow;
-        ctx.save(); ctx.translate(g.x, g.y); ctx.rotate(g.a);
+        const c = Math.cos(g.a) * W.k, sn = Math.sin(g.a) * W.k;   // translate + rotate in one call (no save / restore)
+        ctx.setTransform(c, sn, -sn, c, W.ox + g.x * W.k, W.oy + g.y * W.k);
         ctx.beginPath();
         ctx.moveTo(1.25 * R, 0);
         ctx.bezierCurveTo(1.05 * R, -0.66 * R, -0.55 * R, -0.7 * R, -1.32 * R, -0.08 * R);
@@ -2513,9 +2541,9 @@ class Game {
         ctx.lineTo(-1.32 * R, 0.08 * R);
         ctx.bezierCurveTo(-0.55 * R, 0.7 * R, 1.05 * R, 0.66 * R, 1.25 * R, 0);
         ctx.fill();
-        ctx.restore();
       }
     }
+    ctx.setTransform(this.wt.k, 0, 0, this.wt.k, this.wt.ox, this.wt.oy);
     ctx.globalAlpha = 1;
   }
   drawSeafloor(ctx, x0, y0, x1, y1) {
@@ -3336,7 +3364,11 @@ class Game {
     // boost panel: right above the minimap (below it on touch, where the minimap sits top-left)
     if (showStam) this.drawStamina(ctx, p, touch ? 12 : W - 182, touch ? 12 + mm + 6 : H - 182 - 36, mm);
     if (this.state === 'playing' && p && p.alive) this.drawBottomBar(ctx, p, touch);
-    if (this.perf.showFps) this.drawPerfReadout(ctx, W, touch ? 112 : 6);
+    if (this.perf.showFps) {   // 27 pieces of measured text: repainted 4x a second, not every frame
+      const now = performance.now();
+      if (!(now - this._pfT < 250)) { this._pfT = now; this._pfK = (this._pfK || 0) + 1; }
+      this.blitHud(ctx, this.hudLayer('perf', String(this._pfK), W, 50, g => this.drawPerfReadout(g, W, 0)), 0, touch ? 112 : 6, W, 50);
+    }
     if (touch && this.state === 'playing' && p && p.alive) this.drawSticks(ctx, p);
     this.drawFrenzyArrow(ctx); this.drawTip(ctx);
     this.drawBanner(ctx);
