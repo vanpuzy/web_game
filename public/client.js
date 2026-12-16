@@ -45,7 +45,7 @@ const atlasPages = []; let atlasFree = Infinity;
 // drop every pre-rendered sprite: they are re-drawn on demand (after the browser lost the GPU canvases)
 function purgeSprites() {
   atlasPages.length = 0; atlasFree = Infinity;
-  glowCache.clear(); bloomCache.clear(); planktonCache.clear(); scaleCache.clear();
+  glowCache.clear(); planktonCache.clear(); scaleCache.clear();
 }
 // did the browser drop our sprite canvases? (GPU reset, driver hiccup, out of video memory)
 const spritesLost = () => atlasPages.some(p => p.g.isContextLost && p.g.isContextLost());
@@ -82,23 +82,6 @@ function glowSprite(h, s, l) {
   return sp;
 }
 
-// Soft halo for pellet bloom: smooth falloff and no hard core, so stacked halos merge into one round blob
-const bloomCache = new Map();
-function bloomSprite(h) {
-  h = normHue(h, 10);
-  let sp = bloomCache.get(h);
-  if (sp) return sp;
-  const c = document.createElement('canvas'); c.width = c.height = 64;
-  const g = c.getContext('2d'), grad = g.createRadialGradient(32, 32, 0, 32, 32, 32);
-  grad.addColorStop(0, `hsla(${h},100%,72%,1)`);
-  grad.addColorStop(0.35, `hsla(${h},100%,60%,0.5)`);
-  grad.addColorStop(0.7, `hsla(${h},100%,50%,0.12)`);
-  grad.addColorStop(1, `hsla(${h},100%,50%,0)`);
-  g.fillStyle = grad; g.fillRect(0, 0, 64, 64);
-  sp = atlasStore(c); bloomCache.set(h, sp);
-  return sp;
-}
-
 // Plankton sprite: glow + 4 tendrils + bright core, pre-rendered in 8 rotation frames (1 drawImage per plankton)
 const PLK_FRAMES = 8, planktonCache = new Map();
 function planktonSprite(h, rich, frame) {
@@ -109,10 +92,11 @@ function planktonSprite(h, rich, frame) {
   c = document.createElement('canvas'); c.width = c.height = 64;
   const g = c.getContext('2d'), u = 32 / 3.4;            // 1 unit = plankton.size
   const grad = g.createRadialGradient(32, 32, 0, 32, 32, 32);
-  grad.addColorStop(0, `hsla(${h},100%,70%,0.9)`); grad.addColorStop(0.3, `hsla(${h},100%,60%,0.4)`); grad.addColorStop(1, `hsla(${h},100%,55%,0)`);
+  // bright enough on its own: pellets are drawn normally now, without the additive bloom halos (2026-12-16)
+  grad.addColorStop(0, `hsla(${h},100%,78%,1)`); grad.addColorStop(0.3, `hsla(${h},100%,66%,0.6)`); grad.addColorStop(0.65, `hsla(${h},100%,60%,0.16)`); grad.addColorStop(1, `hsla(${h},100%,55%,0)`);
   g.fillStyle = grad; g.fillRect(0, 0, 64, 64);
   const r = 0.6 * u, rot = frame / PLK_FRAMES * (TAU / 4);
-  g.strokeStyle = `hsla(${h},100%,78%,0.95)`; g.lineWidth = Math.max(1.5, r * 0.4); g.lineCap = 'round';
+  g.strokeStyle = `hsla(${h},100%,84%,1)`; g.lineWidth = Math.max(1.5, r * 0.4); g.lineCap = 'round';
   g.beginPath();
   for (let k = 0; k < 4; k++) {
     const a = rot + k * TAU / 4, l = r * (k % 2 ? 2.4 : 2.0);
@@ -791,7 +775,8 @@ const escHTML = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '
 class Game {
   constructor() {
     this.canvas = document.getElementById('c');
-    this.ctx = this.canvas.getContext('2d');
+    // opaque: every frame paints the whole background, so the browser needn't blend the canvas with the page behind it
+    this.ctx = this.canvas.getContext('2d', { alpha: false });
     // the browser can drop the GPU canvas (driver reset, alt-tab, low video memory): rebuild the sprites when it comes back
     this.canvas.addEventListener('contextlost', e => { e.preventDefault && e.preventDefault(); this.lastErr = 'canvas lost'; });
     this.canvas.addEventListener('contextrestored', () => this.rebuildSprites('restored'));
@@ -803,7 +788,7 @@ class Game {
     this.detailSet = new Set(); this.drawList = [];
     this.resize(); addEventListener('resize', () => this.resize());
     this.time = 0; this.state = 'menu';
-    this.fish = []; this.fishMap = new Map(); this.items = []; this.itemMap = new Map(); this.itemsDirty = false;
+    this.fish = []; this.fishMap = new Map(); this.items = []; this.itemMap = new Map();   // items: the same objects as itemMap, each knows its index (it._i)
     this.torpedoes = []; this.torpMap = new Map(); this.particles = []; this.texts = [];
     this.rocks = []; this.names = new Map();
     this.cam = { x: WORLD.w / 2, y: WORLD.h / 2, zoom: 0.6, shake: 0, ox: 0, oy: 0 };
@@ -831,6 +816,7 @@ class Game {
     this.setupUI();
     this.connect();
     this.last = performance.now();
+    this.fpsCap = !/[?&]uncapped\b/.test(location.search);
     requestAnimationFrame(t => this.loop(t));
   }
 
@@ -1009,7 +995,10 @@ class Game {
       const kind = v.getUint8(o + 8), h = dqHue(v.getUint8(o + 9)), size = v.getUint8(o + 10) / 10 * PELLET_DRAW_K, left = v.getUint8(o + 11);
       const it = { id, x, y, tx: x, ty: y, h, size, phase: rand(0, TAU), kind: kind === 2 ? 'orb' : 'plankton', rich: kind === 1,
         ttl: kind === 3 ? Math.max(0.5, left) : 0, life: left >= 255 ? Infinity : Math.max(1, left), age: 0, rot: rand(0, TAU), spin: rand(-1.6, 1.6) };   // left 255 = stays until eaten
-      this.itemMap.set(id, it); this.itemsDirty = true;
+      // kept in place (no new array per snapshot = no GC hitches): a new item goes on the end, see the removal below
+      const old = this.itemMap.get(id);
+      if (old) { it._i = old._i; this.items[it._i] = it; } else { it._i = this.items.length; this.items.push(it); }
+      this.itemMap.set(id, it);
     }
     const nM = v.getUint16(o, true); o += 2;
     for (let i = 0; i < nM; i++, o += MOVE_BYTES) {
@@ -1017,8 +1006,12 @@ class Game {
       if (it) { it.tx = v.getUint16(o + 4, true) / NET.POSQ; it.ty = v.getUint16(o + 6, true) / NET.POSQ; }
     }
     const nG = v.getUint16(o, true); o += 2;
-    for (let i = 0; i < nG; i++, o += GONE_BYTES) { if (this.itemMap.delete(v.getUint32(o, true))) this.itemsDirty = true; }
-    if (this.itemsDirty) { this.items = Array.from(this.itemMap.values()); this.itemsDirty = false; }
+    for (let i = 0; i < nG; i++, o += GONE_BYTES) {   // removed by moving the last item into its slot
+      const id = v.getUint32(o, true), it = this.itemMap.get(id); if (!it) continue;
+      this.itemMap.delete(id);
+      const last = this.items.pop();
+      if (last !== it) { this.items[it._i] = last; last._i = it._i; }
+    }
   }
   // send controls (~60 Hz, and at once when firing)
   sendInput(force) {
@@ -1845,6 +1838,11 @@ class Game {
   }
   loop(now) {
     requestAnimationFrame(t => this.loop(t));      // first: an error in this frame must not stop the game
+    // 120/144 Hz+ screens: draw every other refresh or so (~60-72 FPS). Drawing at the full rate doubled the work, so
+    // phones / laptops heated up, throttled and only then started to stutter. ?uncapped draws every refresh.
+    const ri = now - (this._rafT ?? now); this._rafT = now;
+    if (ri > 0 && ri < 50) this._rafAvg = this._rafAvg ? this._rafAvg + (ri - this._rafAvg) * 0.05 : ri;
+    if (this.fpsCap && this._rafAvg < 10 && now - this.last < 1000 / 60 - this._rafAvg * 0.5) return;
     const w0 = performance.now();
     try { this.frame(now); }
     catch (err) {
@@ -2311,9 +2309,13 @@ class Game {
     // background (screen space)
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
-    const bg = ctx.createLinearGradient(0, 0, 0, this.h);
-    bg.addColorStop(0, '#06345a'); bg.addColorStop(1, '#021326');
-    ctx.fillStyle = bg; ctx.fillRect(0, 0, this.w, this.h);
+    if (!this._bg || this._bgH !== this.h) {   // built once per window height, not every frame
+      this._bgH = this.h; this._bg = ctx.createLinearGradient(0, 0, 0, this.h);
+      this._bg.addColorStop(0, '#06345a'); this._bg.addColorStop(1, '#021326');
+      this._rayG = ctx.createLinearGradient(0, 0, 0, this.h);   // light rays: one gradient, each ray's brightness via globalAlpha
+      this._rayG.addColorStop(0, 'rgb(140,220,255)'); this._rayG.addColorStop(1, 'rgba(140,220,255,0)');
+    }
+    ctx.fillStyle = this._bg; ctx.fillRect(0, 0, this.w, this.h);
     // world transform
     const wk = dpr * z, wox = dpr * (this.w / 2 - cam.x * z + cam.ox), woy = dpr * (this.h / 2 - cam.y * z + cam.oy);
     this.wt = { k: wk, ox: wox, oy: woy };
@@ -2567,26 +2569,13 @@ class Game {
     ctx.restore();
   }
   drawItems(ctx, x0, y0, x1, y1) {
-    ctx.globalCompositeOperation = 'lighter';
     const t = this.time;
-    // slither.io-style bloom: every pellet carries a wide, faint halo drawn additively, so a lone pellet barely glows
-    // but a clump (boost trail, death jackpot) stacks into one big bright blob that burns toward white in the middle
+    // pellets are drawn normally (no additive blending, no bloom halos): the halos were ~4x a pellet's area each and
+    // stacked by the hundred in boost trails and jackpots; the plankton sprite itself is brighter instead (2026-12-16)
     // one pass picks the pellets on screen (the 3 loops below used to test all of them each); their sprites are looked up
     // once per pellet and kept on it (was 2-3 string keys + map lookups per pellet per frame)
     const vis = this._itVis || (this._itVis = []); vis.length = 0;
     for (const it of this.items) if (!(it.x < x0 - 70 || it.x > x1 + 70 || it.y < y0 - 70 || it.y > y1 + 70)) vis.push(it);
-    if (this.quality < 3) {
-      // the halos are big and additive: a boost trail (a pellet every 12-120 px) or a death jackpot stacked hundreds of them
-      // = the GPU drew the screen many times over and the FPS dropped while boosting. Past BLOOM_N pellets on screen the
-      // halos shrink so their total area stays the same (a clump still adds up to a bright blob).
-      const n = vis.length, BLOOM_N = 120, bk = n > BLOOM_N ? Math.sqrt(BLOOM_N / n) : 1;
-      for (const it of vis) {
-        const orb = it.kind === 'orb', s = it.size * (orb ? 5.5 : 6.5) * bk * (1 + Math.sin(t * 2.2 + it.phase) * 0.12);
-        ctx.globalAlpha = orb ? 0.2 : 0.16;
-        if (it._bh !== it.h) { it._bh = it.h; it._bs = bloomSprite(it.h); }
-        blit(ctx, it._bs, it.x - s, it.y - s, s * 2, s * 2);
-      }
-    }
     for (const it of vis) {
       if (it.x < x0 - 45 || it.x > x1 + 45 || it.y < y0 - 45 || it.y > y1 + 45) continue;   // margin covers the glow, so pellets don't pop at screen edges
       if (it.kind === 'plankton') {
@@ -2599,14 +2588,13 @@ class Game {
       } else {
         const fade = it.life - it.age < 3 ? (it.life - it.age) / 3 : 1;
         const s = it.size * 2.1;
-        ctx.globalAlpha = 0.4 * fade;
+        ctx.globalAlpha = 0.55 * fade;   // a little stronger than the old additive 0.4: drawn normally now
         if (it._gh !== it.h) { it._gh = it.h; it._gs = glowSprite(it.h, 100, 60); it._gs2 = glowSprite(it.h, 30, 95); }
         blit(ctx, it._gs, it.x - s, it.y - s, s * 2, s * 2);
         const glint = Math.max(0, (Math.abs(Math.cos(t * 3.2 + it.phase)) - 0.9) / 0.1);   // flash when the scale faces us
         if (glint > 0) { const gs = it.size * 1.6; ctx.globalAlpha = glint * 0.9 * fade; blit(ctx, it._gs2, it.x - gs, it.y - gs, gs * 2, gs * 2); }
       }
     }
-    ctx.globalCompositeOperation = 'source-over';
     // dropped scales: tumble and flip like sequins sinking through water
     for (const it of vis) {
       if (it.kind !== 'orb' || it.x < x0 - 20 || it.x > x1 + 20 || it.y < y0 - 20 || it.y > y1 + 20) continue;
@@ -2753,9 +2741,7 @@ class Game {
     if (this.qual.rays) for (let i = 0; i < 5; i++) {
       const x = ((i * 0.23 + Math.sin(t * 0.05 + i) * 0.1) % 1) * this.w * 1.4 - this.w * 0.2;
       const wdt = 80 + i * 30;
-      const g = ctx.createLinearGradient(0, 0, 0, this.h);
-      g.addColorStop(0, `rgba(140,220,255,${0.05 + 0.02 * Math.sin(t * 0.7 + i)})`); g.addColorStop(1, 'rgba(140,220,255,0)');
-      ctx.fillStyle = g;
+      ctx.globalAlpha = 0.05 + 0.02 * Math.sin(t * 0.7 + i); ctx.fillStyle = this._rayG;
       ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x + wdt, 0); ctx.lineTo(x + wdt + 260, this.h); ctx.lineTo(x + 200, this.h); ctx.closePath(); ctx.fill();
     }
     // drifting motes (parallax)

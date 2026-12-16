@@ -111,8 +111,8 @@ export const foodWorth = it => it.kind === 'orb' ? it.value * SCALE_PER : it.val
 //   labels: name tags drawn · particles: particle cap · rays/caustics: decorative light layers
 export const QUALITY = [
   { dpr: 2,    fish: 40, labels: 14, particles: 900,  rays: true,  caustics: true },   // fish: the nearest N on screen in full detail (+ any big on screen)
-  { dpr: 1.5,  fish: 24, labels: 11, particles: 600, rays: true,  caustics: true },
-  { dpr: 1,    fish: 12, labels: 9,  particles: 400,  rays: false, caustics: true },
+  { dpr: 1.5,  fish: 24, labels: 11, particles: 600, rays: true,  caustics: false },   // caustics: 6 near-screen-size additive glows a frame, top level only (2026-12-16)
+  { dpr: 1,    fish: 12, labels: 9,  particles: 400,  rays: false, caustics: false },
   { dpr: 0.75, fish: 6,  labels: 7,  particles: 200,  rays: false, caustics: false },
 ];
 export const TORPEDO_TARGET = 100;                         // idle torpedoes on the whole map (was ~460: lighter for the server)
