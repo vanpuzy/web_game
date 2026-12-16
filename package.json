@@ -4,7 +4,8 @@
   "description": "Jabfish.io: Scale & Torpedo - online multiplayer (Node.js server + browser client)",
   "scripts": {
     "start": "node --env-file-if-exists=.env server/index.js",
-    "dev": "node --env-file-if-exists=.env --watch server/index.js"
+    "dev": "node --env-file-if-exists=.env --watch server/index.js",
+    "deploy": "git push origin main && ssh root@spearsea.duckdns.org /root/web_game/tools/deploy.sh"
   },
   "repository": {
     "type": "git",
