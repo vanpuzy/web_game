@@ -173,11 +173,14 @@ function hslCol(h, s, l) {
   return c;
 }
 class Particle {
-  constructor(x, y, vx, vy, life, size, h, s, l, type, drag, grow) {
+  constructor(x, y, vx, vy, life, size, h, s, l, type, drag, grow) { this.init(x, y, vx, vy, life, size, h, s, l, type, drag, grow); }
+  init(x, y, vx, vy, life, size, h, s, l, type, drag, grow) {   // reused from a pool: boosting made hundreds a second = GC hitches
+    this.a = 0; this.spr = null; this.col = null;
     this.x = x; this.y = y; this.vx = vx; this.vy = vy; this.life = life; this.max = life; this.size = size;
     this.h = h; this.s = s; this.l = l; this.type = type; this.drag = drag; this.grow = grow;
     // looked up once here, not every frame
     if (type === 'glow') this.spr = glowSprite(h, s, l); else this.col = hslCol(h, s, l);
+    return this;
   }
   update(dt) {
     this.life -= dt;
@@ -570,7 +573,10 @@ class Sound {
 /* =====================================================================
    Client-side fish: what the server tells us + purely visual state
    ===================================================================== */
-const INTERP = 0.1;   // render other entities this many seconds in the past (smooth between 30 Hz snapshots)
+const INTERP = 0.1;   // render other entities this many seconds in the past (smooth between 30 Hz snapshots): the start value
+// game.interp adapts it to the connection: one snapshot gap + how late snapshots arrive (their jitter) + a margin,
+// INTERP_MIN..INTERP_MAX. A steady connection sees the others ~35 ms sooner; a jittery one gets a bigger cushion.
+const INTERP_MIN = 0.06, INTERP_MAX = 0.12;
 class CFish {
   constructor(id) {
     this.id = id; this.buf = []; this.name = '…'; this.human = false; this.isPlayer = false; this.alive = true;
@@ -602,8 +608,8 @@ function sampleBuf(buf, rt, out) {
 }
 // where the buffer puts a fish at time t (no buffer trimming): interpolated, or extrapolated from the last two
 // snapshots up to 0.25 s past the newest one. Used to draw fish near you on YOUR time line (see updateEntities).
-function sampleAhead(buf, t, out) {
-  const n = buf.length; if (!n) return false;
+function sampleAhead(buf, t, out, drop = 0) {   // drop = 1: as if the newest snapshot hadn't arrived yet
+  const n = buf.length - drop; if (n <= 0) return false;
   const z = buf[n - 1];
   if (t >= z.t || n === 1) {
     const y = n > 1 ? buf[n - 2] : z, span = z.t - y.t, k = span > 1e-4 ? Math.min(0.25, t - z.t) / span : 0;
@@ -808,7 +814,7 @@ class Game {
     try { this.tipsSeen = new Set(JSON.parse(localStorage.getItem('spearfish_tips') || '[]')); } catch (e) { this.tipsSeen = new Set(); }
     this.deathTimer = -1; this.death = null;
     this.selectedHue = SKIN_HUES[0];
-    this.aimAngle = 0; this.lastSend = 0; this.ping = 0; this.toff = undefined; this.roomId = 0;
+    this.aimAngle = 0; this.lastSend = 0; this.ping = 0; this.toff = undefined; this.roomId = 0; this.interp = INTERP;
     this.motes = Array.from({ length: 70 }, () => ({ x: Math.random(), y: Math.random(), z: rand(0.2, 1), s: rand(0.6, 2) }));
     this.sound = new Sound();
     this.input = new Input(this);
@@ -892,11 +898,11 @@ class Game {
       case 'checkoutRes': this.store.onCheckout(m); break;
       // events and our death happen on the server at "now"; the world is drawn INTERP s in the past, so hold them
       // back by INTERP: a kill then shows when the spear tip actually reaches the belly on screen
-      case 'ev': setTimeout(() => { for (const e of m.e) this.onEvent(e); }, INTERP * 1000); break;
+      case 'ev': setTimeout(() => { for (const e of m.e) this.onEvent(e); }, this.interp * 1000); break;
       case 'lb': this.lb = m; if (m.mm && m.mm.a) this.radar = Uint8Array.from(atob(m.mm.a), ch => ch.charCodeAt(0)); this.onLbExtras(m); break;   // radar comes every other lb: keep the last one
       // our death: while it is held back, slide the picture from "your time line" (predicted you, extrapolated
       // neighbours) back to the server's own past view, so it shows the spear point really in the belly
-      case 'died': if (this.state === 'playing') this._dieT0 = performance.now() / 1000; setTimeout(() => { this._dieT0 = 0; this.onDied(m); }, INTERP * 1000); break;
+      case 'died': if (this.state === 'playing') this._dieT0 = performance.now() / 1000; setTimeout(() => { this._dieT0 = 0; this.onDied(m); }, this.interp * 1000); break;
       case 'pong': {   // median of the last 5 readings: one slow frame on the phone doesn't show up as a ping spike
         const pg = this._pings || (this._pings = []); pg.push(Math.max(0, (this._rxT || performance.now()) - m.c)); if (pg.length > 5) pg.shift();
         this.ping = Math.round([...pg].sort((x, y) => x - y)[pg.length >> 1]);
@@ -937,6 +943,9 @@ class Game {
     const st = v.getFloat64(o, true); o += 8;
     const nowS = performance.now() / 1000, off = nowS - st;
     if (this.toff === undefined || off < this.toff) this.toff = off; else this.toff += (off - this.toff) * 0.02;   // track the fastest delivery
+    // how late this one came compared with the fastest (jitter): an envelope that rises at once and sinks slowly
+    const late = off - this.toff, j = this._jit ?? 0.02;
+    this._jit = late > j ? j + (late - j) * 0.5 : j + (late - j) * 0.01;
     const myId = v.getUint16(o, true); o += 2;
     const camX = v.getFloat32(o, true); o += 4; const camY = v.getFloat32(o, true); o += 4;
     const myScales = v.getUint32(o, true); o += 4; const myProg = v.getFloat32(o, true); o += 4; const myTow = v.getUint8(o); o += 1; const mySta = v.getUint8(o); o += 1;
@@ -1186,6 +1195,10 @@ class Game {
   sweptByOthers(p) {
     const P = this._solidPrev; if (!P || !P.c) return null;
     const cur = this.circlesOf(p, this._myCirc || (this._myCirc = new Float64Array(BODY_CIRCLES.length * 3)));
+    // where the SERVER has my body (newest snapshot): the prediction keeps easing toward it. If the server already put a
+    // circle on the far side of a spear, crossing to it is the server's answer, not a tunnel: pushing it back made the
+    // fish shake from side to side against a big fish's spear (eased across, pushed back, eased across...).
+    const sn = p._predSnap, srv = sn ? this.circlesOf({ x: sn.x, y: sn.y, angle: sn.a, R: p.R }, this._srvCirc || (this._srvCirc = new Float64Array(BODY_CIRCLES.length * 3))) : null;
     let best = 0, bx = 0, by = 0;
     for (const f of this.drawList) {
       if (f === p || !f.alive || !f._spr || f._scN !== P.n) continue;
@@ -1202,11 +1215,16 @@ class Game {
         const tNow = ((cx - S.bx) * ex + (cy - S.by) * ey) / L2, tPrev = ((px - q[0]) * pex + (py - q[1]) * pey) / pL2;
         const tX = tPrev + (tNow - tPrev) * (sPrev / (sPrev - sNow)), slack = r / L;
         if (tX < -slack || tX > 1 + slack) continue;
+        if (srv && (ex * (srv[i + 1] - S.by) - ey * (srv[i] - S.bx)) * sNow > 0) continue;   // the server has it on this side too
         const depth = Math.abs(sNow) + r + 1.5;
         if (depth > best) { best = depth; const sg = sPrev > 0 ? 1 : -1; bx = -ey / L * sg * depth; by = ex / L * sg * depth; }
       }
     }
     if (!best) return null;
+    // never undo a push made less than 0.3 s ago (the other way): that is the ping-pong, not a tunnel
+    const H = this._swH;
+    if (H && this.time - H.t < 0.3 && bx * H.x + by * H.y < 0) return null;
+    this._swH = { x: bx, y: by, t: this.time };
     const m = Math.hypot(bx, by), cap = Math.max(p.R * 2, 60);
     if (m > cap) { bx *= cap / m; by *= cap / m; }
     p.x += bx; p.y += by; p.px = p.x; p.py = p.y;
@@ -1272,7 +1290,11 @@ class Game {
   /* ---------- per-frame client state ---------- */
   updateEntities(dt) {
     this._dt = dt;
-    const rt = performance.now() / 1000 - (this.toff || 0) - INTERP, s = this._s || (this._s = {});
+    { // adaptive interpolation delay, changed slowly (a few % of real time) so nothing visibly speeds up or slows down
+      const want = clamp(1 / 30 + (this._jit ?? 0.02) + 0.012, INTERP_MIN, INTERP_MAX), cur = this.interp;
+      this.interp = want > cur ? Math.min(want, cur + dt * 0.05) : Math.max(want, cur - dt * 0.02);
+    }
+    const rt = performance.now() / 1000 - (this.toff || 0) - this.interp, s = this._s || (this._s = {});
     if (this.fish.some(f => f.goneAt && rt >= f.goneAt)) {
       this.fish = this.fish.filter(f => { if (!f.goneAt || rt < f.goneAt) return true; if (this.fishMap.get(f.id) === f) this.fishMap.delete(f.id); return false; });
       if (this.player && !this.fishMap.has(this.player.id)) this.player = null;
@@ -1281,20 +1303,37 @@ class Game {
     // drawn ~50 px behind where it really is, i.e. on your spear. Fish near you are drawn on your time line instead
     // (extrapolated from their last snapshots), blending back to the smooth past view with distance.
     const me = this.player && this.player._predSnap && this.state === 'playing' && !this.noLead ? this.player : null;   // (noLead: for tests)
-    const dieB = this._dieT0 ? clamp((performance.now() / 1000 - this._dieT0) / (INTERP * 0.8), 0, 1) : 0;   // death slide 0 -> 1
+    const dieB = this._dieT0 ? clamp((performance.now() / 1000 - this._dieT0) / (this.interp * 0.8), 0, 1) : 0;   // death slide 0 -> 1
     this._dieB = dieB;
-    const lead = INTERP + (this._latS || 0.06), s2 = this._s2 || (this._s2 = {});
+    const lead = this.interp + (this._latS || 0.06), s2 = this._s2 || (this._s2 = {});
     for (const f of this.fish) {
       if (!sampleBuf(f.buf, rt, s)) continue;
       if (f === this.player && f._predSnap && this.state === 'playing') {   // own fish: predictSelf places it
         f.R = s.R; const pa = f._past || (f._past = {}); pa.x = s.x; pa.y = s.y; pa.a = s.a;   // (its server past, for the death slide)
         this.fishVisuals(f, dt); continue;
       }
+      // the extrapolation guesses ahead from the last two snapshots; a new snapshot of a fish that turned / sped up / was
+      // knocked moves the guess at once, 30x a second = the fish hopped. The jump is kept as an offset (le) that fades out
+      // in ~0.1 s, as for your own fish.
+      const le = f._le || (f._le = { x: 0, y: 0, a: 0 }), newest = f.buf[f.buf.length - 1];
       if (me) {
         const near = (me.R + s.R) * SNOUT + 60, d = Math.hypot(s.x - me.x, s.y - me.y), w = clamp(2 - d / near, 0, 1) * (1 - dieB);
         if (w > 0 && sampleAhead(f.buf, rt + lead, s2)) {
+          if (f._leSnap && f._leSnap !== newest && f.buf.length > 2) {   // a new snapshot changed the guess: keep the old one for now
+            const o = this._s3 || (this._s3 = {});
+            if (sampleAhead(f.buf, rt + lead, o, 1)) {
+              const jx = (o.x - s2.x) * w, jy = (o.y - s2.y) * w;
+              if (Math.abs(jx) + Math.abs(jy) < 150) { le.x += jx; le.y += jy; le.a += angDiff(s2.a, o.a) * w; }   // (not a teleport)
+            }
+          }
           s.x += (s2.x - s.x) * w; s.y += (s2.y - s.y) * w; s.a += angDiff(s.a, s2.a) * w;
         }
+      }
+      f._leSnap = newest;
+      if (le.x || le.y || le.a) {
+        const k = Math.exp(-dt * 12); le.x *= k; le.y *= k; le.a *= k;
+        if (Math.abs(le.x) + Math.abs(le.y) < 0.05 && Math.abs(le.a) < 1e-3) le.x = le.y = le.a = 0;
+        s.x += le.x; s.y += le.y; s.a += le.a;
       }
       const ox = f.x, oy = f.y, first = f.px === null;
       f.x = s.x; f.y = s.y; f.angle = s.a; f.R = s.R;
@@ -1346,15 +1385,17 @@ class Game {
     }
     f.wasDashing = f.dashing;
     f.trailT -= dt;
-    if (f.trailT <= 0 && vis && f.R * this.cam.zoom > 5) {   // a fish only a few px on screen: its bubbles wouldn't show
+    // bubbles only behind fish drawn in full detail (and you): a silhouette's or a few-px fish's bubbles wouldn't show
+    if (f.trailT <= 0 && vis && f.R * this.cam.zoom > 5 && (f === this.player || this.detailSet.has(f))) {
       f.trailT = f.dashing ? 0.045 : 0.09;
       const c = Math.cos(f.angle), s = Math.sin(f.angle);
       const tx = f.x - c * f.R * 1.6, ty = f.y - s * f.R * 1.6;
       this.emit(tx + rand(-3, 3), ty + rand(-3, 3), -c * 30 + rand(-15, 15), -s * 30 + rand(-15, 15), rand(0.6, 1.1), rand(1.5, 3.5) * (f.R / 16), 195, 70, 85, 'bubble', 1.5, 2);
+      const busy = this.particles.length > this.qual.particles * 0.5;   // many on screen already: half the trail particles
       if (f.dashing && f.cos && f.cos.trail) {
-        const emit = (...a) => this.emit(...a);
-        for (let i = 0; i < 2; i++) trailParticle(emit, f.cos.trail, tx + rand(-0.3, 0.3) * f.R, ty + rand(-0.3, 0.3) * f.R, -c * rand(40, 130) + rand(-45, 45), -s * rand(40, 130) + rand(-45, 45), f.R, this.time);
-      } else if (f.dashing) for (let i = 0; i < 3; i++) this.emit(tx + rand(-0.3, 0.3) * f.R, ty + rand(-0.3, 0.3) * f.R, -c * rand(40, 130) + rand(-45, 45), -s * rand(40, 130) + rand(-45, 45), rand(0.5, 1.2), 0.6 + rand(1, 3.5) * f.R / 16, 195, 35, 92, 'bubble', 2.4, rand(1, 4));
+        const emit = this._emitFn || (this._emitFn = (...a) => this.emit(...a));
+        for (let i = 0; i < (busy ? 1 : 2); i++) trailParticle(emit, f.cos.trail, tx + rand(-0.3, 0.3) * f.R, ty + rand(-0.3, 0.3) * f.R, -c * rand(40, 130) + rand(-45, 45), -s * rand(40, 130) + rand(-45, 45), f.R, this.time);
+      } else if (f.dashing) for (let i = 0; i < (busy ? 1 : 3); i++) this.emit(tx + rand(-0.3, 0.3) * f.R, ty + rand(-0.3, 0.3) * f.R, -c * rand(40, 130) + rand(-45, 45), -s * rand(40, 130) + rand(-45, 45), rand(0.5, 1.2), 0.6 + rand(1, 3.5) * f.R / 16, 195, 35, 92, 'bubble', 2.4, rand(1, 4));
     }
     f.ghostT -= dt;
     if (f.boostGlow > 0.05 && f.ghostT <= 0) { f.ghostT = 0.04; f.trail.push({ x: f.x, y: f.y, a: f.angle, w: Math.sin(f.swim) }); if (f.trail.length > 4) f.trail.shift(); }
@@ -1812,6 +1853,9 @@ class Game {
       try { this.ctx.setTransform(1, 0, 0, 1, 0, 0); this.ctx.globalAlpha = 1; this.ctx.globalCompositeOperation = 'source-over'; } catch (e) { /* ignore */ }
     }
     const pf = this.perf, wk = performance.now() - w0;   // this frame's own work (update + draw), not the wait for vsync
+    { const P = this.prof || (this.prof = {}), W = P.win || (P.win = {}), gap = now - (this._lastNow || now); this._lastNow = now;
+      if (!(W.work >= wk)) W.work = wk; if (!(W.gap >= gap)) W.gap = gap;
+      if (now - (P.winT || 0) > 2000) { P.winT = now; P.peak = W; P.win = {}; } }
     if (wk < 250) pf.work = pf.work === undefined ? wk : pf.work + (wk - pf.work) * 0.05;
   }
   // keep the picture alive: lost canvases are rebuilt, a broken camera / position is reset
@@ -1835,10 +1879,13 @@ class Game {
     console.warn('sprites rebuilt:', why);
   }
   // profiler for the F readout: ms per part of the frame (smoothed), so a slow device shows where its time goes
-  pm(k) { const t = performance.now(), P = this.prof, v = P[k] || 0; P[k] = v + ((t - this._pt) - v) * 0.05; this._pt = t; }
+  pm(k) {
+    const t = performance.now(), P = this.prof, v = P[k] || 0, raw = t - this._pt; P[k] = v + (raw - v) * 0.05; this._pt = t;
+    const W = P.win || (P.win = {}); if (!(W[k] >= raw)) W[k] = raw;   // worst frame of the current 2 s window
+  }
   frame(now) {
     this._pt = performance.now(); const P = this.prof || (this.prof = {});
-    P.net = (P.net || 0) + ((this._netMs || 0) - (P.net || 0)) * 0.05; this._netMs = 0;
+    P.net = (P.net || 0) + ((this._netMs || 0) - (P.net || 0)) * 0.05; { const W = P.win || (P.win = {}); if (!(W.net >= this._netMs)) W.net = this._netMs || 0; } this._netMs = 0;
     if (now - (this._hcT || 0) > 1000 || !Number.isFinite(this.cam.x)) { this._hcT = now; this.healthCheck(); }
     this.trackPerf(now - this.last);
     let dt = (now - this.last) / 1000; this.last = now;
@@ -1849,7 +1896,9 @@ class Game {
     if (this.state === 'playing' && this.player) this.updatePlayerControl();
     else this.sendInput(false);
     for (const p of this.particles) p.update(dt);
-    compact(this.particles, p => p.life > 0);
+    { const ps = this.particles, pool = this.pPool || (this.pPool = []); let j = 0;   // dead ones go back to the pool
+      for (let i = 0; i < ps.length; i++) { const q = ps[i]; if (q.life > 0) ps[j++] = q; else if (pool.length < 2000) pool.push(q); }
+      ps.length = j; }
     for (const t of this.texts) t.update(dt);
     compact(this.texts, t => t.life > 0);
     if (this.banner) { this.banner.t -= dt; if (this.banner.t <= 0) this.banner = null; }
@@ -2179,7 +2228,8 @@ class Game {
 
   emit(x, y, vx, vy, life, size, h, s, l, type, drag = 2, grow = 0) {
     if (this.particles.length > this.qual.particles) return null;
-    const p = new Particle(x, y, vx, vy, life, size, h, s, l, type, drag, grow);
+    const pool = this.pPool || (this.pPool = []);
+    const p = pool.length ? pool.pop().init(x, y, vx, vy, life, size, h, s, l, type, drag, grow) : new Particle(x, y, vx, vy, life, size, h, s, l, type, drag, grow);
     this.particles.push(p);
     return p;
   }
@@ -2217,10 +2267,10 @@ class Game {
     if (pf.check < 1.5) return;
     pf.check = 0;
     if (pf.lastDown) {   // a step down that didn't help, while frames are mostly idle: the display is refresh-capped (e.g. 30 Hz low-power mode)
-      // A busy frame (work near the 16.7 ms budget) is NOT capped: 25 -> 19 ms still shows 30 FPS (vsync rounds it), so keep
+      // A busy frame (work near the 16.7 ms budget: 14+ ms) is NOT capped: 25 -> 19 ms still shows 30 FPS (vsync rounds it), so keep
       // stepping down instead of going back up, or a slow machine stays stuck at 30 FPS on high quality forever.
       const before = pf.lastDown; pf.lastDown = 0;
-      if (pf.avg > before * 0.9 && pf.avg < 36 && (pf.work || 0) < 9) { pf.fails[this.quality - 1]--; this.setQuality(this.quality - 1); pf.cappedUntil = this.time + 20; return; }   // looks refresh-capped: pause, retry later
+      if (pf.avg > before * 0.9 && pf.avg < 36 && (pf.work || 0) < 14) { pf.fails[this.quality - 1]--; this.setQuality(this.quality - 1); pf.cappedUntil = this.time + 20; return; }   // looks refresh-capped: pause, retry later
     }
     if (pf.avg > 22 && !(this.time < (pf.cappedUntil || 0)) && this.quality < QUALITY.length - 1) {   // under ~45 FPS
       pf.fails[this.quality]++; pf.lastDown = pf.avg; this.setQuality(this.quality + 1); pf.good = 0;
@@ -2257,6 +2307,7 @@ class Game {
   w2s(x, y) { return [(x - this.cam.x) * this.cam.zoom + this.w / 2, (y - this.cam.y) * this.cam.zoom + this.h / 2]; }
   render() {
     const ctx = this.ctx, cam = this.cam, z = cam.zoom, dpr = this.dpr;
+    this._bsBudget = 3;   // body sprite re-renders allowed this frame (see bodySprite)
     // background (screen space)
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
@@ -2300,7 +2351,11 @@ class Game {
     // full detail for every fish on screen at top quality; lower levels (picked by trackPerf on a slow device) keep it for
     // the nearest qual.fish plus any fish big on screen, the rest are drawn as cheap silhouettes
     const cap = this.qual.fish;
-    for (let i = 0, n = 0; i < list.length; i++) { const f = list[i]; if (n < cap || f.R * z > 40) { detail.add(f); n++; } }
+    for (let i = 0, n = 0; i < list.length; i++) {
+      const f = list[i], px = f.R * z;
+      if (px < 7 && !f.isPlayer) continue;   // a few pixels on screen: the silhouette looks the same and costs a fraction
+      if (n < cap || px > 40) { detail.add(f); n++; }
+    }
     if (p && p.alive) detail.add(p);
     this.drawWakes(ctx);
     this.drawBoostTrails(ctx);
@@ -2516,34 +2571,44 @@ class Game {
     const t = this.time;
     // slither.io-style bloom: every pellet carries a wide, faint halo drawn additively, so a lone pellet barely glows
     // but a clump (boost trail, death jackpot) stacks into one big bright blob that burns toward white in the middle
+    // one pass picks the pellets on screen (the 3 loops below used to test all of them each); their sprites are looked up
+    // once per pellet and kept on it (was 2-3 string keys + map lookups per pellet per frame)
+    const vis = this._itVis || (this._itVis = []); vis.length = 0;
+    for (const it of this.items) if (!(it.x < x0 - 70 || it.x > x1 + 70 || it.y < y0 - 70 || it.y > y1 + 70)) vis.push(it);
     if (this.quality < 3) {
-      for (const it of this.items) {
-        if (it.x < x0 - 70 || it.x > x1 + 70 || it.y < y0 - 70 || it.y > y1 + 70) continue;
-        const orb = it.kind === 'orb', s = it.size * (orb ? 5.5 : 6.5) * (1 + Math.sin(t * 2.2 + it.phase) * 0.12);
+      // the halos are big and additive: a boost trail (a pellet every 12-120 px) or a death jackpot stacked hundreds of them
+      // = the GPU drew the screen many times over and the FPS dropped while boosting. Past BLOOM_N pellets on screen the
+      // halos shrink so their total area stays the same (a clump still adds up to a bright blob).
+      const n = vis.length, BLOOM_N = 120, bk = n > BLOOM_N ? Math.sqrt(BLOOM_N / n) : 1;
+      for (const it of vis) {
+        const orb = it.kind === 'orb', s = it.size * (orb ? 5.5 : 6.5) * bk * (1 + Math.sin(t * 2.2 + it.phase) * 0.12);
         ctx.globalAlpha = orb ? 0.2 : 0.16;
-        blit(ctx, bloomSprite(it.h), it.x - s, it.y - s, s * 2, s * 2);
+        if (it._bh !== it.h) { it._bh = it.h; it._bs = bloomSprite(it.h); }
+        blit(ctx, it._bs, it.x - s, it.y - s, s * 2, s * 2);
       }
     }
-    for (const it of this.items) {
+    for (const it of vis) {
       if (it.x < x0 - 45 || it.x > x1 + 45 || it.y < y0 - 45 || it.y > y1 + 45) continue;   // margin covers the glow, so pellets don't pop at screen edges
       if (it.kind === 'plankton') {
         const pulse = 1 + Math.sin(t * 3 + it.phase) * 0.18;
         const s = it.size * 3.4 * pulse;
         const fr = ((Math.floor((t * (it.rich ? 1.2 : 0.7) + it.phase) / (TAU / 4) * PLK_FRAMES) % PLK_FRAMES) + PLK_FRAMES) % PLK_FRAMES;
         ctx.globalAlpha = it.ttl && it.ttl < 5 ? it.ttl / 5 : 1;   // dropped food fades out; also resets alpha left over by orb glows
-        blit(ctx, planktonSprite(it.h, it.rich, fr), it.x - s, it.y - s, s * 2, s * 2);
+        const pk = it._pk && it._pkH === it.h ? it._pk : (it._pkH = it.h, it._pk = new Array(PLK_FRAMES));
+        blit(ctx, pk[fr] || (pk[fr] = planktonSprite(it.h, it.rich, fr)), it.x - s, it.y - s, s * 2, s * 2);
       } else {
         const fade = it.life - it.age < 3 ? (it.life - it.age) / 3 : 1;
         const s = it.size * 2.1;
         ctx.globalAlpha = 0.4 * fade;
-        blit(ctx, glowSprite(it.h, 100, 60), it.x - s, it.y - s, s * 2, s * 2);
+        if (it._gh !== it.h) { it._gh = it.h; it._gs = glowSprite(it.h, 100, 60); it._gs2 = glowSprite(it.h, 30, 95); }
+        blit(ctx, it._gs, it.x - s, it.y - s, s * 2, s * 2);
         const glint = Math.max(0, (Math.abs(Math.cos(t * 3.2 + it.phase)) - 0.9) / 0.1);   // flash when the scale faces us
-        if (glint > 0) { const gs = it.size * 1.6; ctx.globalAlpha = glint * 0.9 * fade; blit(ctx, glowSprite(it.h, 30, 95), it.x - gs, it.y - gs, gs * 2, gs * 2); }
+        if (glint > 0) { const gs = it.size * 1.6; ctx.globalAlpha = glint * 0.9 * fade; blit(ctx, it._gs2, it.x - gs, it.y - gs, gs * 2, gs * 2); }
       }
     }
     ctx.globalCompositeOperation = 'source-over';
     // dropped scales: tumble and flip like sequins sinking through water
-    for (const it of this.items) {
+    for (const it of vis) {
       if (it.kind !== 'orb' || it.x < x0 - 20 || it.x > x1 + 20 || it.y < y0 - 20 || it.y > y1 + 20) continue;
       const fade = it.life - it.age < 3 ? (it.life - it.age) / 3 : 1;
       const flip = Math.cos(t * 3.2 + it.phase);
@@ -2767,6 +2832,10 @@ class Game {
     const k = Math.min(clamp(this.cam.zoom * this.dpr, 0.08, 2.5), 1024 / (2.75 * Math.max(1, f.R))), R = f.R, px = R * k;   // (at most ~1024 px wide: video memory)
     let b = f._body;
     if (b && b.style === f.style && b.hue === f.hue && Math.abs(b.px - px) / b.px < 0.12) return b;
+    // at most a few re-renders a frame: a zoom change (boosting zooms out, burning shrinks you) used to re-render every
+    // fish's sprite in the same frame (up to 1024 px each) = a visible hitch. The others keep their old sprite (drawn
+    // scaled to the right size) for a frame or two.
+    if (b && b.style === f.style && b.hue === f.hue && (this._bsBudget = (this._bsBudget ?? 3) - 1) < 0) return b;
     const pad = 3, pw = Math.ceil(2.75 * px) + pad * 2, ph = Math.ceil(1.5 * px) + pad * 2;
     if (!b) b = f._body = { c: document.createElement('canvas') };
     const c = b.c;
@@ -2888,7 +2957,9 @@ class Game {
     return b;
   }
   drawBoostLights(ctx, f, R, h, lite) {
+    if (f !== this.player) lite = true;   // other fish: half the lights, no cores (11 big additive glows each was a lot)
     const time = this.time, n = lite ? 4 : 7, lh = f.style === 3 ? h + 160 : h;   // Leviathan keeps its own light colour
+    const spr = glowSprite(lh, 100, 75), core = hslCol(lh, 100, 94);
     ctx.save(); ctx.globalCompositeOperation = 'lighter';
     const prev = ctx.globalAlpha;
     for (let i = 0; i < n; i++) {
@@ -2901,8 +2972,8 @@ class Game {
         if (sy > 0 && i % 2) continue;                                       // fewer lights low on the flank
         const y = sy * half * (sy < 0 ? 0.62 : 0.9) + spineY(f, x);
         ctx.globalAlpha = prev * f.boostGlow * tw;
-        blit(ctx, glowSprite(lh, 100, 75), x - s, y - s, s * 2, s * 2);
-        if (!lite) { ctx.globalAlpha = prev * f.boostGlow * tw; ctx.fillStyle = `hsl(${lh},100%,94%)`; ctx.beginPath(); ctx.arc(x, y, Math.max(1.2, s * 0.26), 0, TAU); ctx.fill(); }
+        blit(ctx, spr, x - s, y - s, s * 2, s * 2);
+        if (!lite) { ctx.globalAlpha = prev * f.boostGlow * tw; ctx.fillStyle = core; ctx.beginPath(); ctx.arc(x, y, Math.max(1.2, s * 0.26), 0, TAU); ctx.fill(); }
       }
     }
     ctx.globalAlpha = prev; ctx.restore();
@@ -2925,7 +2996,9 @@ class Game {
     if (f.boostGlow > 0.02) ctx.scale(1 + 0.06 * f.boostGlow, 1 - 0.06 * f.boostGlow);   // streamlined stretch
     // palettes per tier
     let body, back, fin, belly;
-    if (tier === 0) { body = `hsl(${h},80%,62%)`; back = `hsl(${h},70%,42%)`; fin = `hsl(${h},90%,72%)`; belly = `hsl(${h},70%,82%)`; }
+    const pal = f._pal;   // palette strings are built once per fish (style + hue), not 4 new strings per fish per frame
+    if (pal && pal.t === tier && pal.h === h) ({ body, back, fin, belly } = pal);
+    else if (tier === 0) { body = `hsl(${h},80%,62%)`; back = `hsl(${h},70%,42%)`; fin = `hsl(${h},90%,72%)`; belly = `hsl(${h},70%,82%)`; }
     else if (tier === 1) { body = `hsl(${h},75%,55%)`; back = `hsl(${h + 15},70%,32%)`; fin = `hsl(${h + 25},90%,60%)`; belly = `hsl(${h},60%,82%)`; }
     else if (tier === 2) { body = `hsl(${h},40%,48%)`; back = `hsl(${h},45%,24%)`; fin = `hsl(${h},35%,38%)`; belly = `hsl(${h},25%,85%)`; }
     else if (tier === 3) { body = `hsl(${h},55%,24%)`; back = `hsl(${h},60%,12%)`; fin = `hsl(${h},50%,20%)`; belly = `hsl(${h},40%,40%)`; }
@@ -2935,6 +3008,7 @@ class Game {
     else if (tier === 7) { body = 'hsl(40,30%,94%)'; back = 'hsl(40,15%,80%)'; fin = `hsla(${h},85%,72%,0.85)`; belly = '#ffffff'; }
     else if (tier === 8) { body = `hsl(${h},35%,24%)`; back = `hsl(${h},40%,12%)`; fin = `hsl(${h},35%,20%)`; belly = `hsl(${h},30%,36%)`; }
     else [body, back, fin, belly] = PALETTES[tier](h);
+    if (!pal || pal.t !== tier || pal.h !== h) f._pal = { t: tier, h, body, back, fin, belly };
     // leviathan aura
     if (tier === 3 && !lite) {
       ctx.globalCompositeOperation = 'lighter';
@@ -3146,8 +3220,13 @@ class Game {
     const look = f.cos && f.cos.spear ? spearLook(f.cos.spear, time) : null;
     let sg = look ? look[1] : tier === 3 ? `hsl(${h + 160},70%,60%)` : '#e4ecf3';
     if (!lite) {
-      sg = ctx.createLinearGradient(1.1 * R, 0, sn, 0);
-      sg.addColorStop(0, look ? look[0] : tier === 3 ? `hsl(${h},40%,35%)` : '#c9d6e2'); sg.addColorStop(1, look ? look[1] : tier === 3 ? `hsl(${h + 160},100%,75%)` : '#ffffff');
+      const gk = look ? null : (tier === 3 ? h : -1) + '|' + Math.round(R * 2) + '|' + Math.round(sn * 2), gc = f._sgC;
+      if (gk !== null && gc && gc.k === gk) sg = gc.g;   // same size: reuse the gradient (it lives in the fish's own frame)
+      else {
+        sg = ctx.createLinearGradient(1.1 * R, 0, sn, 0);
+        sg.addColorStop(0, look ? look[0] : tier === 3 ? `hsl(${h},40%,35%)` : '#c9d6e2'); sg.addColorStop(1, look ? look[1] : tier === 3 ? `hsl(${h + 160},100%,75%)` : '#ffffff');
+        if (gk !== null) f._sgC = { k: gk, g: sg };
+      }
       if (look && look[2] !== null) { ctx.globalCompositeOperation = 'lighter'; const pa = ctx.globalAlpha; ctx.globalAlpha = pa * 0.55; blit(ctx, glowSprite(look[2], 100, 60), 1.05 * R, -R * 0.35, sn - 1.05 * R + R * 0.3, R * 0.7); ctx.globalAlpha = pa; ctx.globalCompositeOperation = 'source-over'; }
     }
     ctx.fillStyle = sg;
@@ -3178,7 +3257,8 @@ class Game {
   drawLabels(ctx) {
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     // only the nearest fish get name tags (drawList is sorted by distance in render)
-    const list = this.drawList, n = list.length;   // every fish on screen gets its name tag
+    // every fish on screen gets its name tag at top quality; lower levels (slow device) only the nearest qual.labels
+    const list = this.drawList, n = this.quality ? Math.min(list.length, this.qual.labels) : list.length, dpr = this.dpr;
     for (let i = 0; i < list.length; i++) {
       const f = list[i];
       const king = this.lb.bty && this.lb.bty[0] === f.id;
@@ -3186,17 +3266,30 @@ class Game {
       if (!f.alive || !this.onScreen(f.x, f.y, 80)) continue;
       const [sx, sy] = this.w2s(f.x, f.y);
       const y = sy - f.R * 1.35 * this.cam.zoom - 14;   // above the hat if it has one
-      ctx.font = `700 ${f.isPlayer ? 14 : 12}px "Segoe UI",sans-serif`;
+      const fs = f.isPlayer ? 14 : 12;
+      ctx.font = `700 ${fs}px "Segoe UI",sans-serif`;
       ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,10,25,0.75)';
-      const label = `${f.name}  ${f.scales}`;
-      ctx.strokeText(label, sx, y);
       const sizeCol = f.isPlayer ? '#ffffff' : (this.player && this.player.alive ? (f.scales > this.player.scales ? '#ffb0a0' : f.scales < this.player.scales ? '#b8ffcf' : '#fff2a8') : '#d8f3ff');
       const nc = f.cos && f.cos.name ? nameColor(f.cos.name, this.time) : null;
+      const label = `${f.name}  ${f.scales}`;
+      if (!nc) {   // plain tag: rendered once into a small bitmap, then one drawImage a frame (text drawing is costly)
+        const key = label + '|' + sizeCol + '|' + fs + '|' + dpr;
+        let L = f._lbl;
+        if (!L || L.key !== key) {
+          L = f._lbl || (f._lbl = { c: document.createElement('canvas') });
+          const w = Math.ceil(ctx.measureText(label).width) + 8, h = fs + 10, g = L.c.getContext('2d');
+          L.c.width = Math.ceil(w * dpr); L.c.height = Math.ceil(h * dpr); L.w = w; L.h = h; L.key = key;
+          g.setTransform(dpr, 0, 0, dpr, 0, 0); g.font = ctx.font; g.textAlign = 'center'; g.textBaseline = 'middle';
+          g.lineWidth = 3; g.strokeStyle = 'rgba(0,10,25,0.75)'; g.lineJoin = 'round';
+          g.strokeText(label, w / 2, h / 2); g.fillStyle = sizeCol; g.fillText(label, w / 2, h / 2);
+        }
+        ctx.drawImage(L.c, sx - L.w / 2, y - L.h / 2, L.w, L.h);
+      } else ctx.strokeText(label, sx, y);
       if (nc) {      // name in its colour, the size number keeps the bigger / smaller colour
         const full = ctx.measureText(label).width, nw = ctx.measureText(f.name).width;
         ctx.textAlign = 'left'; ctx.fillStyle = nc; ctx.fillText(f.name, sx - full / 2, y);
         ctx.fillStyle = sizeCol; ctx.fillText(`  ${f.scales}`, sx - full / 2 + nw, y); ctx.textAlign = 'center';
-      } else { ctx.fillStyle = sizeCol; ctx.fillText(label, sx, y); }
+      }
       if (king) {     // the #1 fish carries a bounty in stars
         const bt = `👑 BOUNTY ★${this.lb.bty[1]}`, by = y - 19;
         ctx.font = '900 13px "Segoe UI",sans-serif'; ctx.strokeText(bt, sx, by);
@@ -3257,16 +3350,62 @@ class Game {
     // boost panel: right above the minimap (below it on touch, where the minimap sits top-left)
     if (showStam) this.drawStamina(ctx, p, touch ? 12 : W - 182, touch ? 12 + mm + 6 : H - 182 - 36, mm);
     if (this.state === 'playing' && p && p.alive) this.drawBottomBar(ctx, p, touch);
-    if (this.perf.showFps) {
-      ctx.textAlign = 'center'; ctx.textBaseline = 'top'; ctx.font = '700 12px "Segoe UI",sans-serif';
-      ctx.fillStyle = this.perf.fps < 45 ? '#ff9d7a' : '#9fffc8';
-      ctx.fillText(`${Math.round(this.perf.fps)} FPS (${this.perf.avg.toFixed(1)} ms, work ${(this.perf.work || 0).toFixed(1)} ms) · ping ${this.ping} ms · ${this.drawList.length} fish on screen / ${this.lb.n} in room · ${this.lb.h} players · room ${this.roomId} · quality ${QUALITY.length - this.quality}/${QUALITY.length}${this.lastErr ? ' · ⚠ ' + this.lastErr + (this.errN ? ' (' + this.errN + ' errors)' : '') : ''} · F to hide`, W / 2, touch ? 112 : 6);
-      { const P = this.prof || {}, f = v => (v || 0).toFixed(1);
-        ctx.fillText(`net ${f(P.net)} · update ${f(P.upd)} · nen ${f(P.bg)} · moi ${f(P.items)} (${this.items.length}) · khac ${f(P.misc)} · ca ${f(P.fish)} (${this._nDetail || 0} chi tiet) · hieu ung ${f(P.fx)} (${this.particles.length} hat) · chu ${f(P.ui)} · HUD ${f(P.hud)} ms`, W / 2, (touch ? 112 : 6) + 16); }
-    }
+    if (this.perf.showFps) this.drawPerfReadout(ctx, W, touch ? 112 : 6);
     if (touch && this.state === 'playing' && p && p.alive) this.drawSticks(ctx, p);
     this.drawFrenzyArrow(ctx); this.drawTip(ctx);
     this.drawBanner(ctx);
+  }
+  // F readout: every value is coloured by how much of the frame it costs (budget 16.7 ms = 60 FPS):
+  // green fine · yellow getting heavy · red overloaded (the culprit). Thresholds: [yellow, red] in ms (or FPS / ping).
+  drawPerfReadout(ctx, W, y0) {
+    const G = '#9fffc8', Y = '#ffd36b', R = '#ff6b6b', T = '#cfe8f5';
+    const lvl = (v, warn, bad, low = false) => (low ? (v < bad ? R : v < warn ? Y : G) : (v >= bad ? R : v >= warn ? Y : G));
+    const f1 = v => (v || 0).toFixed(1), f0 = v => (v || 0).toFixed(0);
+    const line = (segs, y) => {   // segs: [text, colour]; centred, coloured piece by piece, on a dark band so it reads over the sea
+      ctx.font = '700 12px "Segoe UI",sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+      const sep = '  ·  ', sw = ctx.measureText(sep).width, ws = segs.map(sg => ctx.measureText(sg[0]).width);
+      const tot = ws.reduce((a, b) => a + b, 0) + sw * (segs.length - 1);
+      let x = Math.max(4, W / 2 - tot / 2);
+      ctx.fillStyle = 'rgba(0,10,20,0.55)'; ctx.fillRect(x - 6, y - 2, tot + 12, 16);
+      segs.forEach((sg, i) => {
+        if (i) { ctx.fillStyle = 'rgba(200,225,240,0.45)'; ctx.fillText(sep, x, y); x += sw; }
+        ctx.fillStyle = sg[1]; ctx.fillText(sg[0], x, y); x += ws[i];
+      });
+    };
+    const pf = this.perf, P = this.prof || {}, K = P.peak || {};
+    line([
+      [`${Math.round(pf.fps)} FPS (${f1(pf.avg)} ms)`, lvl(pf.fps, 55, 40, true)],
+      [`work ${f1(pf.work)} ms`, lvl(pf.work || 0, 10, 14)],
+      [`ping ${this.ping} ms`, lvl(this.ping, 80, 150)],
+      [`dem ${Math.round(this.interp * 1000)} ms`, lvl(this.interp * 1000, 90, 115)],
+      [`${this.drawList.length} ca tren man / ${this.lb.n} trong phong`, T],
+      [`${this.lb.h} nguoi choi · phong ${this.roomId}`, T],
+      [`chat luong ${QUALITY.length - this.quality}/${QUALITY.length}`, lvl(QUALITY.length - this.quality, 3, 2, true)],
+      ...(this.lastErr ? [[`⚠ ${this.lastErr}${this.errN ? ' (' + this.errN + ' loi)' : ''}`, R]] : []),
+      ['F de an', T],
+    ], y0);
+    line([
+      [`net ${f1(P.net)}`, lvl(P.net || 0, 1, 2.5)],
+      [`update ${f1(P.upd)}`, lvl(P.upd || 0, 2, 4)],
+      [`nen ${f1(P.bg)}`, lvl(P.bg || 0, 1.5, 3)],
+      [`moi ${f1(P.items)} (${this.items.length})`, lvl(P.items || 0, 2.5, 5)],
+      [`khac ${f1(P.misc)}`, lvl(P.misc || 0, 1, 2)],
+      [`ca ${f1(P.fish)} (${this._nDetail || 0} chi tiet)`, lvl(P.fish || 0, 4, 8)],
+      [`hieu ung ${f1(P.fx)} (${this.particles.length} hat)`, lvl(P.fx || 0, 2, 4)],
+      [`chu ${f1(P.ui)}`, lvl(P.ui || 0, 1.5, 3)],
+      [`HUD ${f1(P.hud)} ms`, lvl(P.hud || 0, 1.5, 3)],
+    ], y0 + 17);
+    line([   // the worst frame of the last 2 s: one bad frame is allowed ~3x the average budget of each part
+      [`frame te nhat 2s: ${f0(K.gap)} ms`, lvl(K.gap || 0, 25, 40)],
+      [`work ${f0(K.work)}`, lvl(K.work || 0, 16, 30)],
+      [`net ${f0(K.net)}`, lvl(K.net || 0, 3, 8)],
+      [`update ${f0(K.upd)}`, lvl(K.upd || 0, 6, 12)],
+      [`moi ${f0(K.items)}`, lvl(K.items || 0, 8, 15)],
+      [`ca ${f0(K.fish)}`, lvl(K.fish || 0, 12, 24)],
+      [`hieu ung ${f0(K.fx)}`, lvl(K.fx || 0, 6, 12)],
+      [`chu ${f0(K.ui)}`, lvl(K.ui || 0, 5, 9)],
+      [`HUD ${f0(K.hud)} ms`, lvl(K.hud || 0, 5, 9)],
+    ], y0 + 34);
   }
   drawBanner(ctx) {
     const W = this.w, H = this.h;

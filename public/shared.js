@@ -89,12 +89,14 @@ export const FOOD_MULT = 2;                              // value multiplier per
 export const JACKPOT_PIECES = 150;                        // a death bursts one scale orb per scale, up to this many (values merge above)
 export const DROP_PIECES = 24;                           // max pellets / scale orbs per spill (was 48); values merge above this
 // Food dropped by boosting / spills dissolves over time; without this it piled up (3.9k -> 10k+ items in 5 min) and the game lagged
-// px between trail pellets = 4680 / R: the number of pellets dropped is proportional to the fish's size R
+// px between trail pellets = 9360 / R: the number of pellets dropped is proportional to the fish's size R
+// (halved 2026-12-15, was 4680 / R in 12-120 px: each pellet now holds twice the mass, so the total value is unchanged,
+// but half the items for the server, the network and the client to draw)
 // a trail pellet is worth TRAIL_VALUE_K x the mass burnt to lay it: anyone who boosts along another fish's trail
 // gains more than they burn (even behind a fish their own size). The owner can never eat its own trail (no farming).
 // Extra value is fine for the economy: the plankton refill aims at a total food value, so it just spawns a bit less.
 export const TRAIL_VALUE_K = 1.6;
-export const boostTrailGap = R => clamp(4680 / R, 12, 120);
+export const boostTrailGap = R => clamp(9360 / R, 24, 240);
 export const BOOST_LIGHTS_SCALES = 200;                   // boost lights along the body (client look) only from this many scales
 export const BOOST_TRAIL_LEVEL = 5;                       // only fish from this level (48+ scales) leave a pellet trail; smaller ones just burn it
 // Food never dissolves: a pellet or scale only goes away when a fish eats it. The sea keeps a steady amount of food:
@@ -108,7 +110,7 @@ export const foodWorth = it => it.kind === 'orb' ? it.value * SCALE_PER : it.val
 //   dpr: max canvas pixel ratio · fish: fish drawn in full detail (the rest use a cheap silhouette)
 //   labels: name tags drawn · particles: particle cap · rays/caustics: decorative light layers
 export const QUALITY = [
-  { dpr: 2,    fish: Infinity, labels: 14, particles: 900,  rays: true,  caustics: true },   // fish: how many on screen get full detail
+  { dpr: 2,    fish: 40, labels: 14, particles: 900,  rays: true,  caustics: true },   // fish: the nearest N on screen in full detail (+ any big on screen)
   { dpr: 1.5,  fish: 24, labels: 11, particles: 600, rays: true,  caustics: true },
   { dpr: 1,    fish: 12, labels: 9,  particles: 400,  rays: false, caustics: true },
   { dpr: 0.75, fish: 6,  labels: 7,  particles: 200,  rays: false, caustics: false },
