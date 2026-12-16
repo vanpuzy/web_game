@@ -11,7 +11,7 @@ import { performance } from 'node:perf_hooks';
 import v8 from 'node:v8';
 import {
   World, WORLD, STYLES, TAU, clamp, sanitizeName,
-  NET, MSG_SNAP, FISH_BYTES, TORP_BYTES, ADD_BYTES, MOVE_BYTES, GONE_BYTES, SNAP_HEADER,
+  NET, MSG_SNAP, MSG_SNAP_J, FISH_BYTES, TORP_BYTES, ADD_BYTES, MOVE_BYTES, GONE_BYTES, SNAP_HEADER,
   qAng16, qAng8, qHue, qPos, qStamina, COS, COS_SLOTS, EMOTES, FRENZY_DUR, BOUNTY_MIN, bountyStars, levelOf, Torpedo, Plankton, BOT_NAMES,
 } from '../public/shared.js';
 
@@ -48,6 +48,12 @@ function radarBytes(list) {
   });
   return b.toString('base64');
 }
+// per-client ring of item-grid cells (see Room.snapshot): big enough for the widest view the server allows
+// (hw 3600 / hh 2400 + 60 px margin), so two cells of one view never share a slot
+function newRing(g) {
+  const rc = Math.ceil(2 * (3600 + 60) / g.cell) + 2, rr = Math.ceil(2 * (2400 + 60) / g.cell) + 2;
+  return { rc, rr, rect: [-1, -1, -1, -1], ci: new Int32Array(rc * rr).fill(-1), ver: new Float64Array(rc * rr), ids: new Array(rc * rr).fill(null) };
+}
 class Room {
   constructor(id) {
     this.id = id;
@@ -61,11 +67,11 @@ class Room {
       rocks: this.world.rocks.map(r => [Math.round(r.x), Math.round(r.y), Math.round(r.r), r.seed]), tick: NET.TICK_HZ, snapEvery: NET.SNAP_EVERY,
     });
   }
-  addClient(cid) {
+  addClient(cid, v2) {
     const c = {
-      id: cid, fish: null, lastFishId: 0, spectate: null, attract: null, joinedOnce: false, slow: false,
+      id: cid, v2: !!v2, fish: null, lastFishId: 0, spectate: null, attract: null, joinedOnce: false, slow: false,
       hw: 1400, hh: 800, camX: undefined, camY: undefined,
-      cells: new Map(), mark: 0, parts: [], names: new Map(), stamp: 0, tmpFish: [],
+      ring: null, mark: 0, parts: [], names: new Map(), tmpFish: [], fishList: [], torps: [], evs: [], adds: [], moves: [], gone: [],
     };
     this.clients.set(cid, c);
     sendRaw(c, this.welcome);
@@ -113,9 +119,11 @@ class Room {
       // all JSON for one client this frame goes out as a single message (fewer socket writes): see snapshot()
       w.feed.length = 0;   // the kill feed is no longer shown, so it isn't sent
       const lb = this.tick % 30 === 0 ? this.leaderboard() : null;
+      // stringified once for the room (radar ~2 KB); each client only gets its own rank spliced onto the end
+      const lbHead = lb ? JSON.stringify({ ...lb, _rank: undefined }).slice(0, -1) + ',"me":' : '';
       for (const c of this.clients.values()) {
         const parts = c.parts; parts.length = 0;
-        if (lb) parts.push(JSON.stringify({ ...lb, me: c.fish && c.fish.alive ? lb._rank.get(c.fish) || 0 : 0, _rank: undefined }));
+        if (lb) parts.push(lbHead + (c.fish && c.fish.alive ? lb._rank.get(c.fish) || 0 : 0) + '}');
         this.snapshot(c, parts);
       }
       w.events.length = 0;
@@ -155,10 +163,11 @@ class Room {
     // the view: centred where the client's camera looks (its look-ahead shift), food only for the screen itself;
     // fish and torpedoes also in a radar margin past the screen (phones show them as edge arrows; they are few, so cheap)
     const vx = cx + clamp(c.ox || 0, -hw, hw), vy = cy + clamp(c.oy || 0, -hh, hh), rd = c.rd || 0;
-    const fishList = [];
+    const fishList = c.fishList; fishList.length = 0;
     w.fishGrid.query(vx, vy, Math.max(hw, hh) + rd + w.maxR * 4 + 50, c.tmpFish);
-    for (const f of c.tmpFish) if (f.alive && Math.abs(f.x - vx) < hw + rd + f.R * 4 && Math.abs(f.y - vy) < hh + rd + f.R * 4) fishList.push(f);
-    if (me && !fishList.includes(me)) fishList.push(me);
+    let meIn = false;
+    for (const f of c.tmpFish) if (f.alive && Math.abs(f.x - vx) < hw + rd + f.R * 4 && Math.abs(f.y - vy) < hh + rd + f.R * 4) { fishList.push(f); if (f === me) meIn = true; }
+    if (me && !meIn) fishList.push(me);
     // names of fish this client hasn't seen yet
     const names = [];
     // forget dead fish now and then: ids are reused, and the map would otherwise keep up to 65k dead fish alive per client
@@ -166,45 +175,71 @@ class Room {
     for (const f of fishList) if (c.names.get(f.id) !== f) { c.names.set(f.id, f); names.push(f.cos ? [f.id, f.name, f.isPlayer ? 1 : 0, f.cos] : [f.id, f.name, f.isPlayer ? 1 : 0]); }
     if (names.length) parts.push(JSON.stringify({ t: 'names', l: names }));
     // torpedoes in view
-    const torps = [];
+    const torps = c.torps; torps.length = 0;
     for (const t of w.torpedoes) if (!t.dead && Math.abs(t.x - vx) < hw + rd + 200 && Math.abs(t.y - vy) < hh + rd + 200) torps.push(t);
     // items: delta against what this client already has, one grid cell at a time.
     // A cell whose change counter (itemGrid.ver) matches what the client last saw is skipped without
     // touching its items, so the mostly resting food costs ~nothing per snapshot.
-    const stamp = ++c.stamp, adds = [], moves = [], gone = [];
+    // The cells a client holds are exactly the cells of its last view rectangle, kept in a small ring buffer indexed by
+    // (gx mod RING_C, gy mod RING_R): no Map lookup per cell, and no pass over every held cell to find the ones that
+    // scrolled out (only when the rectangle actually changed, about once a second).
+    const adds = c.adds, moves = c.moves, gone = c.gone; adds.length = moves.length = gone.length = 0;
     const g = w.itemGrid, ix = hw + 60, iy = hh + 60;
     const x0 = Math.max(0, Math.floor((vx - ix) * g.inv)), x1 = Math.min(g.cols - 1, Math.floor((vx + ix) * g.inv));
     const y0 = Math.max(0, Math.floor((vy - iy) * g.inv)), y1 = Math.min(g.rows - 1, Math.floor((vy + iy) * g.inv));
-    for (let gx = x0; gx <= x1; gx++) for (let gy = y0; gy <= y1; gy++) {
-      const ci = gx * g.rows + gy, ver = g.ver[ci];
-      let cs = c.cells.get(ci);
-      if (cs) { cs.s = stamp; if (cs.ver === ver) continue; }
-      else { cs = { ver: -1, s: stamp, ids: new Map() }; c.cells.set(ci, cs); }
-      const mark = ++c.mark; let full = true;
-      for (const it of g.cells[ci]) {
-        const k = cs.ids.get(it.id);
-        if (!k) {
-          if (adds.length < NET.MAX_ADDS) { adds.push(it); cs.ids.set(it.id, { x: it.x, y: it.y, m: mark }); } else full = false;
-        } else {
-          k.m = mark;
-          if (Math.abs(it.x - k.x) > NET.ITEM_MOVE_EPS || Math.abs(it.y - k.y) > NET.ITEM_MOVE_EPS) { moves.push(it); k.x = it.x; k.y = it.y; }
-        }
+    const ring = c.ring || (c.ring = newRing(g)), RC = ring.rc, RR = ring.rr, r0 = ring.rect;
+    if (r0[0] !== x0 || r0[1] !== x1 || r0[2] !== y0 || r0[3] !== y1) {
+      if (r0[0] >= 0) for (let gx = r0[0]; gx <= r0[1]; gx++) for (let gy = r0[2]; gy <= r0[3]; gy++) {
+        if (gx >= x0 && gx <= x1 && gy >= y0 && gy <= y1) continue;     // still in view
+        const sl = (gx % RC) * RR + gy % RR;
+        if (ring.ci[sl] === gx * g.rows + gy) { for (const id of ring.ids[sl].keys()) gone.push(id); ring.ids[sl].clear(); ring.ci[sl] = -1; }
       }
-      for (const [id, k] of cs.ids) if (k.m !== mark) { gone.push(id); cs.ids.delete(id); }
-      cs.ver = full ? ver : -1;          // too many new items this frame: look at this cell again next time
+      r0[0] = x0; r0[1] = x1; r0[2] = y0; r0[3] = y1;
     }
-    for (const [ci, cs] of c.cells) if (cs.s !== stamp) { for (const id of cs.ids.keys()) gone.push(id); c.cells.delete(ci); }
+    for (let gx = x0; gx <= x1; gx++) {
+      const sx = (gx % RC) * RR;
+      for (let gy = y0; gy <= y1; gy++) {
+        const ci = gx * g.rows + gy, ver = g.ver[ci], sl = sx + gy % RR;
+        if (ring.ci[sl] === ci) { if (ring.ver[sl] === ver) continue; }
+        else { ring.ci[sl] = ci; ring.ver[sl] = -1; if (ring.ids[sl]) ring.ids[sl].clear(); else ring.ids[sl] = new Map(); }
+        const ids = ring.ids[sl], mark = ++c.mark; let full = true;
+        const a = g.cells[ci];
+        for (let i = 0; i < a.length; i++) {
+          const it = a[i], k = ids.get(it.id);
+          if (!k) {
+            if (adds.length < NET.MAX_ADDS) { adds.push(it); ids.set(it.id, { x: it.x, y: it.y, m: mark }); } else full = false;
+          } else {
+            k.m = mark;
+            if (Math.abs(it.x - k.x) > NET.ITEM_MOVE_EPS || Math.abs(it.y - k.y) > NET.ITEM_MOVE_EPS) { moves.push(it); k.x = it.x; k.y = it.y; }
+          }
+        }
+        if (!full || ids.size > a.length) for (const [id, k] of ids) if (k.m !== mark) { gone.push(id); ids.delete(id); }
+        ring.ver[sl] = full ? ver : -1;          // too many new items this frame: look at this cell again next time
+      }
+    }
     // an item that crossed into another cell shows up as gone (old cell) + add (new cell): send it as a move instead
     if (gone.length && adds.length) {
       const goneSet = new Set(gone);
       for (let i = adds.length - 1; i >= 0; i--) if (goneSet.has(adds[i].id)) { goneSet.delete(adds[i].id); moves.push(adds[i]); adds.splice(i, 1); }
       if (goneSet.size !== gone.length) { gone.length = 0; for (const id of goneSet) gone.push(id); }
     }
+    // events this client can see (or that are addressed to it); each is stringified once per snapshot (e._j)
+    const myId = c.lastFishId, ex = hw + 400, ey = hh + 400, evs = c.evs; evs.length = 0;
+    for (const e of w.events) {
+      if (e.to !== undefined) { if (e.to !== myId) continue; }
+      else if (!(Math.abs(e.x - cx) < ex && Math.abs(e.y - cy) < ey)) continue;
+      evs.push(e._j || (e._j = JSON.stringify(e)));
+    }
+    if (evs.length) parts.push('{"t":"ev","e":[' + evs.join(',') + ']}');
+    const json = parts.length ? (parts.length === 1 ? parts[0] : '{"t":"b","l":[' + parts.join(',') + ']}') : null;
+    if (json && !c.v2) sendRaw(c, json);
+    const jl = json && c.v2 ? Buffer.byteLength(json) : 0, base = jl ? 5 + jl : 0;
     // encode
-    const size = SNAP_HEADER + 2 + fishList.length * FISH_BYTES + 2 + torps.length * TORP_BYTES +
+    const size = base + SNAP_HEADER + 2 + fishList.length * FISH_BYTES + 2 + torps.length * TORP_BYTES +
       2 + adds.length * ADD_BYTES + 2 + moves.length * MOVE_BYTES + 2 + gone.length * GONE_BYTES;
     const buf = new ArrayBuffer(size), v = new DataView(buf);
-    let o = 0;
+    if (jl) { v.setUint8(0, MSG_SNAP_J); v.setUint32(1, jl, true); Buffer.from(buf, 5, jl).write(json, 'utf8'); }
+    let o = base;
     v.setUint8(o, MSG_SNAP); o += 1;
     v.setFloat64(o, w.time, true); o += 8;
     v.setUint16(o, me ? me.id : 0, true); o += 2;
@@ -243,14 +278,6 @@ class Room {
     for (const it of moves) { v.setUint32(o, it.id, true); v.setUint16(o + 4, qPos(it.x), true); v.setUint16(o + 6, qPos(it.y), true); o += MOVE_BYTES; }
     v.setUint16(o, gone.length, true); o += 2;
     for (const id of gone) { v.setUint32(o, id, true); o += GONE_BYTES; }
-    // events this client can see (or that are addressed to it)
-    const myId = c.lastFishId, ex = hw + 400, ey = hh + 400, evs = [];
-    for (const e of w.events) {
-      if (e.to !== undefined) { if (e.to === myId) evs.push(e); }
-      else if (Math.abs(e.x - cx) < ex && Math.abs(e.y - cy) < ey) evs.push(e);
-    }
-    if (evs.length) parts.push(JSON.stringify({ t: 'ev', e: evs }));
-    if (parts.length) sendRaw(c, parts.length === 1 ? parts[0] : '{"t":"b","l":[' + parts.join(',') + ']}');
     sendBin(c, buf);
   }
   // a parsed JSON message from one client (already size- and rate-limited by the main thread)
@@ -353,9 +380,12 @@ const room = new Room(ROOM_ID);
 
 parentPort.on('message', msg => {
   const [type, cid] = msg;
-  if (type === 'join') room.addClient(cid);
+  if (type === 'join') room.addClient(cid, msg[2]);
   else if (type === 'leave') room.removeClient(cid);
-  else {
+  else if (type === 'batch') {          // [cid, msg, cid, msg, ...] from the main thread
+    const l = msg[2];
+    for (let i = 0; i < l.length; i += 2) { const c = room.clients.get(l[i]); if (c) room.onMessage(c, l[i + 1]); }
+  } else {
     const c = room.clients.get(cid); if (!c) return;
     if (type === 'msg') room.onMessage(c, msg[2]);
     else if (type === 'slow') c.slow = msg[2];

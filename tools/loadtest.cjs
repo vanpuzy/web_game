@@ -2,10 +2,11 @@
 // N fake players: connect, join, swim randomly (30 inputs/s), rejoin after death; reports bytes received
 const WebSocket = require('ws');
 const N = +process.argv[2] || 150, URL = process.argv[3] || 'ws://localhost:3123/ws', SECS = +process.argv[4] || 60;
+const WS_URL = URL + (URL.includes('?') ? '&' : '?') + 'v=2';   // like the current web client: JSON merged into the snapshot frame
 let bytes = 0, msgs = 0, open = 0, deaths = 0, closed = 0;
 const bots = [];
 for (let i = 0; i < N; i++) setTimeout(() => {
-  const ws = new WebSocket(URL); const b = { ws, a: Math.random() * 6.28, t: 0 }; bots.push(b);
+  const ws = new WebSocket(WS_URL); const b = { ws, a: Math.random() * 6.28, t: 0 }; bots.push(b);
   ws.on('open', () => { open++; ws.send(JSON.stringify({ t: 'hello', token: 'loadtest' + i + 'x'.repeat(20) })); ws.send(JSON.stringify({ t: 'join', name: 'LT' + i, hue: 190, style: 0 })); });
   ws.on('message', (d, bin) => { bytes += bin ? d.byteLength : d.length; msgs++;
     if (!bin) { const s = d.toString(); if (s.includes('"t":"died"')) { deaths++; setTimeout(() => ws.readyState === 1 && ws.send(JSON.stringify({ t: 'join', name: 'LT' + i, hue: 190, style: 0 })), 2000); } } });

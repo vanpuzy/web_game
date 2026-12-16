@@ -29,6 +29,13 @@ const MAX_ROOMS = +process.env.MAX_ROOMS || CORES;                       // one 
 const LOG_EVERY = +process.env.LOG_EVERY || 30;
 const ADMIN_TOKEN = process.env.ADMIN_TOKEN || '';
 const SLOW_BYTES = 512 * 1024;                                            // a socket with this much unsent data skips snapshots
+// Web ads (Google H5 Games Ads, see public/ads.js). ADSENSE_CLIENT=ca-pub-… turns them on; ADS_TEST=1 asks Google for test
+// ads; ADS_TEST=fake shows a local stand-in "ad" with no Google account (for trying the flow). Unset: no ads anywhere.
+const ADSENSE_CLIENT = /^ca-pub-\d{10,20}$/.test(process.env.ADSENSE_CLIENT || '') ? process.env.ADSENSE_CLIENT : '';
+const ADS_TEST = process.env.ADS_TEST === 'fake' ? 'fake' : process.env.ADS_TEST === '1';
+const ADS = ADSENSE_CLIENT || ADS_TEST === 'fake' ? { client: ADSENSE_CLIENT, test: ADS_TEST } : null;
+if (process.env.ADSENSE_CLIENT && !ADSENSE_CLIENT) console.warn('ADSENSE_CLIENT should look like ca-pub-1234567890123456: ads are off');
+const AD_DOUBLE_MS = 10 * 60 * 1000, AD_DOUBLES_PER_DAY = 30;            // rewarded ad: double the last life's ★ within 10 min
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(HERE, '..', 'public');
 
@@ -43,6 +50,10 @@ const server = http.createServer((req, res) => {
     return;
   }
   if (url.pathname === '/favicon.ico') { res.writeHead(204); res.end(); return; }
+  if (url.pathname === '/ads.txt') {     // AdSense checks this file to confirm the site is yours
+    if (!ADSENSE_CLIENT) { res.writeHead(404, { 'content-type': 'text/plain' }); res.end('not found'); return; }
+    res.writeHead(200, { 'content-type': 'text/plain' }); res.end(`google.com, ${ADSENSE_CLIENT.replace('ca-', '')}, DIRECT, f08c47fec0942fa0\n`); return;
+  }
   if (url.pathname === '/admin/grant') { adminGrant(req, res); return; }
   if (url.pathname === '/admin/stats') { adminStats(req, res, url); return; }
   const cb = url.pathname.match(/^\/auth\/(facebook|tiktok)\/callback$/);
@@ -122,7 +133,7 @@ p{color:#cfe6f2}a{display:inline-block;margin-top:14px;padding:14px 30px;border-
 
 // send the latest stars / owned list / history to every open connection of this account
 function pushProfile(a, extra) {
-  const msg = JSON.stringify({ ...accounts.profile(a), providers: social.enabledProviders(), pay: payments.provider(), ...extra });
+  const msg = JSON.stringify({ ...accounts.profile(a), providers: social.enabledProviders(), pay: payments.provider(), ads: ADS, ...extra });
   for (const c of clients.values()) if (c.acct === a && c.ws.readyState === 1) c.ws.send(msg);
 }
 
@@ -138,7 +149,7 @@ function newRoomCode() {
   for (;;) { const c = Array.from(crypto.randomBytes(5), b => A[b % A.length]).join(''); if (!rooms.some(r => r.code === c)) return c; }
 }
 function openRoom() {
-  const r = { id: ++roomSeq, code: newRoomCode(), clients: new Set(), emptySince: performance.now(), stats: {}, bytes: 0, closing: false };
+  const r = { id: ++roomSeq, code: newRoomCode(), clients: new Set(), emptySince: performance.now(), stats: {}, bytes: 0, closing: false, inbox: [], inboxQueued: false };
   r.worker = new Worker(new URL('./room.js', import.meta.url), { workerData: { id: r.id, code: r.code } });
   r.worker.on('message', m => {
     if (m.t === 'out') {
@@ -161,6 +172,7 @@ function openRoom() {
       const { stars: n, bonus } = accounts.rewardRun(a, starsForRun(m), VIP_STAR_BONUS);
       const rid = accounts.recordRun(a, { ...m, stars: n });
       metrics.run(lastDid.get(m.cid), a.id, m.secs);
+      a.adRun = n > 0 ? { at: Date.now(), stars: n } : null;      // the life a rewarded ad may double (memory only)
       pushProfile(a, { gained: n, vipBonus: bonus, rid });
     }
   });
@@ -189,6 +201,18 @@ function pickRoom() {
   return best;
 }
 
+// game messages for a room are batched: one postMessage per event-loop turn instead of one per player input
+// (~30-60 inputs a second per player: thousands of structured-clone messages a second on a full room)
+function toRoom(r, cid, m) {
+  r.inbox.push(cid, m);
+  if (!r.inboxQueued) { r.inboxQueued = true; setImmediate(flushInbox, r); }
+}
+function flushInbox(r) {
+  r.inboxQueued = false;
+  if (r.inbox.length && !r.closing) r.worker.postMessage(['batch', 0, r.inbox]);
+  r.inbox = [];
+}
+
 /* ---------------- connections ---------------- */
 const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 2048, perMessageDeflate: false });
 wss.on('connection', (ws, req) => {
@@ -201,7 +225,8 @@ wss.on('connection', (ws, req) => {
   const c = { id: ++clientSeq, ws, room, origin, acct: null, slow: false, bytes: 0, msgs: 0, msgWindow: performance.now() };
   clients.set(c.id, c); room.clients.add(c.id);
   ws.binaryType = 'arraybuffer';
-  room.worker.postMessage(['join', c.id]);
+  // v=2: the client reads JSON + snapshot merged into one binary frame (MSG_SNAP_J); older app builds get two frames
+  room.worker.postMessage(['join', c.id, /[?&]v=2(&|$)/.test(String(req.url))]);
   ws.send(JSON.stringify({ t: 'room', code: room.code, want: want || null, ok: !want || !!invited, players: room.clients.size }));
   ws.on('message', (data, isBinary) => {
     // flood protection: more than 120 messages a second closes the connection
@@ -221,7 +246,7 @@ wss.on('connection', (ws, req) => {
       metrics.session(c.did, c.acct.saved ? c.acct.id : null);
       // testing only: DEV_STARS=100000 tops every account up to that many ★ when it connects
       if (DEV_STARS > 0 && c.acct.stars < DEV_STARS) accounts.grant(c.acct, { stars: DEV_STARS - c.acct.stars });
-      ws.send(JSON.stringify({ ...accounts.profile(c.acct), providers: social.enabledProviders(), pay: payments.provider() }));
+      ws.send(JSON.stringify({ ...accounts.profile(c.acct), providers: social.enabledProviders(), pay: payments.provider(), ads: ADS }));
       return;
     }
     while (c.acct && c.acct.merged) { c.acct = c.acct.merged; lastAcct.set(c.id, c.acct); }   // logged in from another tab
@@ -253,6 +278,17 @@ wss.on('connection', (ws, req) => {
       if (!r.err) pushProfile(c.acct);
       return;
     }
+    if (m.t === 'adDouble') {   // watched a rewarded ad: the last life's ★ again, once per life
+      // H5 Games Ads has no server-side proof that the ad was watched, so the limits are here: once per life, within
+      // 10 minutes of it ending, at most AD_DOUBLES_PER_DAY a day, never more than that life earned (≤ 500 ★)
+      const a = c.acct, r = a && a.adRun, day = Math.floor(Date.now() / 86400000);
+      if (a && a.adDay !== day) { a.adDay = day; a.adN = 0; }
+      const err = !ADS ? 'off' : !r || Date.now() - r.at > AD_DOUBLE_MS ? 'none' : a.adN >= AD_DOUBLES_PER_DAY ? 'limit' : null;
+      let stars = 0;
+      if (!err) { a.adRun = null; a.adN++; stars = accounts.addStars(a, r.stars); pushProfile(a); }
+      ws.send(JSON.stringify({ t: 'adRes', ok: !err, err, stars }));
+      return;
+    }
     if (m.t === 'checkout') {    // real money -> ★
       const acct = c.acct;
       payments.checkout(accounts, acct, m.pack, c.origin).then(r => { if (ws.readyState === 1) ws.send(JSON.stringify({ t: 'checkoutRes', pack: m.pack, ...r })); });
@@ -264,7 +300,7 @@ wss.on('connection', (ws, req) => {
       accounts.setName(c.acct, sanitizeName(m.name));
       m.cos = accounts.loadout(c.acct);                                       // only what the account owns
     }
-    room.worker.postMessage(['msg', c.id, m]);
+    toRoom(room, c.id, m);
   });
   ws.on('close', () => {
     clients.delete(c.id);
@@ -304,8 +340,8 @@ setInterval(() => {
 }, 1000);
 
 // save accounts before exiting
-for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { accounts.flush(); process.exit(0); });
-process.on('exit', () => accounts.flush());
+for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { accounts.flush(); metrics.flush(); process.exit(0); });
+process.on('exit', () => { accounts.flush(); metrics.flush(); });
 
 openRoom();
 server.listen(PORT, () => console.log(`Jabfish.io server on http://localhost:${PORT}  (ws path /ws, up to ${MAX_ROOMS} rooms x ${MAX_PLAYERS_PER_ROOM} players)`));

@@ -950,8 +950,19 @@ export class World {
     if (!this.rockGrid || this.rockGrid.n !== this.rocks.length) {
       this.rockGrid = new SpatialHash(512); this.rockGrid.n = this.rocks.length; this.rockMaxR = 0;
       for (const r of this.rocks) { this.rockGrid.insert(r); this.rockMaxR = Math.max(this.rockMaxR, r.hitR); }
+      // clearance map: for every 256 px cell, a lower bound of (distance to a rock's centre - its hitR) anywhere in the cell.
+      // Most of the sea is far from every rock, so most calls (every fish, every tick) return at once without a grid query.
+      const C = 256, cols = Math.ceil(WORLD.w / C), rows = Math.ceil(WORLD.h / C), half = C * Math.SQRT1_2;
+      const cl = this.rockClear = new Float32Array(cols * rows); this.rockClearCols = cols; this.rockClearRows = rows;
+      for (let gx = 0; gx < cols; gx++) for (let gy = 0; gy < rows; gy++) {
+        const px = (gx + 0.5) * C, py = (gy + 0.5) * C; let m = Infinity;
+        for (const r of this.rocks) { const d = Math.hypot(px - r.x, py - r.y) - r.hitR - half; if (d < m) m = d; }
+        cl[gx * rows + gy] = m - 1;                                    // -1: float32 rounding can never make it too generous
+      }
     }
-    return this.rockGrid.query(x, y, reach + this.rockMaxR + 1, this.rockTmp);
+    const out = this.rockTmp;
+    if (x >= 0 && y >= 0 && x < WORLD.w && y < WORLD.h && this.rockClear[((x / 256) | 0) * this.rockClearRows + ((y / 256) | 0)] >= reach) { out.length = 0; return out; }
+    return this.rockGrid.query(x, y, reach + this.rockMaxR + 1, out);
   }
 
   /* ---------- food bookkeeping (items stay in itemGrid between ticks) ---------- */
@@ -1020,9 +1031,9 @@ export class World {
   /* ---------- food rain (FRENZY_*): a circle near the players rains gold pellets ---------- */
   updateFrenzy(dt) {
     if (this.noFrenzy) return;   // demo director server (DEMO=1): no food rain in the middle of a trailer
-    const humans = this.fish.filter(f => f.isPlayer && f.alive);
     if (!this.frenzy) {
-      if (!humans.length || (this.frenzyT -= dt) > 0) return;
+      if (!this.fish.some(f => f.isPlayer && f.alive) || (this.frenzyT -= dt) > 0) return;   // no array per tick
+      const humans = this.fish.filter(f => f.isPlayer && f.alive);
       // between the players (their average position), and a swim away from a lone player
       let mx = 0, my = 0; for (const h of humans) { mx += h.x; my += h.y; } mx /= humans.length; my /= humans.length;
       let spot = null;
@@ -1673,14 +1684,25 @@ export class World {
   // which fish step this tick, and by how much (f._dt; 0 = rests this tick). Every fish keeps the time of its last step
   // (simT), so a far fish steps exactly the time it missed, and one that comes near a player picks up 60 Hz seamlessly.
   markHot(dt) {
-    const tick = this.tickN, hot = this.hotList || (this.hotList = []), R = HOT_R;
-    for (const f of this.fish) if (f.isPlayer && f.alive) {   // last tick's grid: positions are at most one step old
-      for (const o of this.fishGrid.query(f.x, f.y, R, hot)) if (Math.abs(o.x - f.x) < R && Math.abs(o.y - f.y) < R) o._hot = tick;
-      f._hot = tick;
-    }
+    // humans go into a coarse grid of HOT_R cells, so each fish only looks at the humans of the 3x3 cells around it
+    // (was: one HOT_R-wide query per human, ~5% of a busy room's CPU with 140 players)
+    const tick = this.tickN, R = HOT_R, hg = this.hotGrid || (this.hotGrid = new SpatialHash(R));
+    hg.clear();
+    let nh = 0;
+    for (const f of this.fish) if (f.isPlayer && f.alive) { hg.insert(f); nh++; }
+    const cells = hg.cells, rows = hg.rows, cols = hg.cols, inv = hg.inv;
     for (const f of this.fish) {
       if (f.simT === undefined) f.simT = this.time - dt;
-      if (f._hot === tick || f.boss || (f.id + tick) % 2 === 0) { f._dt = Math.min(0.1, this.time - f.simT); f.simT = this.time; }
+      let hot = false;
+      if (nh && f.alive) {
+        const cx = Math.floor(f.x * inv), cy = Math.floor(f.y * inv);
+        for (let gx = Math.max(0, cx - 1), gx1 = Math.min(cols - 1, cx + 1); gx <= gx1 && !hot; gx++)
+          for (let gy = Math.max(0, cy - 1), gy1 = Math.min(rows - 1, cy + 1); gy <= gy1 && !hot; gy++) {
+            const a = cells[gx * rows + gy];
+            for (let i = 0; i < a.length; i++) { const h = a[i]; if (Math.abs(h.x - f.x) < R && Math.abs(h.y - f.y) < R) { hot = true; break; } }
+          }
+      }
+      if (hot || f.boss || (f.id + tick) % 2 === 0) { f._dt = Math.min(0.1, this.time - f.simT); f.simT = this.time; }
       else f._dt = 0;
     }
   }
@@ -1711,8 +1733,8 @@ export class World {
     this.updateTorpedoes(dt);
     // cleanup dead fish / bots
     if (this.fish.some(f => !f.alive)) {
-      this.fish = this.fish.filter(f => f.alive);
-      this.bots = this.bots.filter(b => b.f.alive || (b.release(), false));
+      compact(this.fish, f => f.alive);                                  // in place: no new arrays
+      compact(this.bots, b => b.f.alive || (b.release(), false));
     }
     // every few minutes: queue 1-2 scarce species that no fish in the room wears (one pass over the fish, nothing per tick)
     if ((this.rareT -= dt) <= 0) { this.rareT = RARE_RESEED_EVERY; this.reseedRare(); }
@@ -1751,6 +1773,9 @@ export class World {
    ===================================================================== */
 export const NET = { TICK_HZ: 60, SNAP_EVERY: 2, POSQ: Math.min(4, Math.floor(65535 / WORLD.w)), RQ: 32, ITEM_MOVE_EPS: 3, MAX_ADDS: 700 };
 export const MSG_SNAP = 1;
+// a snapshot with this client's JSON for the frame in front (one WebSocket frame instead of two; clients that connect with ?v=2):
+//   u8 MSG_SNAP_J · u32 jsonBytes · UTF-8 JSON (as the text message would be) · the MSG_SNAP snapshot above
+export const MSG_SNAP_J = 2;
 export const FISH_BYTES = 16;
 export const TORP_BYTES = 11;
 export const ADD_BYTES = 12;

@@ -10,7 +10,11 @@ import { dayIndex, DAY_TZ_H } from '../public/shared.js';
 
 const DATA_DIR = process.env.DATA_DIR || path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'data');
 const db = new DatabaseSync(path.join(DATA_DIR, 'game.db'));   // accounts.js creates the folder and the file
+// synchronous is per connection: without NORMAL here, every metrics write waited for an fsync (it was ~65% of the
+// main thread's time under load: the thread that runs every socket)
 db.exec(`
+  PRAGMA synchronous = NORMAL;
+  PRAGMA busy_timeout = 2000;
   CREATE TABLE IF NOT EXISTS m_first (did TEXT PRIMARY KEY, day INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS m_day (
     day INTEGER NOT NULL, did TEXT NOT NULL, acct TEXT, sessions INTEGER NOT NULL DEFAULT 0, runs INTEGER NOT NULL DEFAULT 0,
@@ -28,17 +32,38 @@ const q = {
 };
 
 export const cleanDid = (did, acctId) => (typeof did === 'string' && /^[A-Za-z0-9_-]{8,40}$/.test(did) ? did : acctId ? 'a_' + acctId : null);
+// counts are summed in memory and written in one transaction every FLUSH_MS (and on exit, see flush):
+// a busy room ends hundreds of lives a minute, and each used to be its own pair of writes on the main thread
+const FLUSH_MS = 15000;
+let pending = new Map();   // "day|did" -> [day, did, acct, sessions, runs, play, online]
 const add = (did, acct, s, r, play, online) => {
   if (!did) return;
-  try { const d = dayIndex(); q.first.run(did, d); q.touch.run(d, did, acct || null, s, r, Math.round(play), Math.round(online)); }
-  catch (e) { console.error('metrics:', e.message); }
+  const d = dayIndex(), k = d + '|' + did;
+  let e = pending.get(k);
+  if (!e) pending.set(k, e = [d, did, null, 0, 0, 0, 0]);
+  if (acct) e[2] = acct;
+  e[3] += s; e[4] += r; e[5] += play; e[6] += online;
 };
+export function flush() {
+  if (!pending.size) return;
+  const list = pending; pending = new Map();
+  try {
+    db.exec('BEGIN');
+    for (const [d, did, acct, s, r, play, online] of list.values()) { q.first.run(did, d); q.touch.run(d, did, acct, s, r, Math.round(play), Math.round(online)); }
+    db.exec('COMMIT');
+  } catch (e) {
+    console.error('metrics:', e.message);
+    try { db.exec('ROLLBACK'); } catch { /* not in a transaction */ }
+  }
+}
+setInterval(flush, FLUSH_MS).unref();
 export const session = (did, acct) => add(did, acct, 1, 0, 0, 0);                        // a socket said hello
 export const online = (did, acct, secs) => add(did, acct, 0, 0, 0, Math.min(secs, 86400)); // ...and closed after secs
 export const run = (did, acct, secs) => add(did, acct, 0, 1, Math.min(+secs || 0, 86400), 0);   // one finished life
 
 const pct = (a, b) => (b ? Math.round(1000 * a / b) / 10 : null);
 export function report(days = 30) {
+  flush();   // include what is still in memory
   const today = dayIndex(), from = today - days + 1;
   const act = db.prepare(`SELECT day, COUNT(*) AS dau, SUM(sessions) AS sessions, SUM(runs) AS runs, SUM(play_secs) AS play,
     SUM(online_secs) AS online FROM m_day WHERE day >= ? GROUP BY day`).all(from);

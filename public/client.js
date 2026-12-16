@@ -3,8 +3,9 @@
 import * as SH from './shared.js';
 import { drawHat, hatPlace, spearLook, nameColor, trailParticle, killBurst, drawShapeParticle } from './cosmetics.js';
 import { Store } from './store.js';
+import { Ads } from './ads.js';
 const { EMOTES, TAUNTS, COS,
-  ITEM_ID, TAU, rand, randi, clamp, lerp, pick, angDiff, dist2, segPointDist2, segSegDist2, WORLD, AREA_K, SCALE_PER, NIBBLE_PCT, SPECIES_PRICE, SPECIES_TIER, FREE_SPECIES, BOOST_FLOOR, BOOST_MULT, boostBurn, boostSizeK, swimSizeK, scaleCost, PLANKTON_TARGET, RICH_CHANCE, FOOD_MULT, DROP_PIECES, QUALITY, TORPEDO_TARGET, MAX_FISH, GENIUS_BOT_CHANCE, DUMB_BOT_CHANCE, BOT_COUNT, TORPEDO_SPEED, TORPEDO_RANGE, TORPEDO_LIFE, TORPEDO_VALUES, PLANKTON_HUES, STYLES, TAILS, PALETTES, SNOUT, levelOf, levelMin, levelHue, BASE_SPEED, fishTurn, fishKB, compact, SKIN_HUES, BOT_NAMES, SpatialHash, Plankton, ScaleOrb, Rock, Torpedo, BODY_CIRCLES, makeHB, computeHB, fishRadius, torpedoRadius, Fish, BotController, World, NET, MSG_SNAP, FISH_BYTES, TORP_BYTES, ADD_BYTES, MOVE_BYTES, GONE_BYTES, SNAP_HEADER, qAng16, dqAng16, qAng8, dqAng8, qHue, dqHue, qPos, sanitizeName,
+  ITEM_ID, TAU, rand, randi, clamp, lerp, pick, angDiff, dist2, segPointDist2, segSegDist2, WORLD, AREA_K, SCALE_PER, NIBBLE_PCT, SPECIES_PRICE, SPECIES_TIER, FREE_SPECIES, BOOST_FLOOR, BOOST_MULT, boostBurn, boostSizeK, swimSizeK, scaleCost, PLANKTON_TARGET, RICH_CHANCE, FOOD_MULT, DROP_PIECES, QUALITY, TORPEDO_TARGET, MAX_FISH, GENIUS_BOT_CHANCE, DUMB_BOT_CHANCE, BOT_COUNT, TORPEDO_SPEED, TORPEDO_RANGE, TORPEDO_LIFE, TORPEDO_VALUES, PLANKTON_HUES, STYLES, TAILS, PALETTES, SNOUT, levelOf, levelMin, levelHue, BASE_SPEED, fishTurn, fishKB, compact, SKIN_HUES, BOT_NAMES, SpatialHash, Plankton, ScaleOrb, Rock, Torpedo, BODY_CIRCLES, makeHB, computeHB, fishRadius, torpedoRadius, Fish, BotController, World, NET, MSG_SNAP, MSG_SNAP_J, FISH_BYTES, TORP_BYTES, ADD_BYTES, MOVE_BYTES, GONE_BYTES, SNAP_HEADER, qAng16, dqAng16, qAng8, dqAng8, qHue, dqHue, qPos, sanitizeName,
 } = SH;
 // The game server. The website is served by the server itself (same origin); the iOS / Android app
 // loads these files from inside the app, so mobile/www/config.js sets window.SPEARFISH_SERVER to the server's address.
@@ -578,6 +579,7 @@ class CFish {
   boostWhy() { return !this.massOK ? `needs ${BOOST_FLOOR}+ scales` : 'tired · recharging'; }
 }
 const TORP_STATES = ['IDLE', 'TOWED', 'FIRED'];
+const UTF8 = new TextDecoder();   // JSON part of a merged snapshot frame (MSG_SNAP_J)
 // interpolate a snapshot buffer [{t, x, y, a, ...}] at render time rt
 function sampleBuf(buf, rt, out) {
   while (buf.length > 2 && buf[1].t <= rt) buf.shift();
@@ -802,6 +804,7 @@ class Game {
     this.aimAngle = 0; this.lastSend = 0; this.ping = 0; this.toff = undefined; this.roomId = 0; this.interp = INTERP;
     this.motes = Array.from({ length: 70 }, () => ({ x: Math.random(), y: Math.random(), z: rand(0.2, 1), s: rand(0.6, 2) }));
     this.sound = new Sound();
+    this.ads = new Ads(on => { const s = this.sound; if (s.master) s.master.gain.setTargetAtTime(on || s.muted ? 0 : 0.85, s.ctx.currentTime, 0.05); });
     this.input = new Input(this);
     this.rec = ReplayRecorder.supported() ? new ReplayRecorder() : null;
     try { this.recOn = !!this.rec && localStorage.getItem('spearfish_rec') !== '0'; } catch (e) { this.recOn = !!this.rec; }
@@ -823,7 +826,8 @@ class Game {
   /* ---------- networking ---------- */
   connect() {
     const base = SERVER_ORIGIN.replace(/^http/, 'ws');   // http → ws, https → wss
-    const ws = this.ws = new WebSocket(`${base}/ws${this.roomCode ? '?r=' + this.roomCode : ''}`);
+    // v=2: the server sends each snapshot with its JSON (names, events, leaderboard) in front, as one binary frame
+    const ws = this.ws = new WebSocket(`${base}/ws?v=2${this.roomCode ? '&r=' + this.roomCode : ''}`);
     ws.binaryType = 'arraybuffer';
     this.setNet('Connecting…');
     ws.onopen = () => {
@@ -834,7 +838,12 @@ class Game {
     ws.onmessage = e => {
       // when the message reached the page (not when this busy main thread got to it): keeps a slow frame out of the ping
       const now = performance.now(), ts = e.timeStamp; this._rxT = ts > now - 1000 && ts <= now ? ts : now;
-      if (typeof e.data === 'string') this.onJSON(JSON.parse(e.data)); else this.onSnapshot(e.data);
+      const d = e.data;
+      if (typeof d === 'string') this.onJSON(JSON.parse(d));
+      else if (new Uint8Array(d, 0, 1)[0] === MSG_SNAP_J) {   // JSON first (as it used to arrive just before), then the snapshot
+        const n = new DataView(d).getUint32(1, true);
+        this.onJSON(JSON.parse(UTF8.decode(new Uint8Array(d, 5, n)))); this.onSnapshot(d, 5 + n);
+      } else this.onSnapshot(d, 0);
       this._netMs = (this._netMs || 0) + performance.now() - now;   // decoding network messages (shown on the F readout)
     };
     ws.onclose = () => {
@@ -903,11 +912,16 @@ class Game {
         if (m.gained !== undefined) { this.lastGain = m.gained; this.updateDeathStars(); }
         if (m.rid) { this.lastRid = m.rid; this.updateShareUI(); }
         this.prof = { ...m, stars: m.stars };
+        this.ads.setup(m.ads);
         if (m.vipBonus) this.lastGainVip = m.vipBonus;
         if (m.paid) { this.sfx('evolve'); this.shopMsg(`Payment received: you now have ${m.stars.toLocaleString()} ★`, true); this.store.msg('Payment received, thank you! ★ added.', true); }
         this.updateShopUI(); this.updateAcctUI(); this.store.render(); this.updateEmoteBar();
         if (this.loginNote) { this.shopMsg(...this.loginNote); this.loginNote = null; }
         this.updateDaily();
+        break;
+      case 'adRes':
+        if (m.ok) { this.sfx('evolve'); this.adBonus = m.stars; this.updateDeathStars(); }
+        else this.shopMsg(m.err === 'limit' ? 'That\'s all the ad bonuses for today. Come back tomorrow!' : 'Could not add the bonus', false);
         break;
       case 'dailyRes':
         if (m.ok) { this.sfx('evolve'); this.dailyMsg(`+${m.stars} ★ collected! Come back tomorrow for more.`, true); setTimeout(() => this.openDaily(false), 1600); }
@@ -923,8 +937,8 @@ class Game {
         break;
     }
   }
-  onSnapshot(buf) {
-    const v = new DataView(buf); let o = 0;
+  onSnapshot(buf, base) {
+    const v = new DataView(buf); let o = base;
     if (v.getUint8(o) !== MSG_SNAP) return; o += 1;
     const st = v.getFloat64(o, true); o += 8;
     const nowS = performance.now() / 1000, off = nowS - st;
@@ -1516,7 +1530,7 @@ class Game {
     if (this.state === 'playing' || this.state === 'joining') return;
     if (!this.ws || this.ws.readyState !== 1) { this.setNet('Not connected to the server yet…'); return; }
     if (!this.owns(this.selectedStyle)) { this.buySelected(); return; }      // PLAY button reads "UNLOCK" for a locked species
-    this.lastGain = undefined; this.lastGainVip = 0;
+    this.lastGain = undefined; this.lastGainVip = 0; this.adBonus = 0; this.adOffered = false; this.adReady(false);
     const ni = document.getElementById('nameInput');
     ni.blur();
     const name = sanitizeName(ni.value);
@@ -1815,7 +1829,18 @@ class Game {
   }
   updateDeathStars() {
     const el = document.getElementById('deathStars'); if (!el) return;
-    el.textContent = this.lastGain > 0 ? `+${this.lastGain} ★ earned${this.lastGainVip ? ` (VIP +${this.lastGainVip})` : ''} · ${(this.profile ? this.profile.stars : 0).toLocaleString()} ★ total` : '';
+    const bonus = [this.lastGainVip ? `VIP +${this.lastGainVip}` : '', this.adBonus ? `ad +${this.adBonus}` : ''].filter(Boolean).join(', ');
+    el.textContent = this.lastGain > 0 ? `+${this.lastGain + (this.adBonus || 0)} ★ earned${bonus ? ` (${bonus})` : ''} · ${(this.profile ? this.profile.stars : 0).toLocaleString()} ★ total` : '';
+    // this life's ★ are in: offer the rewarded ad that doubles them (once per life)
+    if (this.lastGain > 0 && !this.adOffered && this.ads.ready) {
+      this.adOffered = true;
+      this.ads.offerReward(ok => this.adReady(ok), () => this.sendJSON({ t: 'adDouble' }));
+    }
+  }
+  adReady(ok) {
+    const b = document.getElementById('adDoubleBtn'); if (!b) return;
+    if (ok) b.innerHTML = `📺 Watch an ad · <b>+${this.lastGain} ★</b> (×2)`;
+    b.classList.toggle('hidden', !ok);
   }
   updateShopUI() {
     const p = this.profile;
@@ -2129,8 +2154,14 @@ class Game {
     try { ni.value = localStorage.getItem('spearfish_name') || ''; } catch (e) { /* ignore */ }
     // phones / tablets in the browser: PLAY also switches to full screen (Android, iPad). An iPhone can't,
     // so it gets a one-line tip to add the game to the home screen, which opens it full screen.
-    const play = () => { if (this.input.touchMode) goFullscreen(); this.start(); };
+    // an ad between games may come first (public/ads.js); not before the UNLOCK prompt of a locked species
+    const play = () => {
+      if (this.input.touchMode) goFullscreen();
+      if (this.state === 'playing' || this.state === 'joining' || !this.ws || this.ws.readyState !== 1 || !this.owns(this.selectedStyle)) { this.start(); return; }
+      this.ads.beforeLife(!!(this.prof && this.prof.noAds), () => this.start());
+    };
     document.getElementById('playBtn').onclick = play;
+    document.getElementById('adDoubleBtn').onclick = () => { this.sfx('click'); this.adReady(false); this.ads.watchReward(); };
     document.getElementById('dailyBtn').onclick = () => { this.sfx('click'); this.openDaily(true); };
     document.getElementById('dailyX').onclick = () => this.openDaily(false);
     document.getElementById('dailyClaim').onclick = () => { this.sfx('click'); this.sendJSON({ t: 'daily' }); };
