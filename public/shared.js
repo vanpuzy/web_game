@@ -136,10 +136,11 @@ export const BOUNTY_MIN = 100;
 export const bountyStars = scales => Math.max(10, Math.min(100, Math.round(scales / 10)));                         // a missing idle torpedo comes back after ~8 s on average (more missing = faster refill)
 // Bots come in 4 skill tiers (rolled once per bot):
 //   1 Easy   35%: harmless (15%: only eats and runs, can't hurt) + dumb (20%: slow, short-sighted, bad aim)
-//   2 Normal 39%: ordinary hunters
+//   2 Normal 38%: ordinary hunters
 //   3 Skilled 17%: quicker reactions, better aim, see further, a little bolder
-//   4 Expert  9%: "genius" - near-instant, perfect aim, hunts players and circles to their belly
-export const GENIUS_BOT_CHANCE = 0.09;             // tier 4 (was 3%: tripled 2026-12-15, taken from the Normal tier)
+//   4 Expert 10%: "genius" - near-instant, perfect aim, hunts players and circles to their belly
+//            (and simulated at the full 60 Hz near players, like a human: see World.markHot)
+export const GENIUS_BOT_CHANCE = 0.10;             // tier 4 (3% -> 9% 2026-12-15 -> 10% 2026-12-16, taken from the Normal tier)
 export const SKILLED_BOT_CHANCE = 0.17;            // tier 3
 // Bots are a little softer on human players (bot-vs-bot fights are unchanged):
 // they notice a player's spear later, hunt players less eagerly and don't always turn to guard their belly.
@@ -155,7 +156,7 @@ export const HARMLESS_BOT_CHANCE = 0.15;           // ~1 bot in 7 is harmless: i
 // server cost: a fish farther than HOT_R from every human (nobody can see it) is simulated every other tick with a double
 // step (30 Hz, the snapshot rate anyway), so its picture is just as smooth; near a player everything runs at 60 Hz.
 // Farther than COLD_R (out of every possible view) it steps every 4th tick (15 Hz): most of the sea when few play.
-export const HOT_R = 3200, COLD_R = 6400;
+export const HOT_R = 3200, COLD_R = 6400, TIER_CELL = 800;
 export const BOT_COUNT = MAX_FISH - 1;                  // one slot kept for the player
 export const TORPEDO_SPEED = 680;
 export const TORPEDO_RANGE = 650;
@@ -685,6 +686,7 @@ export class BotController {
     else { this.aggro = rand(0.45, 0.95); this.reaction = rand(0.18, 0.3); this.aimErr = rand(0.06, 0.16); }
     this.sight = this.dumb ? 360 : this.genius ? 1100 : this.skilled ? 920 : 720;   // how far it notices other fish
     if (fish.boss) { this.genius = false; this.skilled = false; this.tier = 2; this.reaction = rand(0.35, 0.55); this.aimErr = rand(0.1, 0.2); this.aggro = rand(0.5, 0.8); }   // beatable
+    fish.fast = this.genius;   // fights players at full precision: 60 Hz near them (markHot)
     this.wanderA = rand(0, TAU); this.retreatT = 0; this.fleeFrom = null; this.near = []; this.items = [];
     this.mode = 'forage';
   }
@@ -1686,36 +1688,37 @@ export class World {
   // which fish step this tick, and by how much (f._dt; 0 = rests this tick). Every fish keeps the time of its last step
   // (simT), so a far fish steps exactly the time it missed, and one that comes near a player picks up 60 Hz seamlessly.
   // Three tiers, by the distance (the larger of |dx|, |dy|) to the nearest human or watching camera:
-  //   < HOT_R: 60 Hz · < COLD_R: every 2nd tick (30 Hz) · farther: every 4th tick (15 Hz, a 1/15 s step: still under
+  //   < HOT_R: 60 Hz for humans, genius bots and bosses (the fish that fight players hard), 30 Hz for the other bots
+  //   (the snapshot rate: they look just as smooth; ~30% less simulation with 150 players)
+  //   < COLD_R: every 2nd tick (30 Hz) · farther: every 4th tick (15 Hz, a 1/15 s step: still under
   //   the 0.1 s cap; eating and spear hits are swept / magnet-wide enough for it). COLD_R is beyond the widest view
   //   (half-width 3600), so no one ever sees a 15 Hz fish.
   // Cameras that follow no living fish of their own (spectating a killer, the menu's backdrop) count as humans:
   // room.js lists them in this.viewers as {x, y}.
   markHot(dt) {
-    // humans go into a coarse grid of HOT_R cells, so each fish only looks at the humans of the 5x5 cells around it
-    // (was: one HOT_R-wide query per human, ~5% of a busy room's CPU with 140 players)
-    const tick = this.tickN, R = HOT_R, R2 = COLD_R, hg = this.hotGrid || (this.hotGrid = new SpatialHash(R));
-    hg.clear();
-    let nh = 0;
-    for (const f of this.fish) if (f.isPlayer && f.alive) { hg.insert(f); nh++; }
-    if (this.viewers) for (const v of this.viewers) { hg.insert(v); nh++; }
-    const cells = hg.cells, rows = hg.rows, cols = hg.cols, inv = hg.inv;
+    // Each human / camera paints its squares onto a coarse tier map (TIER_CELL px cells: a few typed-array fills each),
+    // then every fish reads its own cell: O(1) per fish. (Before: every fish searched the humans around it, ~12% of
+    // the simulation with 150 players.) A painted square covers every cell it touches, so a fish near its edge may get
+    // the faster tier (up to one cell farther): never a slower one.
+    const tick = this.tickN, C = TIER_CELL, cols = Math.ceil(WORLD.w / C), rows = Math.ceil(WORLD.h / C);
+    const tg = this.tierGrid || (this.tierGrid = new Uint8Array(cols * rows));
+    tg.fill(2);                                        // 0 hot · 1 warm · 2 cold
+    const pts = this._tierPts || (this._tierPts = []); pts.length = 0;
+    for (const f of this.fish) if (f.isPlayer && f.alive) pts.push(f);
+    if (this.viewers) for (const v of this.viewers) pts.push(v);
+    const paint = (r, v) => {
+      for (const h of pts) {
+        const x0 = Math.max(0, Math.floor((h.x - r) / C)), x1 = Math.min(cols - 1, Math.floor((h.x + r) / C));
+        const y0 = Math.max(0, Math.floor((h.y - r) / C)), y1 = Math.min(rows - 1, Math.floor((h.y + r) / C));
+        for (let gx = x0; gx <= x1; gx++) tg.fill(v, gx * rows + y0, gx * rows + y1 + 1);
+      }
+    };
+    if (pts.length) { paint(COLD_R, 1); paint(HOT_R, 0); }   // warm first, so hot paints over it
     for (const f of this.fish) {
       if (f.simT === undefined) f.simT = this.time - dt;
-      let tier = 2;                                    // 0 hot · 1 warm · 2 cold
-      if (nh && f.alive) {
-        const cx = Math.floor(f.x * inv), cy = Math.floor(f.y * inv);
-        for (let gx = Math.max(0, cx - 2), gx1 = Math.min(cols - 1, cx + 2); gx <= gx1 && tier; gx++)
-          for (let gy = Math.max(0, cy - 2), gy1 = Math.min(rows - 1, cy + 2); gy <= gy1 && tier; gy++) {
-            const a = cells[gx * rows + gy];
-            for (let i = 0; i < a.length; i++) {
-              const h = a[i], d = Math.max(Math.abs(h.x - f.x), Math.abs(h.y - f.y));
-              if (d < R) { tier = 0; break; }
-              if (d < R2) tier = 1;
-            }
-          }
-      }
-      if (f.boss || tier === 0 || (f.id + tick) % (tier === 1 ? 2 : 4) === 0) { f._dt = Math.min(0.1, this.time - f.simT); f.simT = this.time; }
+      const gx = Math.min(cols - 1, Math.max(0, Math.floor(f.x / C))), gy = Math.min(rows - 1, Math.max(0, Math.floor(f.y / C)));
+      const tier = f.alive ? tg[gx * rows + gy] : 2;
+      if (f.boss || (tier === 0 && (f.isPlayer || f.fast)) || (f.id + tick) % (tier === 2 ? 4 : 2) === 0) { f._dt = Math.min(0.1, this.time - f.simT); f.simT = this.time; }
       else f._dt = 0;
     }
   }
