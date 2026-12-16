@@ -2475,9 +2475,13 @@ class Game {
   // Kelvin-style wake: two arms leave the tail and spread wider the older they get
   drawWakes(ctx) {
     ctx.save(); ctx.lineCap = 'butt'; ctx.lineJoin = 'round';
-    for (const f of this.fish) {
+    // only your own fish and at most 3 others: big on screen (R 22+ px) and nearest the camera first (drawList is sorted
+    // by distance). Every fish drawn in detail used to get one: 3 strokes x 6 bands each, many while a crowd boosts
+    const z = this.cam.zoom; let others = 0;
+    for (const f of this.drawList) {
       const wk = f.wake, n = wk.length;
-      if (n < 2 || !this.detailSet.has(f)) continue;
+      if (n < 2) continue;
+      if (f !== this.player) { if (others >= 3 || f.R * z < 22 || !this.detailSet.has(f)) continue; others++; }
       const R = f.R, spread = 70 + R * 0.6;
       // segments are grouped into WAKE_BUCKETS age bands, each band is one stroke (was one stroke per segment)
       const NB = 6;
