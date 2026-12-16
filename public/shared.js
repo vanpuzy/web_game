@@ -46,7 +46,7 @@ export const NIBBLE_CD = 0.35, NIBBLE_IFRAMES = 0.3;           // a nibble can r
 export const NIBBLE_PCT = 0.12;                         // belly nibble on a bigger fish removes max(attacker scales, 12% of victim)
 // Boost (slither-style): no time limit, it costs your own mass while held; below BOOST_FLOOR scales you can't boost.
 export const BOOST_FLOOR = 3;
-export const BOOST_MULT = 2.5;                          // boost speed multiplier
+export const BOOST_MULT = 2.25;                         // boost speed multiplier (2.5 until 2026-12-16: boosting felt too fast)
 export const HUMAN_SPEED_K = 1.12;                     // human players swim (and boost) 12% faster than bots
 // Boost stamina (cheetah vs deer): boosting costs mass (slither.io) AND drains a stamina bar (evowars / starve.io style).
 // A big fish sprints faster but tires sooner; a small fish that survives the burst gets away.
@@ -62,7 +62,7 @@ export const BOOST_FADE = 0.6;                         // s: boost speed fades o
 // time costs real mass. Foraging fish eat about 7/s small, 14/s mid, 28/s big, 78/s giant.
 // R=20: 1.1/s · R=55 (60 scales): 3.0/s · R=122 (300 scales): 6.7/s · R=198 (700): 10.9/s
 export const boostBurn = R => R * 0.055;                // plankton-progress points burned per second while boosting: proportional to size
-// Boosting, a big fish is FASTER (up to x1.15): BASE_SPEED x BOOST_MULT x boostSizeK: R=18 363 px/s · R=50 377 · R=137 403 · R=231 410
+// Boosting, a big fish is FASTER (up to x1.15): BASE_SPEED x BOOST_MULT x boostSizeK: R=18 326 px/s · R=50 341 · R=137 362 · R=231 371
 // (x HUMAN_SPEED_K for players) - but only while its (shorter) stamina lasts.
 export const boostSizeK = R => 1 + 0.15 * (1 - Math.exp(-Math.max(0, R - 18) / 90));
 // Normal swimming also gets faster with size, so a big fish out-swims a small one even without boost

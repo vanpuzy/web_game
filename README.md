@@ -75,7 +75,15 @@ Tỉ giá khoảng **1 USD ≈ 1.000 ★**. Tất cả giá nằm ở `public/sh
 
 Đồ trang trí chỉ để nhìn, không tăng sức mạnh. Một số bot cũng mặc đồ trong shop, boss đội vương miện, để người chơi thấy và muốn mua.
 
-**Chưa có quảng cáo:** "Remove ads" và VIP mới chỉ lưu quyền lợi (`noAds` trong profile). Khi gắn mạng quảng cáo (AdinPlay, Google H5 Games Ads…) thì kiểm tra cờ này trước khi hiện quảng cáo. Đừng bán "Remove ads" cho khách thật trước khi game có quảng cáo.
+## Quảng cáo trên web (Google H5 Games Ads)
+
+Code ở `public/ads.js`. Chỉ bật khi server có `ADSENSE_CLIENT` (hoặc `ADS_TEST=fake` để thử trên máy); không bao giờ hiện trong app mobile (app phải dùng AdMob).
+
+- **Giữa hai ván:** khi bấm PLAY, không bao giờ trong lúc chơi. Bỏ qua 2 ván đầu mỗi lần vào game, tối đa 1 quảng cáo / 3 phút, không hiện với tài khoản có "Remove ads" hoặc VIP.
+- **Có thưởng:** nút "Watch an ad · ×2" ở màn hình chết. Server cộng lại số ★ của ván vừa rồi (lệnh `adDouble`): mỗi ván 1 lần, trong 10 phút, tối đa 30 lần / ngày. H5 Games Ads không có cách cho server xác nhận đã xem hết quảng cáo, nên các giới hạn này là chốt chặn.
+- "Remove ads" và chữ "No ads" của VIP chỉ hiện trong cửa hàng khi quảng cáo đang bật.
+- `GET /ads.txt` tự trả dòng `google.com, pub-…` từ `ADSENSE_CLIENT`.
+- Trước khi đăng ký: tên miền riêng (không dùng duckdns), trang chính sách bảo mật, và bật thông báo đồng ý cookie (CMP) trong AdSense → Privacy & messaging cho người chơi ở châu Âu.
 
 ## Nạp tiền (Stripe)
 

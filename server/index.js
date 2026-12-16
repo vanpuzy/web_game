@@ -4,7 +4,8 @@
 //   npm install && npm start          ->  http://localhost:3000
 // Env: PORT (default 3000), MAX_PLAYERS_PER_ROOM (default 150), MAX_ROOMS (default: CPU cores), LOG_EVERY (seconds, default 30),
 //      DATA_DIR (game.db, default ./data), ADMIN_TOKEN (enables POST /admin/grant; unset = disabled),
-//      PUBLIC_URL + FACEBOOK_APP_ID/SECRET and/or TIKTOK_CLIENT_KEY/SECRET (social login, see server/social.js)
+//      PUBLIC_URL + FACEBOOK_APP_ID/SECRET and/or TIKTOK_CLIENT_KEY/SECRET (social login, see server/social.js),
+//      ADSENSE_CLIENT / ADS_TEST (web ads, see public/ads.js)
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';

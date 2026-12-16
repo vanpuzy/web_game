@@ -561,7 +561,10 @@ class Sound {
 const INTERP = 0.1;   // render other entities this many seconds in the past (smooth between 30 Hz snapshots): the start value
 // game.interp adapts it to the connection: one snapshot gap + how late snapshots arrive (their jitter) + a margin,
 // INTERP_MIN..INTERP_MAX. A steady connection sees the others ~35 ms sooner; a jittery one gets a bigger cushion.
-const INTERP_MIN = 0.06, INTERP_MAX = 0.12;
+// The max was 0.12: on Wi-Fi / 4G a ~100 ms hiccup outran it and the other fish stopped, then hopped. A steady
+// connection still sits near the min; only a jittery one grows the cushion.
+const INTERP_MIN = 0.06, INTERP_MAX = 0.2;
+const EXTRAP = 0.15;  // s: when snapshots are late, keep moving the others along their last heading this long, not stop
 class CFish {
   constructor(id) {
     this.id = id; this.buf = []; this.name = '…'; this.human = false; this.isPlayer = false; this.alive = true;
@@ -586,7 +589,7 @@ function sampleBuf(buf, rt, out) {
   const a = buf[0], b = buf[1];
   if (!a) return false;
   if (!b || rt <= a.t) { out.x = a.x; out.y = a.y; out.a = a.a; out.R = a.R; return true; }
-  const k = Math.min(1.5, (rt - a.t) / Math.max(1e-4, b.t - a.t));   // at most a short extrapolation if a snapshot is late
+  const span = Math.max(1e-4, b.t - a.t), k = Math.min(1 + EXTRAP / span, (rt - a.t) / span);   // late snapshot: guess ahead up to EXTRAP s
   out.x = a.x + (b.x - a.x) * k; out.y = a.y + (b.y - a.y) * k;
   out.a = a.a + angDiff(a.a, b.a) * Math.min(k, 1);
   out.R = a.R + (b.R - a.R) * Math.min(k, 1);
@@ -594,11 +597,11 @@ function sampleBuf(buf, rt, out) {
 }
 // where the buffer puts a fish at time t (no buffer trimming): interpolated, or extrapolated from the last two
 // snapshots up to 0.25 s past the newest one. Used to draw fish near you on YOUR time line (see updateEntities).
-function sampleAhead(buf, t, out, drop = 0) {   // drop = 1: as if the newest snapshot hadn't arrived yet
+function sampleAhead(buf, t, out, drop = 0, cap = 0.25) {   // drop = 1: as if the newest snapshot hadn't arrived yet
   const n = buf.length - drop; if (n <= 0) return false;
   const z = buf[n - 1];
   if (t >= z.t || n === 1) {
-    const y = n > 1 ? buf[n - 2] : z, span = z.t - y.t, k = span > 1e-4 ? Math.min(0.25, t - z.t) / span : 0;
+    const y = n > 1 ? buf[n - 2] : z, span = z.t - y.t, k = span > 1e-4 ? Math.min(cap, t - z.t) / span : 0;
     out.x = z.x + (z.x - y.x) * k; out.y = z.y + (z.y - y.y) * k; out.a = z.a; out.R = z.R; return true;
   }
   let i = n - 2; while (i > 0 && buf[i].t > t) i--;
@@ -1314,8 +1317,19 @@ class Game {
     const dieB = this._dieT0 ? clamp((performance.now() / 1000 - this._dieT0) / (this.interp * 0.8), 0, 1) : 0;   // death slide 0 -> 1
     this._dieB = dieB;
     const lead = this.interp + (this._latS || 0.06), s2 = this._s2 || (this._s2 = {});
+    const s4 = this._s4 || (this._s4 = {});
     for (const f of this.fish) {
+      // late snapshots: we were guessing ahead (EXTRAP) and now the real ones came (often several at once after a
+      // hiccup). Moving straight to the real position was the visible hop: keep the jump as an offset that fades (le).
+      const last = f.buf[f.buf.length - 1];
+      let jx = 0, jy = 0, ja = 0;
+      if (f._exSnap && f._exSnap !== last) {
+        const i = f.buf.lastIndexOf(f._exSnap);
+        if (i >= 0 && sampleAhead(f.buf, rt, s4, f.buf.length - 1 - i, EXTRAP)) { jx = s4.x; jy = s4.y; ja = s4.a; } else f._exSnap = null;
+      }
       if (!sampleBuf(f.buf, rt, s)) continue;
+      if (f._exSnap && f._exSnap !== last) { jx -= s.x; jy -= s.y; ja = angDiff(s.a, ja); }
+      f._exSnap = last && rt > last.t ? last : null;
       if (f === this.player && f._predSnap && this.state === 'playing') {   // own fish: predictSelf places it
         f.R = s.R; const pa = f._past || (f._past = {}); pa.x = s.x; pa.y = s.y; pa.a = s.a;   // (its server past, for the death slide)
         this.fishVisuals(f, dt); continue;
@@ -1324,8 +1338,10 @@ class Game {
       // knocked moves the guess at once, 30x a second = the fish hopped. The jump is kept as an offset (le) that fades out
       // in ~0.1 s, as for your own fish.
       const le = f._le || (f._le = { x: 0, y: 0, a: 0 }), newest = f.buf[f.buf.length - 1];
+      let w = 0;   // how much this fish is drawn on your time line (near you)
       if (me) {
-        const near = (me.R + s.R) * SNOUT + 60, d = Math.hypot(s.x - me.x, s.y - me.y), w = clamp(2 - d / near, 0, 1) * (1 - dieB);
+        const near = (me.R + s.R) * SNOUT + 60, d = Math.hypot(s.x - me.x, s.y - me.y);
+        w = clamp(2 - d / near, 0, 1) * (1 - dieB);
         if (w > 0 && sampleAhead(f.buf, rt + lead, s2)) {
           if (f._leSnap && f._leSnap !== newest && f.buf.length > 2) {   // a new snapshot changed the guess: keep the old one for now
             const o = this._s3 || (this._s3 = {});
@@ -1338,6 +1354,7 @@ class Game {
         }
       }
       f._leSnap = newest;
+      if ((jx || jy) && Math.abs(jx) + Math.abs(jy) < 150) { le.x += jx * (1 - w); le.y += jy * (1 - w); le.a += ja * (1 - w); }   // (not a teleport)
       if (le.x || le.y || le.a) {
         const k = Math.exp(-dt * 12); le.x *= k; le.y *= k; le.a *= k;
         if (Math.abs(le.x) + Math.abs(le.y) < 0.05 && Math.abs(le.a) < 1e-3) le.x = le.y = le.a = 0;
