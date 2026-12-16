@@ -102,6 +102,12 @@ class Room {
   }
   step() {
     const t0 = performance.now(), w = this.world;
+    // cameras with no living fish of their own (spectating, menu backdrop): fish they watch must not drop to 15 Hz
+    const vw = w.viewers || (w.viewers = []); vw.length = 0;
+    for (const c of this.clients.values()) {
+      if ((c.fish && c.fish.alive) || c.camX === undefined) continue;
+      const p = c.vpt || (c.vpt = { x: 0, y: 0 }); p.x = c.camX; p.y = c.camY; vw.push(p);
+    }
     w.update(STEP);
     this.tick++; this.ticks++;
     // humans that died this tick: death screen + spectate the killer

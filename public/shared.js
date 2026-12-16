@@ -153,8 +153,9 @@ export const reactSizeK = R => 1 + 0.6 * (1 - Math.exp(-Math.max(0, R - 18) / 90
 export const DUMB_BOT_CHANCE = 0.2;                // ~1 bot in 5 is a slow, short-sighted "easy" bot
 export const HARMLESS_BOT_CHANCE = 0.15;           // ~1 bot in 7 is harmless: it only eats and runs, and can't hurt anyone
 // server cost: a fish farther than HOT_R from every human (nobody can see it) is simulated every other tick with a double
-// step (30 Hz, the snapshot rate anyway), so its picture is just as smooth; near a player everything runs at 60 Hz
-export const HOT_R = 3200;
+// step (30 Hz, the snapshot rate anyway), so its picture is just as smooth; near a player everything runs at 60 Hz.
+// Farther than COLD_R (out of every possible view) it steps every 4th tick (15 Hz): most of the sea when few play.
+export const HOT_R = 3200, COLD_R = 6400;
 export const BOT_COUNT = MAX_FISH - 1;                  // one slot kept for the player
 export const TORPEDO_SPEED = 680;
 export const TORPEDO_RANGE = 650;
@@ -1684,26 +1685,37 @@ export class World {
   /* ---------- one fixed simulation step ---------- */
   // which fish step this tick, and by how much (f._dt; 0 = rests this tick). Every fish keeps the time of its last step
   // (simT), so a far fish steps exactly the time it missed, and one that comes near a player picks up 60 Hz seamlessly.
+  // Three tiers, by the distance (the larger of |dx|, |dy|) to the nearest human or watching camera:
+  //   < HOT_R: 60 Hz · < COLD_R: every 2nd tick (30 Hz) · farther: every 4th tick (15 Hz, a 1/15 s step: still under
+  //   the 0.1 s cap; eating and spear hits are swept / magnet-wide enough for it). COLD_R is beyond the widest view
+  //   (half-width 3600), so no one ever sees a 15 Hz fish.
+  // Cameras that follow no living fish of their own (spectating a killer, the menu's backdrop) count as humans:
+  // room.js lists them in this.viewers as {x, y}.
   markHot(dt) {
-    // humans go into a coarse grid of HOT_R cells, so each fish only looks at the humans of the 3x3 cells around it
+    // humans go into a coarse grid of HOT_R cells, so each fish only looks at the humans of the 5x5 cells around it
     // (was: one HOT_R-wide query per human, ~5% of a busy room's CPU with 140 players)
-    const tick = this.tickN, R = HOT_R, hg = this.hotGrid || (this.hotGrid = new SpatialHash(R));
+    const tick = this.tickN, R = HOT_R, R2 = COLD_R, hg = this.hotGrid || (this.hotGrid = new SpatialHash(R));
     hg.clear();
     let nh = 0;
     for (const f of this.fish) if (f.isPlayer && f.alive) { hg.insert(f); nh++; }
+    if (this.viewers) for (const v of this.viewers) { hg.insert(v); nh++; }
     const cells = hg.cells, rows = hg.rows, cols = hg.cols, inv = hg.inv;
     for (const f of this.fish) {
       if (f.simT === undefined) f.simT = this.time - dt;
-      let hot = false;
+      let tier = 2;                                    // 0 hot · 1 warm · 2 cold
       if (nh && f.alive) {
         const cx = Math.floor(f.x * inv), cy = Math.floor(f.y * inv);
-        for (let gx = Math.max(0, cx - 1), gx1 = Math.min(cols - 1, cx + 1); gx <= gx1 && !hot; gx++)
-          for (let gy = Math.max(0, cy - 1), gy1 = Math.min(rows - 1, cy + 1); gy <= gy1 && !hot; gy++) {
+        for (let gx = Math.max(0, cx - 2), gx1 = Math.min(cols - 1, cx + 2); gx <= gx1 && tier; gx++)
+          for (let gy = Math.max(0, cy - 2), gy1 = Math.min(rows - 1, cy + 2); gy <= gy1 && tier; gy++) {
             const a = cells[gx * rows + gy];
-            for (let i = 0; i < a.length; i++) { const h = a[i]; if (Math.abs(h.x - f.x) < R && Math.abs(h.y - f.y) < R) { hot = true; break; } }
+            for (let i = 0; i < a.length; i++) {
+              const h = a[i], d = Math.max(Math.abs(h.x - f.x), Math.abs(h.y - f.y));
+              if (d < R) { tier = 0; break; }
+              if (d < R2) tier = 1;
+            }
           }
       }
-      if (hot || f.boss || (f.id + tick) % 2 === 0) { f._dt = Math.min(0.1, this.time - f.simT); f.simT = this.time; }
+      if (f.boss || tier === 0 || (f.id + tick) % (tier === 1 ? 2 : 4) === 0) { f._dt = Math.min(0.1, this.time - f.simT); f.simT = this.time; }
       else f._dt = 0;
     }
   }
