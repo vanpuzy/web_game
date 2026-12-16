@@ -1043,7 +1043,9 @@ class Game {
     }
     const c = this.ctrl, ls = this._sent || (this._sent = { a: 9, th: -1, d: -1, aim: 9 });
     const changed = Math.abs(angDiff(ls.a, c.angle)) > 0.004 || Math.abs(ls.th - c.throttle) > 0.02 || ls.d !== (c.dash ? 1 : 0) || Math.abs(angDiff(ls.aim, c.aim)) > 0.01;
-    if (!force && (now - this.lastSend < 15 || (!changed && now - this.lastSend < 100))) return;
+    // at most ~33 inputs/s (was every 15 ms, ~60-66/s: twice what the server needs with 30 Hz snapshots; every input is
+    // a socket read on the main thread plus a message to the room). The newest input is always the one applied.
+    if (!force && (now - this.lastSend < 30 || (!changed && now - this.lastSend < 100))) return;
     this.lastSend = now; ls.a = c.angle; ls.th = c.throttle; ls.d = c.dash ? 1 : 0; ls.aim = c.aim;
     this.sendJSON({ t: 'in', a: +c.angle.toFixed(3), th: +c.throttle.toFixed(2), d: c.dash ? 1 : 0, f: c.fire ? 1 : 0, aim: +c.aim.toFixed(3), hw, hh, ox, oy, rd });
     c.fire = false;

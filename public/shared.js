@@ -157,6 +157,9 @@ export const HARMLESS_BOT_CHANCE = 0.15;           // ~1 bot in 7 is harmless: i
 // step (30 Hz, the snapshot rate anyway), so its picture is just as smooth; near a player everything runs at 60 Hz.
 // Farther than COLD_R (out of every possible view) it steps every 4th tick (15 Hz): most of the sea when few play.
 export const HOT_R = 3200, COLD_R = 6400, TIER_CELL = 800;
+// a server snapshot finds the fish in view with a grid query widened by 4x the biggest radius; the few fish above this
+// radius (bosses, giants) are checked from World.bigFish instead, so one boss doesn't triple every client's query
+export const BIG_FISH_R = 100;
 export const BOT_COUNT = MAX_FISH - 1;                  // one slot kept for the player
 export const TORPEDO_SPEED = 680;
 export const TORPEDO_RANGE = 650;
@@ -531,7 +534,8 @@ export class Fish {
   targetR() { return fishRadius(this.scales, this.progress); }
   get body() { return this.R * this.R; }
   computeHB() { computeHB(this); }
-  bellyNormal() { return { x: -Math.sin(this.angle), y: Math.cos(this.angle) }; }
+  // one object per fish, rewritten on each call (called for many fish pairs every tick: no garbage); read it at once
+  bellyNormal() { const n = this._bn || (this._bn = { x: 0, y: 0 }); n.x = -Math.sin(this.angle); n.y = Math.cos(this.angle); return n; }
   // light aim assist (human players only): when you steer roughly at a fish's belly that your spear can reach from the
   // belly side, the heading is nudged onto the belly centre. You still have to get round to the belly and point at it.
   aimAssist() {
@@ -1377,7 +1381,8 @@ export class World {
   // world point -> B's local frame (+x = forward, +y = belly side)
   toLocal(B, x, y) {
     const c = Math.cos(B.angle), s = Math.sin(B.angle), dx = x - B.x, dy = y - B.y;
-    return [dx * c + dy * s, -dx * s + dy * c];
+    const o = this._tl || (this._tl = [0, 0]); o[0] = dx * c + dy * s; o[1] = -dx * s + dy * c;   // reused: destructure at once
+    return o;
   }
   // inside B's belly zone? (ellipse BELLY_ZONE: centre (0, 0.32R), radii 0.55R x 0.22R: the drawn
   // patch + 10%, about 20% longer and flatter than the original 0.46R x 0.27R, and it never sticks out of the body)
@@ -1740,8 +1745,13 @@ export class World {
     // bosses regrow ~BOSS_REGEN scales/s toward their spawn size, so belly stabs dent them but they stay colossal
     for (const f of this.fish) if (f.boss && f.alive && f.scales < f.bossSize) f.addProgress(scaleCost(f.scales) * BOSS_REGEN * dt);
     this.fishGrid.clear();
-    this.maxR = 0; this.maxReach = 0;
-    for (const f of this.fish) if (f.alive) { if (f._dt || !f.hb) f.computeHB(); this.fishGrid.insert(f); if (f.R > this.maxR) this.maxR = f.R; const rc = f.R * (SNOUT + 1.5); if (rc > this.maxReach) this.maxReach = rc; }
+    this.maxR = 0; this.maxReach = 0; this.maxRSmall = 0;
+    const bigF = this.bigFish || (this.bigFish = []); bigF.length = 0;   // R > BIG_FISH_R (bosses, huge fish): few
+    for (const f of this.fish) if (f.alive) {
+      if (f._dt || !f.hb) f.computeHB(); this.fishGrid.insert(f); if (f.R > this.maxR) this.maxR = f.R; const rc = f.R * (SNOUT + 1.5); if (rc > this.maxReach) this.maxReach = rc;
+      f._big = f.R > BIG_FISH_R;   // a flag, not R itself: R can still grow before the snapshot reads the list
+      if (f._big) bigF.push(f); else if (f.R > this.maxRSmall) this.maxRSmall = f.R;
+    }
     this.rockCollisions();
     this.fishCombat();
     // hitboxes after combat; the previous one (for the swept spear tests) is kept from a fish's last own step

@@ -170,9 +170,11 @@ class Room {
     // fish and torpedoes also in a radar margin past the screen (phones show them as edge arrows; they are few, so cheap)
     const vx = cx + clamp(c.ox || 0, -hw, hw), vy = cy + clamp(c.oy || 0, -hh, hh), rd = c.rd || 0;
     const fishList = c.fishList; fishList.length = 0;
-    w.fishGrid.query(vx, vy, Math.max(hw, hh) + rd + w.maxR * 4 + 50, c.tmpFish);
+    // small fish from the grid (query widened by the biggest small radius), then the few big ones from w.bigFish
+    w.fishGrid.query(vx, vy, Math.max(hw, hh) + rd + (w.maxRSmall ?? w.maxR) * 4 + 50, c.tmpFish);
     let meIn = false;
-    for (const f of c.tmpFish) if (f.alive && Math.abs(f.x - vx) < hw + rd + f.R * 4 && Math.abs(f.y - vy) < hh + rd + f.R * 4) { fishList.push(f); if (f === me) meIn = true; }
+    for (const f of c.tmpFish) if (f.alive && !f._big && Math.abs(f.x - vx) < hw + rd + f.R * 4 && Math.abs(f.y - vy) < hh + rd + f.R * 4) { fishList.push(f); if (f === me) meIn = true; }
+    for (const f of w.bigFish || []) if (f.alive && Math.abs(f.x - vx) < hw + rd + f.R * 4 && Math.abs(f.y - vy) < hh + rd + f.R * 4) { fishList.push(f); if (f === me) meIn = true; }
     if (me && !meIn) fishList.push(me);
     // names of fish this client hasn't seen yet
     const names = [];
