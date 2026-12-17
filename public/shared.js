@@ -139,14 +139,14 @@ export const FRENZY_EVERY = 180, FRENZY_FIRST = 75, FRENZY_WARN = 12, FRENZY_DUR
 // ---------- Bounty: a player who takes down the #1 fish (BOUNTY_MIN+ scales) earns extra stars ----------
 export const BOUNTY_MIN = 100;
 export const bountyStars = scales => Math.max(10, Math.min(100, Math.round(scales / 10)));                         // a missing idle torpedo comes back after ~8 s on average (more missing = faster refill)
-// Bots come in 4 skill tiers (rolled once per bot):
-//   1 Easy   35%: harmless (15%: only eats and runs, can't hurt) + dumb (20%: slow, short-sighted, bad aim)
-//   2 Normal 38%: ordinary hunters
-//   3 Skilled 17%: quicker reactions, better aim, see further, a little bolder
+// Bot skill tiers (rolled once per bot). Since 2026-12-17 there are no dumb (tier 1) or normal (tier 2) bots any more:
+// their share went to the skilled tier.
+//   1 Easy   15%: harmless only (only eats and runs, can't hurt)
+//   3 Skilled 75%: quick reactions, good aim, see far, bold
 //   4 Expert 10%: "genius" - near-instant, perfect aim, hunts players and circles to their belly
 //            (and simulated at the full 60 Hz near players, like a human: see World.markHot)
 export const GENIUS_BOT_CHANCE = 0.10;             // tier 4 (3% -> 9% 2026-12-15 -> 10% 2026-12-16, taken from the Normal tier)
-export const SKILLED_BOT_CHANCE = 0.17;            // tier 3
+export const SKILLED_BOT_CHANCE = 0.75;            // tier 3: every bot that is neither harmless nor genius (was 17%)
 // Bots are a little softer on human players (bot-vs-bot fights are unchanged):
 // they notice a player's spear later, hunt players less eagerly and don't always turn to guard their belly.
 export const BOT_VS_HUMAN = { danger: 0.75, hunt: 0.7, guard: 0.45, geniusFocus: 1.6 };
@@ -156,7 +156,7 @@ export const MARK_SCALES = 300, MARK_MAX = 3;
 // Big bots are sluggish: their decisions come slower and they notice a striker at their belly less often, so small fish
 // can nibble a giant's belly. reactSizeK = how much longer each think takes: R=18 x1.0 · R=48 x1.16 · R=122 x1.42 · R=198 x1.52
 export const reactSizeK = R => 1 + 0.6 * (1 - Math.exp(-Math.max(0, R - 18) / 90));
-export const DUMB_BOT_CHANCE = 0.2;                // ~1 bot in 5 is a slow, short-sighted "easy" bot
+export const DUMB_BOT_CHANCE = 0;                  // dumb bots removed 2026-12-17 (were 20%); the code path stays for harmless bots
 export const HARMLESS_BOT_CHANCE = 0.15;           // ~1 bot in 7 is harmless: it only eats and runs, and can't hurt anyone
 // server cost: a fish farther than HOT_R from every human (nobody can see it) is simulated every other tick with a double
 // step (30 Hz, the snapshot rate anyway), so its picture is just as smooth; near a player everything runs at 60 Hz.
@@ -325,6 +325,16 @@ export const levelHue = L => (190 + L * 23) % 360;
 // Stats change smoothly with size instead of jumping per tier
 export const BASE_SPEED = 145;                           // px/s cruise for a fresh fish (x swimSizeK as it grows)
 export const fishTurn = R => clamp(9.5 / (1 + Math.max(0, R - 18) * 0.005), 6, 9.5);   // rad/s (~35% snappier than 7..4.5, so the fish keeps up with the mouse): R=18 9.5 · R=50 8.2 · R=137 6.4 · R>=200 6.0
+// Turning like a real fish (since 2026-12-17). A fish turns by bending its body while it moves through the water, so
+// the tightest circle it can swim is a fraction of its body length, and at a standstill it can only pivot slowly with its
+// fins (a big, stiff-bodied fish hardly at all). Before, the turn rate ignored speed and size: a fish with the cursor on
+// it (throttle 0.18) spun on the spot, a 300-scale giant (~410 px long) a full circle in 1.05 s inside an 8 px circle.
+// Rate = fin pivot + swim speed / tightest radius, never above fishTurn(R):
+//   pivot  = TURN_PIVOT_K x fishTurn(R) x sqrt(18 / R)     (R 18: 3.3 rad/s · R 50: 1.7 · R 137: 0.8)
+//   radius = TURN_RADIUS_K x body length (3R)                (R 18: 13 px · R 50: 37 px · R 137: 103 px)
+// v = swim speed (knock drift not counted). Small fish still turn at full rate once they swim; giants swing wide.
+export const TURN_PIVOT_K = 0.35, TURN_RADIUS_K = 0.25;
+export const turnRate = (R, v) => { const max = fishTurn(R); return Math.min(max, max * TURN_PIVOT_K * Math.sqrt(18 / Math.max(18, R)) + v / (TURN_RADIUS_K * 3 * Math.max(R, 1))); };
 export const fishKB = R => 1 + clamp((R - 12) / 120, 0, 1) * 0.6;                         // knockback multiplier 1 .. 1.6
 // remove elements in place (no new array each frame = less garbage-collection stutter)
 export function compact(arr, keep) { let j = 0; for (let i = 0; i < arr.length; i++) { const v = arr[i]; if (keep(v)) arr[j++] = v; } arr.length = j; return arr; }
@@ -507,7 +517,7 @@ export function computeHB(f) {
 // end-of-tick copy of the spear and body circles: next tick's collision test uses it to catch a body that crossed
 // a spear shaft between two ticks (a big fish's spear tip sweeps ~25 px per tick when it turns, more than a small body)
 export function savePrevHB(f) {
-  const h = f.hb, p = f.phb || (f.phb = { bx: 0, by: 0, tx: 0, ty: 0, c: new Float64Array(BODY_CIRCLES.length * 2) });
+  const h = f.hb, p = f.phb || (f.phb = { bx: 0, by: 0, tx: 0, ty: 0, x: 0, y: 0, a: 0, c: new Float64Array(BODY_CIRCLES.length * 2) });
   p.bx = h.base.x; p.by = h.base.y; p.tx = h.tip.x; p.ty = h.tip.y; p.x = f.x; p.y = f.y; p.a = f.angle;   // + its pose (World.backPass)
   for (let i = 0; i < h.circles.length; i++) { p.c[2 * i] = h.circles[i].x; p.c[2 * i + 1] = h.circles[i].y; }
 }
@@ -526,6 +536,9 @@ export class Fish {
     this.style = opts.style !== undefined ? opts.style : randi(0, STYLES.length - 1);   // body look, fixed for life
     this.level = levelOf(this.scales);
     this.angle = rand(0, TAU); this.vx = 0; this.vy = 0; this.kvx = 0; this.kvy = 0;   // swim velocity + knock drift
+    // collision memory, declared up front: added later on only SOME fish, these fields gave the fish objects several
+    // hidden classes and every property read in the simulation went polymorphic (measured: whole sim +37%)
+    this._pokeId = 0; this._pokeT = -1e9; this._bumpId = 0; this._bumpT = -1e9; this._thruId = 0; this.phb = null;
     this.R = this.targetR();
     this.dashing = false; this.boostDrop = 0; this.boostAmt = 0; this.stamina = 1; this.tired = false; this.restT = 9;
     this.iframes = 2.0; this.attackCD = 0; this.flash = 0;
@@ -570,7 +583,7 @@ export class Fish {
     // head follows the cursor: turn rate falls smoothly with size (a little slower while boosting)
     const steer = this.isPlayer ? this.aimAssist() : this.ctrl.angle;
     const d = angDiff(this.angle, steer);
-    const maxTurn = fishTurn(this.R) * dt * (this.dashing ? 0.9 : 1);
+    const maxTurn = turnRate(this.R, Math.hypot(this.vx, this.vy)) * dt * (this.dashing ? 0.9 : 1);   // swim speed, not knock drift
     this.angle += clamp(d, -maxTurn, maxTurn);
     // boost: no time limit, only possible with mass above the floor. Starting needs a little more than
     // keeping it going, so a fish at the floor that eats a pellet doesn't stutter on and off

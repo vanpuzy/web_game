@@ -1134,7 +1134,7 @@ class Game {
     // The ping is smoothed too, so a new ping reading doesn't jolt the fish.
     const rawLat = Math.min(0.35, (this.ping || 60) / 1000);
     this._latS = this._latS === undefined ? rawLat : this._latS + (rawLat - this._latS) * Math.min(1, dt * 0.5);
-    const dash = p.dashing, turn = SH.fishTurn(p.R) * (dash ? 0.9 : 1), lat = this._latS, toff = this.toffS ?? this.toff ?? 0;
+    const dash = p.dashing, turnK = dash ? 0.9 : 1, lat = this._latS, toff = this.toffS ?? this.toff ?? 0;
     const kf = dash ? 7 : 5, kl = dash ? 7 : 3.2;   // the server's forward-speed ease and sideways damping (Fish.update)
     // the server moves a fish by its swim velocity plus a knock drift that fades at KNOCK_DECAY (sent for my fish in the
     // snapshot trailer): split it off, so a knock glides back here too instead of being turned into forward swimming
@@ -1143,6 +1143,8 @@ class Game {
       const tgt = Math.hypot(vx, vy), from = snap.t + toff - lat;
       for (const h of hist) {
         if (h.t <= from) continue;
+        // the server's turn rate (SH.turnRate): from the swim speed and the fish's size, like a real fish
+        const turn = SH.turnRate(p.R, Math.hypot(vx, vy)) * turnK;
         a += clamp(angDiff(a, h.a), -turn * h.dt, turn * h.dt);
         const hx = Math.cos(a), hy = Math.sin(a);
         let vf = vx * hx + vy * hy, vl = -vx * hy + vy * hx;
