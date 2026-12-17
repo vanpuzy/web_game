@@ -1033,6 +1033,11 @@ class Game {
       const last = this.items.pop();
       if (last !== it) { this.items[it._i] = last; last._i = it._i; }
     }
+    // trailer (newer servers): my fish's knock drift, for predictSelf
+    if (o + 4 <= buf.byteLength && this.player && this.player.buf.length) {
+      const e = this.player.buf[this.player.buf.length - 1];
+      if (e.t === st) { e.kx = v.getInt16(o, true); e.ky = v.getInt16(o + 2, true); }
+    }
   }
   // send controls (~60 Hz, and at once when firing)
   sendInput(force) {
@@ -1131,8 +1136,10 @@ class Game {
     this._latS = this._latS === undefined ? rawLat : this._latS + (rawLat - this._latS) * Math.min(1, dt * 0.5);
     const dash = p.dashing, turn = SH.fishTurn(p.R) * (dash ? 0.9 : 1), lat = this._latS, toff = this.toffS ?? this.toff ?? 0;
     const kf = dash ? 7 : 5, kl = dash ? 7 : 3.2;   // the server's forward-speed ease and sideways damping (Fish.update)
+    // the server moves a fish by its swim velocity plus a knock drift that fades at KNOCK_DECAY (sent for my fish in the
+    // snapshot trailer): split it off, so a knock glides back here too instead of being turned into forward swimming
     const sim = (snap, v) => {
-      let a = snap.a, x = snap.x, y = snap.y, vx = v.x, vy = v.y;
+      let a = snap.a, x = snap.x, y = snap.y, kx = snap.kx || 0, ky = snap.ky || 0, vx = v.x - kx, vy = v.y - ky;
       const tgt = Math.hypot(vx, vy), from = snap.t + toff - lat;
       for (const h of hist) {
         if (h.t <= from) continue;
@@ -1141,7 +1148,8 @@ class Game {
         let vf = vx * hx + vy * hy, vl = -vx * hy + vy * hx;
         vf += (tgt - vf) * Math.min(1, h.dt * kf); vl -= vl * Math.min(1, h.dt * kl);
         vx = hx * vf - hy * vl; vy = hy * vf + hx * vl;
-        x += vx * h.dt; y += vy * h.dt;
+        x += (vx + kx) * h.dt; y += (vy + ky) * h.dt;
+        if (kx || ky) { const kd = Math.exp(-h.dt * SH.KNOCK_DECAY); kx *= kd; ky *= kd; }
       }
       return { x, y, a };
     };

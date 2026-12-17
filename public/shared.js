@@ -43,6 +43,11 @@ export const FISH_K = MAX_FISH / 80;                     // room size vs the old
 export const FEED_MIN_SCALES = 80;                      // bot-vs-bot kills reach the kill feed only when the victim had this many scales
 export const SCALE_PER = 10;              // plankton progress needed for +1 scale (at 0 scales)
 export const NIBBLE_CD = 0.35, NIBBLE_IFRAMES = 0.3;           // a nibble can repeat every ~0.35 s while the small fish stays on the belly
+// knock drift: fish-vs-fish knocks (and torpedo / nibble pushes) go into a separate drift velocity (kvx, kvy) on top of
+// the swim velocity, fading at KNOCK_DECAY /s. Before, a knock was added to the swim velocity, where the fish's own
+// thrust ate it in ~0.1-0.2 s (sideways at 10/s): it jolted and swam on, like hitting a rubber wall. Now it glides
+// back through the water (~impulse / KNOCK_DECAY px: 240 -> ~70 px) while still swimming and steering normally.
+export const KNOCK_DECAY = 3.4;
 export const NIBBLE_PCT = 0.12;                         // belly nibble on a bigger fish removes max(attacker scales, 12% of victim)
 // Boost (slither-style): no time limit, it costs your own mass while held; below BOOST_FLOOR scales you can't boost.
 export const BOOST_FLOOR = 3;
@@ -503,7 +508,7 @@ export function computeHB(f) {
 // a spear shaft between two ticks (a big fish's spear tip sweeps ~25 px per tick when it turns, more than a small body)
 export function savePrevHB(f) {
   const h = f.hb, p = f.phb || (f.phb = { bx: 0, by: 0, tx: 0, ty: 0, c: new Float64Array(BODY_CIRCLES.length * 2) });
-  p.bx = h.base.x; p.by = h.base.y; p.tx = h.tip.x; p.ty = h.tip.y;
+  p.bx = h.base.x; p.by = h.base.y; p.tx = h.tip.x; p.ty = h.tip.y; p.x = f.x; p.y = f.y; p.a = f.angle;   // + its pose (World.backPass)
   for (let i = 0; i < h.circles.length; i++) { p.c[2 * i] = h.circles[i].x; p.c[2 * i + 1] = h.circles[i].y; }
 }
 // size spreads out more with growth (exponent 0.66, was 0.62) so a big fish is a much bigger target for small belly-strikers;
@@ -520,7 +525,7 @@ export class Fish {
     this.scales = opts.scales | 0; this.progress = 0;
     this.style = opts.style !== undefined ? opts.style : randi(0, STYLES.length - 1);   // body look, fixed for life
     this.level = levelOf(this.scales);
-    this.angle = rand(0, TAU); this.vx = 0; this.vy = 0;
+    this.angle = rand(0, TAU); this.vx = 0; this.vy = 0; this.kvx = 0; this.kvy = 0;   // swim velocity + knock drift
     this.R = this.targetR();
     this.dashing = false; this.boostDrop = 0; this.boostAmt = 0; this.stamina = 1; this.tired = false; this.restT = 9;
     this.iframes = 2.0; this.attackCD = 0; this.flash = 0;
@@ -594,17 +599,24 @@ export class Fish {
     vl -= vl * Math.min(1, dt * (shoved ? 10 : this.dashing ? 7 : 3.2));
     this.vx = hx * vf - hy * vl; this.vy = hy * vf + hx * vl;
     g.applyCurrent(this, dt, 1);
-    this.x += this.vx * dt; this.y += this.vy * dt;
-    if (!Number.isFinite(this.x) || !Number.isFinite(this.y)) { this.x = WORLD.w / 2; this.y = WORLD.h / 2; this.vx = this.vy = 0; }
+    // knock drift: moves the fish on top of its swimming, fading smoothly (exact average over the step)
+    let kx = 0, ky = 0;
+    if (this.kvx || this.kvy) {
+      const kd = Math.exp(-dt * KNOCK_DECAY), avg = (1 - kd) / (KNOCK_DECAY * dt);
+      kx = this.kvx * avg; ky = this.kvy * avg; this.kvx *= kd; this.kvy *= kd;
+      if (Math.abs(this.kvx) + Math.abs(this.kvy) < 2) this.kvx = this.kvy = 0;
+    }
+    this.x += (this.vx + kx) * dt; this.y += (this.vy + ky) * dt;
+    if (!Number.isFinite(this.x) || !Number.isFinite(this.y)) { this.x = WORLD.w / 2; this.y = WORLD.h / 2; this.vx = this.vy = this.kvx = this.kvy = 0; }
     // arena bounds
     const m = this.R, Z = g.zone;   // the playable zone (see ZONE_MIN): it can creep in, pushing everyone along
-    if (this.x < Z.x0 + m) { this.x = Z.x0 + m; this.vx = Math.abs(this.vx) * 0.5; }
-    if (this.x > Z.x1 - m) { this.x = Z.x1 - m; this.vx = -Math.abs(this.vx) * 0.5; }
-    if (this.y < Z.y0 + m) { this.y = Z.y0 + m; this.vy = Math.abs(this.vy) * 0.5; }
-    if (this.y > Z.y1 - m) { this.y = Z.y1 - m; this.vy = -Math.abs(this.vy) * 0.5; }
+    if (this.x < Z.x0 + m) { this.x = Z.x0 + m; this.vx = Math.abs(this.vx) * 0.5; this.kvx = Math.abs(this.kvx) * 0.5; }
+    if (this.x > Z.x1 - m) { this.x = Z.x1 - m; this.vx = -Math.abs(this.vx) * 0.5; this.kvx = -Math.abs(this.kvx) * 0.5; }
+    if (this.y < Z.y0 + m) { this.y = Z.y0 + m; this.vy = Math.abs(this.vy) * 0.5; this.kvy = Math.abs(this.kvy) * 0.5; }
+    if (this.y > Z.y1 - m) { this.y = Z.y1 - m; this.vy = -Math.abs(this.vy) * 0.5; this.kvy = -Math.abs(this.kvy) * 0.5; }
     // smooth growth / shrink
     this.R = lerp(this.R, this.targetR(), Math.min(1, dt * 4));
-    this.lastSpeed = Math.hypot(this.vx, this.vy);
+    this.lastSpeed = Math.hypot(this.vx + kx, this.vy + ky);
     if (this.ctrl.fire) { this.ctrl.fire = false; g.fireTorpedo(this); }
   }
 
@@ -1361,7 +1373,7 @@ export class World {
     const loss = Math.min(t.value, target.scales);
     target.flash = 0.25;
     const sp = Math.hypot(t.vx, t.vy) || 1;
-    target.vx += t.vx / sp * 320; target.vy += t.vy / sp * 320;
+    target.kvx += t.vx / sp * 320; target.kvy += t.vy / sp * 320;
     if (target.scales - t.value <= 0) { this.kill(target, owner, 'torpedoed', { tv: t.value }); return; }
     target.loseScales(t.value);
     this.dropOrbs(t.x, t.y, loss, target.hue, { from: target, R: target.R, dir: Math.atan2(t.vy, t.vx), cone: 1.3, flesh: loss });
@@ -1370,12 +1382,23 @@ export class World {
   }
 
   /* ---------- combat & collisions ---------- */
-  knock(A, B, base, hx, hy) {
-    let dx = B.x - A.x, dy = B.y - A.y, d = Math.hypot(dx, dy);
-    if (d < 0.001) { dx = Math.cos(A.angle); dy = Math.sin(A.angle); d = 1; }
-    const nx = dx / d, ny = dy / d, mA = A.body, mB = B.body, tot = mA + mB;
-    const iB = base * (2 * mA / tot) * fishKB(A.R), iA = base * (2 * mB / tot) * fishKB(B.R);
-    B.vx += nx * iB; B.vy += ny * iB; A.vx -= nx * iA; A.vy -= ny * iA;
+  // cap: the most either fish may get. Without it the mass split x fishKB gives a small fish ~3.2x base against a big
+  // one (a 250 poke -> ~800), so a small fish boosting next to a turning giant was flung away by its sweeping spear.
+  // (nx, ny): the contact normal, pointing from A into B (a sweeping spear shoves sideways, a stab along the spear);
+  // without it, centre to centre. The bounce goes into the knock drift (kvx, kvy): see KNOCK_DECAY.
+  knock(A, B, base, hx, hy, cap = Infinity, nx, ny) {
+    if (nx === undefined) {
+      let dx = B.x - A.x, dy = B.y - A.y, d = Math.hypot(dx, dy);
+      if (d < 0.001) { dx = Math.cos(A.angle); dy = Math.sin(A.angle); d = 1; }
+      nx = dx / d; ny = dy / d;
+    }
+    const mA = A.body, mB = B.body, tot = mA + mB;
+    const iB = Math.min(cap, base * (2 * mA / tot) * fishKB(A.R)), iA = Math.min(cap, base * (2 * mB / tot) * fishKB(B.R));
+    // a bounce, not a stacking push: each fish is brought up to at least its bounce speed away from the other, so knocks
+    // repeating every 0.22 s (a giant's spear sweeping over a small fish) don't add up into a fling
+    const vB = B.kvx * nx + B.kvy * ny, vA = -(A.kvx * nx + A.kvy * ny);
+    if (vB < iB) { const k = iB - Math.max(0, vB); B.kvx += nx * k; B.kvy += ny * k; }
+    if (vA < iA) { const k = iA - Math.max(0, vA); A.kvx -= nx * k; A.kvy -= ny * k; }
     if (hx !== undefined) this.fx('bump', hx, hy);
   }
   // world point -> B's local frame (+x = forward, +y = belly side)
@@ -1396,6 +1419,7 @@ export class World {
   // fish jerked ~3x a second while the client kept it in. Wounding still waits for the cooldowns (checkStrike's canWound);
   // how deep it may sit is capped by BELLY_FLESH.
   spearMayEnter(A, B) {
+    if (A._thruId === B.id) return false;   // came through its back: solid until it is out again (backPass)
     const n = B.bellyNormal();
     if (Math.cos(A.angle) * n.x + Math.sin(A.angle) * n.y >= BELLY_DOT) return false;
     const [tlx, tly] = this.toLocal(B, A.hb.tip.x, A.hb.tip.y);
@@ -1412,6 +1436,10 @@ export class World {
       A.vx -= nx * J / mA; A.vy -= ny * J / mA;
       B.vx += nx * J / mB; B.vy += ny * J / mB;
     }
+    // knock drift can't carry a fish into another: the part heading into it stops (it slides along instead)
+    const ka = A.kvx * nx + A.kvy * ny, kb = B.kvx * nx + B.kvy * ny;
+    if (ka > 0) { A.kvx -= nx * ka; A.kvy -= ny * ka; }
+    if (kb < 0) { B.kvx -= nx * kb; B.kvy -= ny * kb; }
   }
   spearVsBody(A, B) {
     const a = A.hb.base, entering = this.spearMayEnter(A, B);
@@ -1469,7 +1497,13 @@ export class World {
       if (pen > best) { best = pen; if (d > 0.001) { bnx = dx / d; bny = dy / d; } else { bnx = Math.cos(A.angle + Math.PI / 2); bny = Math.sin(A.angle + Math.PI / 2); } }
     }
     if (best <= 0) return false;
+    const vr = (A.vx + A.kvx - B.vx - B.kvx) * bnx + (A.vy + A.kvy - B.vy - B.kvy) * bny;   // closing speed along the contact normal (before separate kills it)
     this.separate(A, B, bnx, bny, best);
+    // only a real ram bounces both fish apart a little (closing faster than 100 px/s, and not touching for the last
+    // second); grazing or resting against each other stays quiet, else two fish swimming side by side jittered
+    const quiet = (A._bumpId === B.id && this.time - A._bumpT < 1) || (B._bumpId === A.id && this.time - B._bumpT < 1);
+    if (vr > 100 && !quiet) this.knock(A, B, Math.min(90, vr * 0.5), undefined, undefined, 110, bnx, bny);
+    A._bumpId = B.id; A._bumpT = this.time; B._bumpId = A.id; B._bumpT = this.time;
     return true;
   }
   collideFish(A, B) {
@@ -1481,34 +1515,84 @@ export class World {
       if (!hit) break;
     }
   }
+  // Did A's spear come at B from its BACK? A tip moves 5-55 px a tick (a giant swinging its head), a small body is
+  // ~12 px thick: in one step the tip could jump from the back side into the belly, or the shaft could sweep right
+  // through the body leaving the sharp point in the belly zone - both counted as a belly stab and the spear was even
+  // allowed to stay in (spearMayEnter). Measured in back-side encounters: 15 of 84 kills (34 of 90 with knock drift).
+  // Rule: a tip that was on B's back side last tick (in B's own frame then) can't wound this tick; if it is now inside
+  // B's body, the pair is marked: no belly wound and a solid spear (spearVsBody's swept test pushes B back to the side
+  // it came from) until the tip is out of B's body again. Going round the head or tail costs just that one tick.
+  backPass(A, B) {
+    const tip = A.hb.tip;
+    let inside = false;
+    for (const c of B.hb.circles) if (dist2(tip.x, tip.y, c.x, c.y) < c.r * c.r) { inside = true; break; }
+    if (A._thruId === B.id) { if (inside) return true; A._thruId = 0; }
+    const pa = A.phb, pb = B.phb;
+    if (!pa || !pb || pb.a === undefined || Math.abs(pa.tx - tip.x) + Math.abs(pa.ty - tip.y) > 600 || Math.abs(pb.x - B.x) + Math.abs(pb.y - B.y) > 300) return false;
+    const dx0 = pa.tx - pb.x, dy0 = pa.ty - pb.y;
+    if ((-dx0 * Math.sin(pb.a) + dy0 * Math.cos(pb.a)) / B.R > -0.05) return false;   // was not on its back side
+    if (inside) A._thruId = B.id;
+    return true;
+  }
   checkStrike(A, B) {
     const ha = A.hb, hb = B.hb;
     const fx = Math.cos(A.angle), fy = Math.sin(A.angle), n = B.bellyNormal();
-    const intoBelly = fx * n.x + fy * n.y < BELLY_DOT;
+    const thru = this.backPass(A, B);
+    const intoBelly = !thru && fx * n.x + fy * n.y < BELLY_DOT;
     const canWound = A.attackCD <= 0 && B.iframes <= 0 && intoBelly;
     if (canWound) {
-      for (let k = 0; k <= 3; k++) {
+      // nearest-to-the-tip sample of the sharp point that is in the belly. A spear moves 5-25 px a tick, more than a small
+      // fish's belly strip is thick (~5-7 px), so by the time it is tested the very tip may already be through the belly
+      // and out the back, with only the part behind it in the zone: the fish then died skewered on the shaft, its belly
+      // not at the tip. So the striker is set back along its heading until its tip sits at that point (at most the
+      // point's length, SPEAR_POINT_MAX): the stab stops at the belly, as drawn for everyone.
+      for (let k = 3; k >= 0; k--) {
         const t = k / 3, x = ha.point.x + (ha.tip.x - ha.point.x) * t, y = ha.point.y + (ha.tip.y - ha.point.y) * t;
-        if (this.inBelly(B, x, y)) { this.bellyStrike(A, B); return; }
+        if (this.inBelly(B, x, y)) {
+          if (k < 3) { const bx = x - ha.tip.x, by = y - ha.tip.y; A.x += bx; A.y += by; A._pushed = true; A.computeHB(); }
+          this.bellyStrike(A, B); return;
+        }
       }
     }
     const [tlx, tly] = this.toLocal(B, ha.tip.x, ha.tip.y);
-    const approaching = canWound && tly > 0.2 * B.R && Math.abs(tlx) < BELLY_ZONE.rx * B.R;
-    if (A.attackCD > 0 || approaching) return;
+    const atBelly = intoBelly && tly > 0.2 * B.R && Math.abs(tlx) < BELLY_ZONE.rx * B.R;
+    if (A.attackCD > 0 || (canWound && atBelly)) return;   // still on its way into a belly it can wound
+    // a fresh poke bounces a little: armored body, and also a belly that can't be wounded right now (i-frames: just
+    // spawned / just nibbled by someone else), instead of the spear quietly resting in it. A spear kept pressed (touching
+    // again within 0.3 s) does NOT bounce again: repeating it every 0.22 s made two touching fish jitter ~4x a second.
+    // Pressed, it just stays solid (spearVsBody).
     for (const c of hb.circles) {
-      if (segPointDist2(ha.mid.x, ha.mid.y, ha.tip.x, ha.tip.y, c.x, c.y) < c.r * c.r) {
-        // only a fresh poke bounces: a spear kept pressed against the body (touching again within 0.3 s) used to be
-        // knocked back every 0.22 s (attackCD), so both fish jerked ~4x a second. Pressed, it just stays solid (spearVsBody).
+      if (segPointDist2(ha.mid.x, ha.mid.y, ha.tip.x, ha.tip.y, c.x, c.y) < c.r * c.r || (atBelly && this.inBelly(B, ha.tip.x, ha.tip.y))) {
         const fresh = A._pokeId !== B.id || this.time - A._pokeT > 0.3;
         A._pokeId = B.id; A._pokeT = this.time; A.attackCD = 0.22;
-        if (fresh) this.knock(A, B, 250, ha.tip.x, ha.tip.y);
+        if (fresh) this.poke(A, B, c, atBelly);
         return;
       }
     }
     if (segSegDist2(ha.base, ha.tip, hb.base, hb.tip) < 9) {
       A.attackCD = 0.22; B.attackCD = Math.max(B.attackCD, 0.22);
-      this.knock(A, B, 230, ha.tip.x, ha.tip.y);
+      this.knock(A, B, 230, ha.tip.x, ha.tip.y, 240);
     }
+  }
+  // a fresh spear poke on B's body circle c: bounce along the contact normal (nearest point of the spear to the circle:
+  // a stab pushes along the spear, a sweeping shaft shoves sideways), as hard as the spear actually hit. Closing speed
+  // = the spear point's motion (swimming + turning: a giant swinging its head hits hard) minus B's, along the normal.
+  // capped so a giant's sweeping spear nudges a small fish, not flings it; a protected belly gives a softer bounce
+  poke(A, B, c, atBelly) {
+    const ha = A.hb, m = ha.mid, t = ha.tip, ex = t.x - m.x, ey = t.y - m.y, L2 = ex * ex + ey * ey || 1;
+    const u = clamp(((c.x - m.x) * ex + (c.y - m.y) * ey) / L2, 0, 1), px = m.x + ex * u, py = m.y + ey * u;
+    let nx = c.x - px, ny = c.y - py, d = Math.hypot(nx, ny);
+    if (d < 0.5) { const L = Math.sqrt(L2); nx = ex / L; ny = ey / L; } else { nx /= d; ny /= d; }
+    // the point's velocity: from last tick's spear (it includes the turn), else the fish's own
+    let vx = A.vx + A.kvx, vy = A.vy + A.kvy;
+    const ph = A.phb;
+    if (ph && A._dt > 0 && Math.abs(ph.tx - t.x) + Math.abs(ph.ty - t.y) < 300) {
+      const pmx = ph.bx + (ph.tx - ph.bx) * 0.45, pmy = ph.by + (ph.ty - ph.by) * 0.45;   // last tick's mid: 45% along base->tip (computeHB)
+      vx = ((t.x - ph.tx) * u + (m.x - pmx) * (1 - u)) / A._dt; vy = ((t.y - ph.ty) * u + (m.y - pmy) * (1 - u)) / A._dt;
+    }
+    const closing = Math.max(0, (vx - B.vx - B.kvx) * nx + (vy - B.vy - B.kvy) * ny);
+    if (atBelly) this.knock(A, B, clamp(50 + closing * 0.4, 50, 110), px, py, 140, nx, ny);
+    else this.knock(A, B, clamp(70 + closing * 0.8, 70, 250), px, py, 240, nx, ny);
   }
   bellyStrike(A, B) {
     if (B.god) { A.attackCD = 0.5; this.knock(A, B, 520); return; }   // demo director's filming fish
@@ -1533,9 +1617,9 @@ export class World {
       A.extracted += loss;
       // short protection and small pushes, so a small fish that stays on the belly can nibble again and again
       A.attackCD = NIBBLE_CD; B.iframes = NIBBLE_IFRAMES;
-      B.vx += Math.cos(B.angle) * 170; B.vy += Math.sin(B.angle) * 170;   // a little escape push
-      const dx = A.x - B.x, dy = A.y - B.y, d = Math.hypot(dx, dy) || 1;
-      A.vx += dx / d * 70; A.vy += dy / d * 70;
+      B.kvx += Math.cos(B.angle) * 170; B.kvy += Math.sin(B.angle) * 170;   // a little escape push
+      // the nibbler bounces back off the belly along its spear (was 70 away from B's centre: barely visible)
+      A.kvx -= Math.cos(A.angle) * 160; A.kvy -= Math.sin(A.angle) * 160;
     } else {
       this.fx('strike', bel.x, bel.y, { a: A.id, b: B.id, loss: 0 });
       this.kill(B, A, 'speared');
@@ -1572,6 +1656,8 @@ export class World {
           f.x = r.x + nx * m; f.y = r.y + ny * m;
           const vn = f.vx * nx + f.vy * ny;
           if (vn < 0) { f.vx -= 1.6 * vn * nx; f.vy -= 1.6 * vn * ny; }
+          const kn = f.kvx * nx + f.kvy * ny;
+          if (kn < 0) { f.kvx -= 1.5 * kn * nx; f.kvy -= 1.5 * kn * ny; }   // knocked into a rock: bounces off it
         }
         const t = f.hb.tip;
         if (dist2(t.x, t.y, r.x, r.y) < r.hitR * r.hitR) {
