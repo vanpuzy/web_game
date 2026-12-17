@@ -1036,7 +1036,10 @@ class Game {
     // trailer (newer servers): my fish's knock drift, for predictSelf
     if (o + 4 <= buf.byteLength && this.player && this.player.buf.length) {
       const e = this.player.buf[this.player.buf.length - 1];
-      if (e.t === st) { e.kx = v.getInt16(o, true); e.ky = v.getInt16(o + 2, true); }
+      if (e.t === st) {
+        e.kx = v.getInt16(o, true); e.ky = v.getInt16(o + 2, true);
+        if (o + 8 <= buf.byteLength) { e.svx = v.getInt16(o + 4, true); e.svy = v.getInt16(o + 6, true); }   // exact swim velocity
+      }
     }
   }
   // send controls (~60 Hz, and at once when firing)
@@ -1054,7 +1057,7 @@ class Game {
     // at most ~33 inputs/s (was every 15 ms, ~60-66/s: twice what the server needs with 30 Hz snapshots; every input is
     // a socket read on the main thread plus a message to the room). The newest input is always the one applied.
     if (!force && (now - this.lastSend < (OLDNET ? 15 : 30) || (!changed && now - this.lastSend < 100))) return;
-    this.lastSend = now; ls.a = c.angle; ls.th = c.throttle; ls.d = c.dash ? 1 : 0; ls.aim = c.aim;
+    this.lastSend = now; ls.a = c.angle; ls.th = +c.throttle.toFixed(2); ls.d = c.dash ? 1 : 0; ls.aim = c.aim;
     this.sendJSON({ t: 'in', a: +c.angle.toFixed(3), th: +c.throttle.toFixed(2), d: c.dash ? 1 : 0, f: c.fire ? 1 : 0, aim: +c.aim.toFixed(3), hw, hh, ox, oy, rd });
     c.fire = false;
   }
@@ -1115,8 +1118,8 @@ class Game {
     const now = performance.now() / 1000, hist = this.inHist || (this.inHist = []);
     // replay the heading the SERVER has been sent (inputs go out at most every 30 ms, see sendInput), not the one
     // steered this frame: else every turn drifted from the server's answer and was pulled back each snapshot (shake)
-    const ls = this._sent, sa = ls && ls.a !== 9 ? ls.a : this.ctrl.angle;
-    hist.push({ t: now, dt, a: sa });
+    const ls = this._sent, sa = ls && ls.a !== 9 ? ls.a : this.ctrl.angle, sth = ls && ls.th >= 0 ? ls.th : this.ctrl.throttle;
+    hist.push({ t: now, dt, a: sa, th: sth });   // + the throttle the server got: its turn rate depends on it
     while (hist.length && hist[0].t < now - 1) hist.shift();
     const buf = p.buf, last = buf && buf[buf.length - 1];
     if (!last || last.arr === undefined || dt <= 0) return;
@@ -1125,7 +1128,8 @@ class Game {
     // speed fades at ~3/s), so moving the prediction straight along the heading was wrong on every turn and each new
     // snapshot pulled it back = the own fish shook while steering
     const vel = { x: 0, y: 0 };
-    if (prev && last.t > prev.t) {
+    if (last.svx !== undefined) { vel.x = last.svx + (last.kx || 0); vel.y = last.svy + (last.ky || 0); }   // the server's own (newer servers)
+    else if (prev && last.t > prev.t) {
       vel.x = (last.x - prev.x) / (last.t - prev.t); vel.y = (last.y - prev.y) / (last.t - prev.t);
       const m = Math.hypot(vel.x, vel.y); if (m > 900) { vel.x *= 900 / m; vel.y *= 900 / m; }
     }
@@ -1143,8 +1147,8 @@ class Game {
       const tgt = Math.hypot(vx, vy), from = snap.t + toff - lat;
       for (const h of hist) {
         if (h.t <= from) continue;
-        // the server's turn rate (SH.turnRate): from the swim speed and the fish's size, like a real fish
-        const turn = SH.turnRate(p.R, Math.hypot(vx, vy)) * turnK;
+        // the server's turn rate, computed the same way: from the speed the fish swims for (SH.swimTarget) and its size
+        const turn = SH.turnRate(p.R, SH.swimTarget(p.R, h.th, dash ? 1 : 0, true, p.towed ? p.towed.value : 0, p.scales)) * turnK;
         a += clamp(angDiff(a, h.a), -turn * h.dt, turn * h.dt);
         const hx = Math.cos(a), hy = Math.sin(a);
         let vf = vx * hx + vy * hy, vl = -vx * hy + vy * hx;
@@ -1941,6 +1945,15 @@ class Game {
       if (!(W.work >= wk)) W.work = wk; if (!(W.gap >= gap)) W.gap = gap;
       if (now - (P.winT || 0) > 2000) { P.winT = now; P.peak = W; P.win = {}; } }
     if (wk < 250) pf.work = pf.work === undefined ? wk : pf.work + (wk - pf.work) * 0.05;
+    // every 10 s, the F readout's numbers go to the server log ('perf' lines), so slow devices can be diagnosed there
+    if (now - (this._perfSent || 0) > 10000 && this.ws && this.ws.readyState === 1) {
+      this._perfSent = now;
+      const P = this.prof || {}, K = P.peak || {}, r1 = v => Math.round((v || 0) * 10) / 10;
+      this.sendJSON({ t: 'perf', fps: r1(pf.fps), avg: r1(pf.avg), work: r1(pf.work), q: this.quality, raf: r1(this._rafAvg), cap: this.fpsCap ? 1 : 0,
+        dpr: r1(window.devicePixelRatio), w: this.w, h: this.h, cw: this.canvas.width, ch: this.canvas.height, st: this.state === 'playing' ? 1 : 0,
+        net: r1(P.net), upd: r1(P.upd), bg: r1(P.bg), items: r1(P.items), misc: r1(P.misc), fish: r1(P.fish), fx: r1(P.fx), ui: r1(P.ui), hud: r1(P.hud),
+        pk: r1(K.gap), pw: r1(K.work), nf: this.drawList.length, nd: this._nDetail || 0, np: this.particles.length, ni: this.items.length, touch: this.input.touchMode ? 1 : 0 });
+    }
   }
   // keep the picture alive: lost canvases are rebuilt, a broken camera / position is reset
   healthCheck() {

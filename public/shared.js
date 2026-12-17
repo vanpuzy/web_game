@@ -332,8 +332,18 @@ export const fishTurn = R => clamp(9.5 / (1 + Math.max(0, R - 18) * 0.005), 6, 9
 // Rate = fin pivot + swim speed / tightest radius, never above fishTurn(R):
 //   pivot  = TURN_PIVOT_K x fishTurn(R) x sqrt(18 / R)     (R 18: 3.3 rad/s · R 50: 1.7 · R 137: 0.8)
 //   radius = TURN_RADIUS_K x body length (3R)                (R 18: 13 px · R 50: 37 px · R 137: 103 px)
-// v = swim speed (knock drift not counted). Small fish still turn at full rate once they swim; giants swing wide.
+// v = the speed the fish is swimming for (swimTarget: throttle, boost, size, a towed torpedo), not its measured velocity:
+// the client knows all of those exactly for its own fish, so its prediction turns exactly like the server. With the
+// measured velocity (which the client can only estimate from snapshots) every snapshot pulled the heading back by
+// 0.3-2.7 deg (up to 7.5 deg) while circling hard: the fish visibly shook. Small fish still turn at full rate once they
+// swim; giants swing wide.
 export const TURN_PIVOT_K = 0.35, TURN_RADIUS_K = 0.25;
+export const swimTarget = (R, throttle, boost, isPlayer, towedValue, scales) => {
+  const cruise = swimSizeK(R), b = BOOST_MULT * boostSizeK(R);
+  let v = BASE_SPEED * (isPlayer ? HUMAN_SPEED_K : 1) * throttle * (cruise + (Math.max(cruise, b) - cruise) * boost);
+  if (towedValue) v *= 1 - 0.32 * clamp(towedValue / Math.max(1, scales), 0, 1);
+  return v;
+};
 export const turnRate = (R, v) => { const max = fishTurn(R); return Math.min(max, max * TURN_PIVOT_K * Math.sqrt(18 / Math.max(18, R)) + v / (TURN_RADIUS_K * 3 * Math.max(R, 1))); };
 export const fishKB = R => 1 + clamp((R - 12) / 120, 0, 1) * 0.6;                         // knockback multiplier 1 .. 1.6
 // remove elements in place (no new array each frame = less garbage-collection stutter)
@@ -583,7 +593,9 @@ export class Fish {
     // head follows the cursor: turn rate falls smoothly with size (a little slower while boosting)
     const steer = this.isPlayer ? this.aimAssist() : this.ctrl.angle;
     const d = angDiff(this.angle, steer);
-    const maxTurn = turnRate(this.R, Math.hypot(this.vx, this.vy)) * dt * (this.dashing ? 0.9 : 1);   // swim speed, not knock drift
+    // turn rate from the speed it swims for (last tick's boost state, as the client sees it in the snapshot)
+    const vTurn = swimTarget(this.R, this.ctrl.throttle, this.dashing ? 1 : 0, this.isPlayer, this.towed ? this.towed.value : 0, this.scales);
+    const maxTurn = turnRate(this.R, vTurn) * dt * (this.dashing ? 0.9 : 1);
     this.angle += clamp(d, -maxTurn, maxTurn);
     // boost: no time limit, only possible with mass above the floor. Starting needs a little more than
     // keeping it going, so a fish at the floor that eats a pellet doesn't stutter on and off
@@ -600,9 +612,7 @@ export class Fish {
     // boostAmt eases the boost in fast and out over ~BOOST_FADE s, so stopping never feels like a lag spike
     const want = this.dashing ? 1 : 0;
     this.boostAmt += want > this.boostAmt ? Math.min(want - this.boostAmt, dt * 8) : Math.max(want - this.boostAmt, -dt / BOOST_FADE);
-    const cruise = swimSizeK(this.R), boost = BOOST_MULT * boostSizeK(this.R);
-    let speed = BASE_SPEED * (this.isPlayer ? HUMAN_SPEED_K : 1) * this.ctrl.throttle * (cruise + (Math.max(cruise, boost) - cruise) * this.boostAmt);
-    if (this.towed) speed *= 1 - 0.32 * clamp(this.towed.value / Math.max(1, this.scales), 0, 1);
+    const speed = swimTarget(this.R, this.ctrl.throttle, this.boostAmt, this.isPlayer, this.towed ? this.towed.value : 0, this.scales);
     const k = Math.min(1, dt * (this.dashing ? 7 : 5));     // follows the (already smoothed) target speed closely
     // split velocity into along-heading and sideways parts; while shoved, the sideways slide is damped ~3x harder
     const hx = Math.cos(this.angle), hy = Math.sin(this.angle);

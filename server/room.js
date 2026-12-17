@@ -244,7 +244,7 @@ class Room {
     const jl = json && c.v2 ? Buffer.byteLength(json) : 0, base = jl ? 5 + jl : 0;
     // encode
     const size = base + SNAP_HEADER + 2 + fishList.length * FISH_BYTES + 2 + torps.length * TORP_BYTES +
-      2 + adds.length * ADD_BYTES + 2 + moves.length * MOVE_BYTES + 2 + gone.length * GONE_BYTES + 4;
+      2 + adds.length * ADD_BYTES + 2 + moves.length * MOVE_BYTES + 2 + gone.length * GONE_BYTES + 8;
     const buf = new ArrayBuffer(size), v = new DataView(buf);
     if (jl) { v.setUint8(0, MSG_SNAP_J); v.setUint32(1, jl, true); Buffer.from(buf, 5, jl).write(json, 'utf8'); }
     let o = base;
@@ -288,6 +288,8 @@ class Room {
     for (const id of gone) { v.setUint32(o, id, true); o += GONE_BYTES; }
     // trailer (older clients stop reading before it): my fish's knock drift, px/s, so its prediction glides like the server
     v.setInt16(o, me ? clamp(Math.round(me.kvx), -32000, 32000) : 0, true); v.setInt16(o + 2, me ? clamp(Math.round(me.kvy), -32000, 32000) : 0, true); o += 4;
+    // + its exact swim velocity: the prediction no longer has to guess it from two snapshots (up to 80% smaller corrections)
+    v.setInt16(o, me ? clamp(Math.round(me.vx), -32000, 32000) : 0, true); v.setInt16(o + 2, me ? clamp(Math.round(me.vy), -32000, 32000) : 0, true); o += 4;
     sendBin(c, buf);
   }
   // a parsed JSON message from one client (already size- and rate-limited by the main thread)

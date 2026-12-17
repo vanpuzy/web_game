@@ -239,6 +239,14 @@ wss.on('connection', (ws, req) => {
     if (!m || typeof m !== 'object' || Array.isArray(m) || typeof m.t !== 'string') return;
     // ping: answered right here, so it measures the network (not the room worker's next step)
     if (m.t === 'ping') { if (ws.readyState === 1) ws.send(JSON.stringify({ t: 'pong', c: Number(m.c) || 0 })); return; }
+    // perf: a client's frame-time readout (every 10 s), logged as one line for diagnosing slow devices; never sent to the room
+    if (m.t === 'perf') {
+      if (now - (c.perfT || 0) < 8000) return; c.perfT = now;
+      const keys = ['fps', 'avg', 'work', 'q', 'raf', 'cap', 'dpr', 'w', 'h', 'cw', 'ch', 'st', 'net', 'upd', 'bg', 'items', 'misc', 'fish', 'fx', 'ui', 'hud', 'pk', 'pw', 'nf', 'nd', 'np', 'ni', 'touch'];
+      if (!c.ua) c.ua = String(req.headers['user-agent'] || '').replace(/[^\x20-\x7e]/g, '').slice(0, 140);
+      console.log(`perf c${c.id} ` + keys.map(k => `${k}=${Math.round((Number(m[k]) || 0) * 10) / 10}`).join(' ') + ` | ${c.ua}`);
+      return;
+    }
     // account messages are handled here; game messages go to the room
     if (m.t === 'hello') {
       if (c.acct) return;
