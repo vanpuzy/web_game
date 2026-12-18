@@ -1,6 +1,7 @@
 // Jabfish.io shared code: config, simulation (World/Fish/BotController/Torpedo) and the network protocol.
 // Runs on the server (authoritative simulation) and in the browser (constants, sizes, protocol). No DOM here.
 export const ITEM_ID = { n: 0 };
+let FISH_UID = 0;   // never reused (unlike fish ids, which wrap at 65000): items remember who dropped them by this
 
 /* =====================================================================
    Utilities
@@ -9,6 +10,9 @@ export const TAU = Math.PI * 2;
 export const rand = (a, b) => a + Math.random() * (b - a);
 export const randi = (a, b) => Math.floor(rand(a, b + 1));
 export const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+// length of (x, y): Math.hypot is not inlined by V8, so each call was a slow builtin call plus a new heap number (a fifth of all
+// the simulation's garbage). Same result for game-sized numbers.
+export const hyp = (x, y) => Math.sqrt(x * x + y * y);
 export const lerp = (a, b, t) => a + (b - a) * t;
 export const pick = arr => arr[Math.floor(Math.random() * arr.length)];
 export function angDiff(a, b) { let d = (b - a) % TAU; if (d > Math.PI) d -= TAU; if (d < -Math.PI) d += TAU; return d; }
@@ -76,8 +80,11 @@ export const boostSizeK = R => 1 + 0.15 * (1 - Math.exp(-Math.max(0, R - 18) / 9
 // Big fish are heavy: cruise speed rises while small (to R=48) and then falls, so giants are slower than
 // small fish (who escape with agility) but win with reach. R=14: x1.02 · R=48: x1.29 · R=90: x1.12 · R=132: x0.95 · R>=170: x0.8
 // Small fish are a little quicker AND turn a little faster than big ones (big fish win with reach, not speed).
-// Normal swimming: big fish are heavy and slower: R=18 x1.0 (145 px/s) · R=50 x0.95 · R=137 x0.89 · R=231 x0.86 · min x0.85
-export const swimSizeK = R => 1 - 0.15 * (1 - Math.exp(-Math.max(0, R - 18) / 90));
+// Normal swimming: big fish are FASTER in a straight line, like real fish (2026-12-17; before, they were up to 15% slower
+// and felt sluggish, all the more as the camera zooms out with size). Small fish keep the edge where real small fish
+// have it: turning (turnRate: giants swing wide) and boosting (boost speed is unchanged, nearly the same for all sizes).
+// R=18 x1.0 (145 px/s) · R=50 x1.07 · R=137 x1.18 · R=231 x1.23 · max x1.25
+export const swimSizeK = R => 1 + 0.25 * (1 - Math.exp(-Math.max(0, R - 18) / 90));
 // progress needed for +1 scale: grows faster than linear, so the bigger you are the more plankton each scale takes
 //   0 scales: 10 · 50: 24 · 100: 42 · 200: 88 · 300: 148 · 500: 309
 export const scaleCost = s => Math.round(SCALE_PER * (1 + s / 40 + (s / 120) ** 2));
@@ -397,16 +404,19 @@ export class SpatialHash {
     if (!(o._gi >= 0)) return;
     if (this.idx(o.x, o.y) !== o._gi) { this.remove(o); this.add(o); } else this.ver[o._gi]++;
   }
+  // fills `out` by index and sets its length once: `out.length = 0` + push freed the array's storage on every call (V8 drops
+  // the backing store at length 0), so each query allocated it again - the biggest single source of garbage in the sim
   query(x, y, r, out) {
-    out.length = 0;
-    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(r)) return out;
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(r)) { out.length = 0; return out; }
+    let n = 0;
     const inv = this.inv;
     const x0 = Math.max(0, Math.floor((x - r) * inv)), x1 = Math.min(this.cols - 1, Math.floor((x + r) * inv));
     const y0 = Math.max(0, Math.floor((y - r) * inv)), y1 = Math.min(this.rows - 1, Math.floor((y + r) * inv));
     for (let cx = x0; cx <= x1; cx++) {
       const base = cx * this.rows;
-      for (let cy = y0; cy <= y1; cy++) { const a = this.cells[base + cy]; for (let i = 0; i < a.length; i++) out.push(a[i]); }
+      for (let cy = y0; cy <= y1; cy++) { const a = this.cells[base + cy]; for (let i = 0; i < a.length; i++) out[n++] = a[i]; }
     }
+    out.length = n;
     return out;
   }
 }
@@ -425,10 +435,13 @@ export class Plankton {
     this.h = rich ? rand(38, 55) : pick(PLANKTON_HUES) + rand(-8, 8);
     this.size = rich ? rand(8, 9.5) : big ? rand(10, 11.5) : rand(7.5, 9);
     this.phase = rand(0, TAU);
-    this.age = 99; this.spill = false; this.from = null;
+    this.age = 99; this.spill = false; this.from = 0;   // from = uid of the fish that dropped it (a number, so dead fish can be freed)
     this.vx = 0; this.vy = 0;
     this._gi = -1; this._gb = 0;   // grid bucket (see SpatialHash.add)
     this.ttl = 0;   // 0 = natural plankton; 1 = dropped food (boost trail / death drop). Neither dissolves any more.
+    // declared up front, like Fish's fields: set later on only some items, they gave items ~6 hidden classes and made the
+    // eating loop, grid queries and snapshot encoding polymorphic
+    this.born = undefined; this.active = false; this.trail = false; this.eatenBy = 0;
   }
 }
 export class ScaleOrb extends Plankton {
@@ -472,7 +485,7 @@ export class Torpedo {
       const Z = world.zone; this.x = clamp(this.x, Z.x0 + 60, Z.x1 - 60); this.y = clamp(this.y, Z.y0 + 60, Z.y1 - 60);
       // a resting torpedo only drifts: push it out of rocks when it is moving, else every 8th tick
       if (this.vx * this.vx + this.vy * this.vy > 4 || (world.tickN + this.id) % 8 === 0) for (const r of world.rocksNear(this.x, this.y, this.r)) {
-        const dx = this.x - r.x, dy = this.y - r.y, d = Math.hypot(dx, dy) || 1, m = r.hitR + this.r;
+        const dx = this.x - r.x, dy = this.y - r.y, d = hyp(dx, dy) || 1, m = r.hitR + this.r;
         if (d < m) { this.x = r.x + dx / d * m; this.y = r.y + dy / d * m; }
       }
     } else if (this.state === 'TOWED') {
@@ -480,14 +493,14 @@ export class Torpedo {
       const R = f.R, c = Math.cos(f.angle), s = Math.sin(f.angle);
       const tx = f.x - c * R * 1.55, ty = f.y - s * R * 1.55;
       const L = 26 + this.r * 1.6;
-      let dx = this.x - tx, dy = this.y - ty, d = Math.hypot(dx, dy) || 1;
+      let dx = this.x - tx, dy = this.y - ty, d = hyp(dx, dy) || 1;
       if (d > L) { this.x = tx + dx / d * L; this.y = ty + dy / d * L; }
       this.x = lerp(this.x, tx - c * L, Math.min(1, dt * 1.5));
       this.y = lerp(this.y, ty - s * L, Math.min(1, dt * 1.5));
       const want = Math.atan2(ty - this.y, tx - this.x);
       this.angle += angDiff(this.angle, want) * Math.min(1, dt * 8);
     } else if (this.state === 'FIRED') {
-      const sp = Math.hypot(this.vx, this.vy);
+      const sp = hyp(this.vx, this.vy);
       this.x += this.vx * dt; this.y += this.vy * dt;
       this.travelled += sp * dt; this.life += dt;
     }
@@ -539,7 +552,7 @@ export const torpedoRadius = v => 9 + Math.sqrt(v) * 2.6;
 export class Fish {
   constructor(world, opts) {
     this.game = world;
-    this.id = world.newFishId();
+    this.id = world.newFishId(); this.uid = ++FISH_UID;
     this.name = opts.name; this.hue = opts.hue; this.isPlayer = !!opts.isPlayer;   // isPlayer = controlled by a human
     this.x = opts.x; this.y = opts.y;
     this.scales = opts.scales | 0; this.progress = 0;
@@ -548,7 +561,7 @@ export class Fish {
     this.angle = rand(0, TAU); this.vx = 0; this.vy = 0; this.kvx = 0; this.kvy = 0;   // swim velocity + knock drift
     // collision memory, declared up front: added later on only SOME fish, these fields gave the fish objects several
     // hidden classes and every property read in the simulation went polymorphic (measured: whole sim +37%)
-    this._pokeId = 0; this._pokeT = -1e9; this._bumpId = 0; this._bumpT = -1e9; this._thruId = 0; this.phb = null;
+    this._pokeId = 0; this._pokeT = -1e9; this._bumpId = 0; this._bumpT = -1e9; this._thruId = 0; this._assistTmp = null; this.phb = null;
     this.R = this.targetR();
     this.dashing = false; this.boostDrop = 0; this.boostAmt = 0; this.stamina = 1; this.tired = false; this.restT = 9;
     this.iframes = 2.0; this.attackCD = 0; this.flash = 0;
@@ -556,6 +569,10 @@ export class Fish {
     this.peak = this.scales; this.kills = 0; this.extracted = 0; this.born = world.time;
     this.ctrl = { angle: this.angle, throttle: 1, dash: false, fire: false, aim: this.angle };
     this.bot = null; this.boss = false; this.bossSize = 0; this.needTextCD = 0; this.lastSpeed = 0;
+    // set later by the world / the server: declared here, in one fixed order, so every fish has ONE hidden class (they had
+    // 29: every fish property read in the simulation went megamorphic). simT -1 = not stepped yet (see markHot)
+    this.cos = null; this.fast = false; this.simT = -1; this._tier = 0; this._dt = 0; this._big = false; this._bn = null; this._pushed = false;
+    this.trailDist = 0; this.multi = 0; this.lastKillT = -1e9; this.client = null; this.emoteT = -9; this.hunters = 0; this.bounty = 0; this.god = false;
     this.hb = makeHB();
     this.computeHB();
   }
@@ -577,7 +594,7 @@ export class Fish {
       const nx = -Math.sin(B.angle), ny = Math.cos(B.angle);
       if ((this.x - B.x) * nx + (this.y - B.y) * ny < 0.2 * B.R) continue;          // must be on its belly side
       const bx = B.x + nx * BELLY_ZONE.cy * B.R, by = B.y + ny * BELLY_ZONE.cy * B.R;
-      const dx = bx - this.x, dy = by - this.y, dist = Math.hypot(dx, dy), reach = reachBase + B.R * 0.9;
+      const dx = bx - this.x, dy = by - this.y, dist = hyp(dx, dy), reach = reachBase + B.R * 0.9;
       if (dist > reach) continue;
       const a = Math.atan2(dy, dx), off = Math.abs(angDiff(want, a));
       if (off > ASSIST.cone || Math.cos(a) * nx + Math.sin(a) * ny >= BELLY_DOT) continue;
@@ -617,7 +634,7 @@ export class Fish {
     // split velocity into along-heading and sideways parts; while shoved, the sideways slide is damped ~3x harder
     const hx = Math.cos(this.angle), hy = Math.sin(this.angle);
     let vf = this.vx * hx + this.vy * hy, vl = -this.vx * hy + this.vy * hx;
-    const shoved = Math.hypot(this.vx, this.vy) > speed * 1.15 + 40 && this.boostAmt < 0.05;
+    const shoved = hyp(this.vx, this.vy) > speed * 1.15 + 40 && this.boostAmt < 0.05;
     vf += (speed - vf) * k;
     vl -= vl * Math.min(1, dt * (shoved ? 10 : this.dashing ? 7 : 3.2));
     this.vx = hx * vf - hy * vl; this.vy = hy * vf + hx * vl;
@@ -639,7 +656,7 @@ export class Fish {
     if (this.y > Z.y1 - m) { this.y = Z.y1 - m; this.vy = -Math.abs(this.vy) * 0.5; this.kvy = -Math.abs(this.kvy) * 0.5; }
     // smooth growth / shrink
     this.R = lerp(this.R, this.targetR(), Math.min(1, dt * 4));
-    this.lastSpeed = Math.hypot(this.vx + kx, this.vy + ky);
+    this.lastSpeed = hyp(this.vx + kx, this.vy + ky);
     if (this.ctrl.fire) { this.ctrl.fire = false; g.fireTorpedo(this); }
   }
 
@@ -670,7 +687,7 @@ export class Fish {
     if (v <= 0 || g.itemCount > FOOD_HARD) return;                    // far too much food already: this bit just dissolves
     const p = new Plankton(this.x - c * this.R * 1.35 + rand(-1.5, 1.5), this.y - s * this.R * 1.35 + rand(-1.5, 1.5), false);
     p.value = v * TRAIL_VALUE_K; p.h = this.hue; p.size = rand(7.5, 9.5); p.ttl = 1; p.trail = true;
-    p.spill = true; p.born = g.time; p.from = this;                   // the booster can't suck its own trail back in for 2 s
+    p.spill = true; p.born = g.time; p.from = this.uid;                  // the booster can't suck its own trail back in for 2 s
     p.vx = -c * 12; p.vy = -s * 12;                                    // barely drifts: the stripe stays where the fish swam
     g.addItem(p);
   }  addProgress(v) {
@@ -701,6 +718,10 @@ export class Fish {
 export class BotController {
   constructor(fish, game) {
     this.f = fish; this.g = game; fish.bot = this;
+    // every field, in one fixed order (harmless bots used to skip half of them, and avT/avA/mark/hold came later): one hidden class
+    this.harmless = false; this.tier = 2; this.dumb = false; this.genius = false; this.skilled = false; this.aggro = 0; this.reaction = 0; this.aimErr = 0;
+    this.sight = 0; this.wanderA = 0; this.retreatT = 0; this.fleeFrom = null; this.near = null; this.items = null; this.mode = 'forage';
+    this.avT = 0; this.avA = 0; this.mark = null; this.hold = null;
     this.t = rand(0, 0.3); this.goalX = fish.x; this.goalY = fish.y; this.dash = false;
     // a few bots are "dumb" (easy prey for the player): slow to react, short-sighted, timid,
     // bad aim, never dodge torpedoes or guard their belly, and don't sprint away
@@ -799,7 +820,7 @@ export class BotController {
     const mark = genius && !f.boss ? this.pickMark() : null;
     for (const o of near) {
       if (o === f || !o.alive) continue;
-      const dx = o.x - f.x, dy = o.y - f.y, d = Math.hypot(dx, dy) || 1;
+      const dx = o.x - f.x, dy = o.y - f.y, d = hyp(dx, dy) || 1;
       if (d > sight) continue;
       const ox = Math.cos(o.angle), oy = Math.sin(o.angle);
       const oFacing = (-dx * ox - dy * oy) / d; // how much o points at me
@@ -848,7 +869,7 @@ export class BotController {
     if (!dumb) for (const t of g.firedTorps) {
       if (t.state !== 'FIRED' || t.owner === f) continue;
       const dx = f.x - t.x, dy = f.y - t.y; if (dx * dx + dy * dy > 480 * 480) continue;
-      const sp = Math.hypot(t.vx, t.vy) || 1;
+      const sp = hyp(t.vx, t.vy) || 1;
       if ((dx * t.vx + dy * t.vy) / sp < 0) continue;
       const nx = -t.vy / sp, ny = t.vx / sp, side = (dx * nx + dy * ny);
       if (Math.abs(side) < f.R * 2 + t.r + 24) {
@@ -860,7 +881,7 @@ export class BotController {
     if (f.towed) {
       for (const o of near) {
         if (o === f || !o.alive || o.iframes > 0.3) continue;
-        const d = Math.hypot(o.x - f.x, o.y - f.y);
+        const d = hyp(o.x - f.x, o.y - f.y);
         if (d > TORPEDO_RANGE - 20 || d < 30) continue;
         const tol = Math.atan2(o.R * 0.85, d) + 0.04;
         if (Math.abs(angDiff(f.angle, Math.atan2(o.y - f.y, o.x - f.x))) < tol) { f.ctrl.fire = true; break; }
@@ -869,7 +890,7 @@ export class BotController {
     // 3) flee from bigger threats / torpedo shooters
     const runFrom = threat || shooter;
     if (runFrom && !(bellyS > 0 && belly === runFrom && runFrom !== shooter)) {
-      const ax = f.x - runFrom.x, ay = f.y - runFrom.y, d = Math.hypot(ax, ay) || 1;
+      const ax = f.x - runFrom.x, ay = f.y - runFrom.y, d = hyp(ax, ay) || 1;
       // run away, slightly sideways so we leave its spear line
       const side = angDiff(runFrom.angle, Math.atan2(-ay, -ax)) > 0 ? 1 : -1;
       const a = Math.atan2(ay, ax) + side * (genius ? 1.25 : 0.5);   // genius: slips sideways out of the spear line
@@ -878,9 +899,10 @@ export class BotController {
       return;
     }
     if (this.retreatT > 0 && this.fleeFrom && this.fleeFrom.alive) {
-      const ax = f.x - this.fleeFrom.x, ay = f.y - this.fleeFrom.y, d = Math.hypot(ax, ay) || 1;
+      const ax = f.x - this.fleeFrom.x, ay = f.y - this.fleeFrom.y, d = hyp(ax, ay) || 1;
       this.setGoal(f.x + ax / d * 400, f.y + ay / d * 400); this.dash = !dumb && f.fuel > 0.2; return;
     }
+    this.fleeFrom = null;   // done fleeing (or it died): let it go
     // 4) big fish turns its spear to face a belly-striker (dumb bots leave their belly open)
     if (bellyThreat && !dumb && !f.boss) { this.setGoal(bellyThreat.x, bellyThreat.y); this.dash = false; return; }
     // 5) torpedo in tow: line up on the most valuable target in range
@@ -888,12 +910,12 @@ export class BotController {
       let best = null, bs = 0;
       for (const o of near) {
         if (o === f || !o.alive) continue;
-        const d = Math.hypot(o.x - f.x, o.y - f.y); if (d > 720) continue;
+        const d = hyp(o.x - f.x, o.y - f.y); if (d > 720) continue;
         const s = (Math.min(o.scales, f.towed.value) + 1) / (d + 100) * (o === mark ? 3 : 1);
         if (s > bs) { bs = s; best = o; }
       }
       if (best) {
-        const lead = Math.hypot(best.x - f.x, best.y - f.y) / TORPEDO_SPEED;
+        const lead = hyp(best.x - f.x, best.y - f.y) / TORPEDO_SPEED;
         this.setGoal(best.x + best.vx * lead + rand(-1, 1) * this.aimErr * 200, best.y + best.vy * lead + rand(-1, 1) * this.aimErr * 200);
         return;
       }
@@ -901,7 +923,7 @@ export class BotController {
     // 6) small fish: dash into an exposed belly
     if (belly && bellyS * 1.4 > preyS) {
       const b = this.bellyApproach(belly);
-      const d = Math.hypot(b.x - f.x, b.y - f.y);
+      const d = hyp(b.x - f.x, b.y - f.y);
       const lead = genius ? Math.min(0.7, d / Math.max(150, f.lastSpeed || 150)) : 0.2;   // genius: intercept where it will be
       this.setGoal(b.x + belly.vx * lead, b.y + belly.vy * lead);
       this.dash = genius ? d < 520 + f.R * 2 && f.fuel > 0.08 : d < 240 + f.R * 2 && f.fuel > 0.25;
@@ -910,7 +932,7 @@ export class BotController {
     // 7) big fish: hunt smaller fish (aim at their belly)
     if (prey && preyS > (genius ? 0.0008 : 0.0035)) {
       const b = this.bellyApproach(prey);
-      const d = Math.hypot(b.x - f.x, b.y - f.y);
+      const d = hyp(b.x - f.x, b.y - f.y);
       if (d < (genius ? (prey === mark ? this.sight * 1.2 : 1100) : 650)) {
         const lead = genius ? Math.min(0.7, d / Math.max(150, f.lastSpeed || 150)) : 0.25;
         this.setGoal(b.x + prey.vx * lead, b.y + prey.vy * lead);
@@ -923,7 +945,7 @@ export class BotController {
       let best = null, bs = 0;
       for (const t of g.torpGrid.query(f.x, f.y, 950, g.tmpT)) {
         if (t.dead || t.state !== 'IDLE' || t.value > f.scales) continue;
-        const d = Math.hypot(t.x - f.x, t.y - f.y); if (d > 950) continue;
+        const d = hyp(t.x - f.x, t.y - f.y); if (d > 950) continue;
         const s = (t.value + 4) / (d + 120);
         if (s > bs) { bs = s; best = t; }
       }
@@ -931,7 +953,7 @@ export class BotController {
     }
     // 8b) bosses patrol the ring around the whirlpool (where players gather) instead of drifting off
     if (f.boss) {
-      const w = g.whirl, dx = f.x - w.x, dy = f.y - w.y, d = Math.hypot(dx, dy) || 1;
+      const w = g.whirl, dx = f.x - w.x, dy = f.y - w.y, d = hyp(dx, dy) || 1;
       if (d > w.r * 2.6 || d < w.r * 0.9) { const a = Math.atan2(dy, dx) + 0.5; this.setGoal(w.x + Math.cos(a) * w.r * 1.7, w.y + Math.sin(a) * w.r * 1.7); return; }
     }
     // 9) forage: scale orbs > rich plankton > plankton
@@ -939,7 +961,7 @@ export class BotController {
     let best = null, bs = 0;
     for (const it of items) {
       if (it.dead) continue;
-      const d = Math.hypot(it.x - f.x, it.y - f.y);
+      const d = hyp(it.x - f.x, it.y - f.y);
       const s = (it.kind === 'orb' ? it.value * 12 : it.value) / (d + 40);
       if (s > bs) { bs = s; best = it; }
     }
@@ -999,7 +1021,7 @@ export class World {
       const cl = this.rockClear = new Float32Array(cols * rows); this.rockClearCols = cols; this.rockClearRows = rows;
       for (let gx = 0; gx < cols; gx++) for (let gy = 0; gy < rows; gy++) {
         const px = (gx + 0.5) * C, py = (gy + 0.5) * C; let m = Infinity;
-        for (const r of this.rocks) { const d = Math.hypot(px - r.x, py - r.y) - r.hitR - half; if (d < m) m = d; }
+        for (const r of this.rocks) { const d = hyp(px - r.x, py - r.y) - r.hitR - half; if (d < m) m = d; }
         cl[gx * rows + gy] = m - 1;                                    // -1: float32 rounding can never make it too generous
       }
     }
@@ -1020,7 +1042,6 @@ export class World {
   }
   killItem(it) {
     it.dead = true; this.itemGrid.remove(it); this.itemCount--; this.foodValue -= foodWorth(it);
-    it.from = null;   // don't keep the fish that dropped it alive (see BotController.release)
     if (it.kind !== 'orb' && !it.ttl) this.planktonCount--;
     if (it.active) this.deadItems++;
   }
@@ -1293,14 +1314,14 @@ export class World {
         // death "jackpot": everything blasts out of the body in every direction, far enough to start a scramble
         const a = rand(0, TAU), sp = (rand(180, 520) + R * 2.8) * speedK * rand(0.7, 1.15), r0 = rand(0, R * 0.8);
         o.x = clamp(x + Math.cos(a) * r0, Z.x0 + 10, Z.x1 - 10); o.y = clamp(y + Math.sin(a) * r0, Z.y0 + 10, Z.y1 - 10);
-        o.vx = Math.cos(a) * sp; o.vy = Math.sin(a) * sp; o.from = opts.from || null;
+        o.vx = Math.cos(a) * sp; o.vy = Math.sin(a) * sp; o.from = opts.from ? opts.from.uid : 0;
         this.addItem(o); return;
       }
       if (opts.along) { const L = opts.along, k = rand(-0.5, 0.5) * L.len; px = L.x + Math.cos(L.a) * k + rand(-R, R) * 0.5; py = L.y + Math.sin(L.a) * k + rand(-R, R) * 0.5; }
       const a = opts.dir === undefined ? rand(0, TAU) : opts.dir + rand(-1, 1) * (opts.cone || 0.9);
       const sp = (rand(120, 340) + R * 2.2) * speedK * (big > 1 ? rand(0.6, Math.sqrt(big) * 1.25) : 1);
       o.x = clamp(px, Z.x0 + 10, Z.x1 - 10); o.y = clamp(py, Z.y0 + 10, Z.y1 - 10); o.vx = Math.cos(a) * sp; o.vy = Math.sin(a) * sp;
-      o.from = opts.from || null;
+      o.from = opts.from ? opts.from.uid : 0;
       this.addItem(o);
     };
     // fewer, bigger pieces (each orb worth ~3 scales, each flesh pellet ~3 pellets) for the same total value:
@@ -1395,7 +1416,7 @@ export class World {
     const owner = t.owner;
     const loss = Math.min(t.value, target.scales);
     target.flash = 0.25;
-    const sp = Math.hypot(t.vx, t.vy) || 1;
+    const sp = hyp(t.vx, t.vy) || 1;
     target.kvx += t.vx / sp * 320; target.kvy += t.vy / sp * 320;
     if (target.scales - t.value <= 0) { this.kill(target, owner, 'torpedoed', { tv: t.value }); return; }
     target.loseScales(t.value);
@@ -1411,7 +1432,7 @@ export class World {
   // without it, centre to centre. The bounce goes into the knock drift (kvx, kvy): see KNOCK_DECAY.
   knock(A, B, base, hx, hy, cap = Infinity, nx, ny) {
     if (nx === undefined) {
-      let dx = B.x - A.x, dy = B.y - A.y, d = Math.hypot(dx, dy);
+      let dx = B.x - A.x, dy = B.y - A.y, d = hyp(dx, dy);
       if (d < 0.001) { dx = Math.cos(A.angle); dy = Math.sin(A.angle); d = 1; }
       nx = dx / d; ny = dy / d;
     }
@@ -1476,7 +1497,7 @@ export class World {
     let best = 0, bnx = 0, bny = 0;
     for (const c of B.hb.circles) {
       const t = clamp(((c.x - a.x) * ex + (c.y - a.y) * ey) / L2, 0, 1);
-      const px = a.x + ex * t, py = a.y + ey * t, dx = c.x - px, dy = c.y - py, d = Math.hypot(dx, dy);
+      const px = a.x + ex * t, py = a.y + ey * t, dx = c.x - px, dy = c.y - py, d = hyp(dx, dy);
       const pen = c.r + 1.5 - d;
       if (pen > best) {
         best = pen;
@@ -1516,7 +1537,7 @@ export class World {
   bodyVsBody(A, B) {
     let best = 0, bnx = 0, bny = 0;
     for (const ca of A.hb.circles) for (const cb of B.hb.circles) {
-      const dx = cb.x - ca.x, dy = cb.y - ca.y, d = Math.hypot(dx, dy), pen = ca.r + cb.r - d;
+      const dx = cb.x - ca.x, dy = cb.y - ca.y, d = hyp(dx, dy), pen = ca.r + cb.r - d;
       if (pen > best) { best = pen; if (d > 0.001) { bnx = dx / d; bny = dy / d; } else { bnx = Math.cos(A.angle + Math.PI / 2); bny = Math.sin(A.angle + Math.PI / 2); } }
     }
     if (best <= 0) return false;
@@ -1604,7 +1625,7 @@ export class World {
   poke(A, B, c, atBelly) {
     const ha = A.hb, m = ha.mid, t = ha.tip, ex = t.x - m.x, ey = t.y - m.y, L2 = ex * ex + ey * ey || 1;
     const u = clamp(((c.x - m.x) * ex + (c.y - m.y) * ey) / L2, 0, 1), px = m.x + ex * u, py = m.y + ey * u;
-    let nx = c.x - px, ny = c.y - py, d = Math.hypot(nx, ny);
+    let nx = c.x - px, ny = c.y - py, d = hyp(nx, ny);
     if (d < 0.5) { const L = Math.sqrt(L2); nx = ex / L; ny = ey / L; } else { nx /= d; ny /= d; }
     // the point's velocity: from last tick's spear (it includes the turn), else the fish's own
     let vx = A.vx + A.kvx, vy = A.vy + A.kvy;
@@ -1675,7 +1696,7 @@ export class World {
       for (const r of this.rocksNear(f.x, f.y, f.R * (SNOUT + 1.5))) {
         const dx = f.x - r.x, dy = f.y - r.y, m = r.hitR + f.R * 0.8;
         if (dx * dx + dy * dy < m * m) {
-          const d = Math.hypot(dx, dy) || 1, nx = dx / d, ny = dy / d;
+          const d = hyp(dx, dy) || 1, nx = dx / d, ny = dy / d;
           f.x = r.x + nx * m; f.y = r.y + ny * m;
           const vn = f.vx * nx + f.vy * ny;
           if (vn < 0) { f.vx -= 1.6 * vn * nx; f.vy -= 1.6 * vn * ny; }
@@ -1684,7 +1705,7 @@ export class World {
         }
         const t = f.hb.tip;
         if (dist2(t.x, t.y, r.x, r.y) < r.hitR * r.hitR) {
-          const d = Math.hypot(f.x - r.x, f.y - r.y) || 1;
+          const d = hyp(f.x - r.x, f.y - r.y) || 1;
           f.vx += (f.x - r.x) / d * 120; f.vy += (f.y - r.y) / d * 120;
         }
       }
@@ -1731,11 +1752,11 @@ export class World {
         const age = it.born === undefined ? 99 : this.time - it.born;
         const dx = m.x - it.x, dy = m.y - it.y, d2 = dx * dx + dy * dy;
         if (d2 < (eatR + it.size) ** 2) {
-          if ((it.kind === 'orb' || it.spill) && (age < 0.55 || (it.from === f && (age < 2 || it.trail)))) continue;
+          if ((it.kind === 'orb' || it.spill) && (age < 0.55 || (it.from === f.uid && (age < 2 || it.trail)))) continue;
           this.killItem(it); it.eatenBy = f.id;
           f.addProgress(it.kind === 'orb' ? it.value * SCALE_PER : it.value);
           if (f.isPlayer) this.tell(f, 'ate', { o: it.kind === 'orb' ? 1 : 0 });
-        } else if (d2 < magR * magR && ((it.kind !== 'orb' && !it.spill) || (age > 0.45 && (it.from !== f || (age > 2 && !it.trail))))) {
+        } else if (d2 < magR * magR && ((it.kind !== 'orb' && !it.spill) || (age > 0.45 && (it.from !== f.uid || (age > 2 && !it.trail))))) {
           const d = Math.sqrt(d2) || 1, pull = (1 - d / magR) * 520 * fdt;
           it.x += dx / d * pull; it.y += dy / d * pull;
           grid.move(it);
@@ -1772,7 +1793,7 @@ export class World {
             this.tell(f, 'hooked', { v: t.value, x: Math.round(t.x), y: Math.round(t.y - t.r - 10) });
             break;
           } else {
-            const dx = t.x - f.x, dy = t.y - f.y, d = Math.hypot(dx, dy) || 1;
+            const dx = t.x - f.x, dy = t.y - f.y, d = hyp(dx, dy) || 1;
             t.vx += dx / d * 140; t.vy += dy / d * 140;
             if (f.isPlayer && !f.towed && f.needTextCD <= 0) {
               this.tell(f, 'need', { v: t.value, x: Math.round(t.x), y: Math.round(t.y - t.r - 12) });
@@ -1832,7 +1853,7 @@ export class World {
     };
     if (pts.length) { paint(COLD_R, 1); paint(HOT_R, 0); }   // warm first, so hot paints over it
     for (const f of this.fish) {
-      if (f.simT === undefined) f.simT = this.time - dt;
+      if (f.simT < 0) f.simT = this.time - dt;
       const gx = Math.min(cols - 1, Math.max(0, Math.floor(f.x / C))), gy = Math.min(rows - 1, Math.max(0, Math.floor(f.y / C)));
       const tier = f.alive ? tg[gx * rows + gy] : 2;
       f._tier = tier;

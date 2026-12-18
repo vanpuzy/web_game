@@ -29,6 +29,8 @@ const CORES = (os.availableParallelism ? os.availableParallelism() : os.cpus().l
 const MAX_ROOMS = +process.env.MAX_ROOMS || CORES;                       // one busy room needs about one core
 const LOG_EVERY = +process.env.LOG_EVERY || 30;
 const ADMIN_TOKEN = process.env.ADMIN_TOKEN || '';
+const MSG_BURST = 400, MSG_RATE = 60, MSG_KICK = 600;                     // flood protection (see ws 'message')
+const HEARTBEAT_MS = 15000;                                               // dead sockets are cut after 15-30 s of silence
 const SLOW_BYTES = 512 * 1024;                                            // a socket with this much unsent data skips snapshots
 // Web ads (Google H5 Games Ads, see public/ads.js). ADSENSE_CLIENT=ca-pub-… turns them on; ADS_TEST=1 asks Google for test
 // ads; ADS_TEST=fake shows a local stand-in "ad" with no Google account (for trying the flow). Unset: no ads anywhere.
@@ -140,7 +142,7 @@ function pushProfile(a, extra) {
 
 /* ---------------- rooms (one worker thread each) ---------------- */
 const rooms = [];
-const clients = new Map();          // cid -> { id, ws, room, acct, slow, bytes, msgs, msgWindow }
+const clients = new Map();          // cid -> { id, ws, room, acct, slow, bytes, tok, dropped, alive, ... }
 const lastDid = new Map();          // cid -> device id for metrics, kept as long as lastAcct
 const lastAcct = new Map();         // cid -> account, kept a little after a socket closes (its final award arrives later)
 let roomSeq = 0, clientSeq = 0;
@@ -223,17 +225,26 @@ wss.on('connection', (ws, req) => {
   if (!room) { ws.close(1013, 'server full'); return; }
   const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim() || (req.socket.encrypted ? 'https' : 'http');
   const origin = /^[\w.:\[\]-]+$/.test(req.headers.host || '') ? `${proto === 'https' ? 'https' : 'http'}://${req.headers.host}` : null;
-  const c = { id: ++clientSeq, ws, room, origin, acct: null, slow: false, bytes: 0, msgs: 0, msgWindow: performance.now() };
+  const c = { id: ++clientSeq, ws, room, origin, acct: null, slow: false, bytes: 0, tok: MSG_BURST, tokT: performance.now(), dropped: 0, dropT: performance.now(), alive: true, kicked: false };
   clients.set(c.id, c); room.clients.add(c.id);
   ws.binaryType = 'arraybuffer';
   // v=2: the client reads JSON + snapshot merged into one binary frame (MSG_SNAP_J); older app builds get two frames
   room.worker.postMessage(['join', c.id, /[?&]v=2(&|$)/.test(String(req.url))]);
   ws.send(JSON.stringify({ t: 'room', code: room.code, want: want || null, ok: !want || !!invited, players: room.clients.size }));
   ws.on('message', (data, isBinary) => {
-    // flood protection: more than 120 messages a second closes the connection
+    // flood protection: a token bucket (MSG_BURST messages at once, refilled at MSG_RATE/s). A weak 4G link that stalls
+    // for a few seconds delivers the queued inputs all at once: those must pass (a fixed 120/s window kicked such players).
+    // Past the bucket, messages are dropped; only sustained flooding (MSG_KICK dropped within 10 s) closes the socket.
+    if (c.kicked) return;
     const now = performance.now();
-    if (now - c.msgWindow > 1000) { c.msgWindow = now; c.msgs = 0; }
-    if (++c.msgs > 120) { ws.close(1008, 'too many messages'); return; }
+    c.alive = true;   // any message proves the client is there (see the heartbeat)
+    c.tok = Math.min(MSG_BURST, c.tok + (now - c.tokT) / 1000 * MSG_RATE); c.tokT = now;
+    if (c.tok < 1) {
+      if (now - c.dropT > 10000) { c.dropT = now; c.dropped = 0; }
+      if (++c.dropped > MSG_KICK && !c.kicked) { c.kicked = true; console.log(`ws c${c.id} closed: flooding`); ws.close(1008, 'too many messages'); }
+      return;
+    }
+    c.tok -= 1;
     if (isBinary) return;
     let m; try { m = JSON.parse(data.toString()); } catch { return; }
     if (!m || typeof m !== 'object' || Array.isArray(m) || typeof m.t !== 'string') return;
@@ -242,7 +253,7 @@ wss.on('connection', (ws, req) => {
     // perf: a client's frame-time readout (every 10 s), logged as one line for diagnosing slow devices; never sent to the room
     if (m.t === 'perf') {
       if (now - (c.perfT || 0) < 8000) return; c.perfT = now;
-      const keys = ['fps', 'avg', 'work', 'q', 'raf', 'cap', 'dpr', 'w', 'h', 'cw', 'ch', 'st', 'net', 'upd', 'bg', 'items', 'misc', 'fish', 'fx', 'ui', 'hud', 'pk', 'pw', 'nf', 'nd', 'np', 'ni', 'touch'];
+      const keys = ['fps', 'avg', 'work', 'q', 'raf', 'cap', 'dpr', 'w', 'h', 'cw', 'ch', 'st', 'net', 'upd', 'bg', 'items', 'misc', 'fish', 'fx', 'ui', 'hud', 'pk', 'pw', 'nf', 'nd', 'np', 'ni', 'touch', 'ping', 'jit', 'itp', 'sg', 'sg100', 'sl', 'und', 'ec', 'em', 'ea'];
       if (!c.ua) c.ua = String(req.headers['user-agent'] || '').replace(/[^\x20-\x7e]/g, '').slice(0, 140);
       console.log(`perf c${c.id} ` + keys.map(k => `${k}=${Math.round((Number(m[k]) || 0) * 10) / 10}`).join(' ') + ` | ${c.ua}`);
       return;
@@ -318,8 +329,22 @@ wss.on('connection', (ws, req) => {
     if (room.clients.delete(c.id) && !room.closing) room.worker.postMessage(['leave', c.id]);
     if (!room.clients.size) room.emptySince = performance.now();
   });
+  ws.on('pong', () => { c.alive = true; });
   ws.on('error', () => {});
 });
+// heartbeat: a socket whose other end vanished without closing (phone lost signal, laptop slept, process killed) stays
+// "open" on our side for up to ~2 h, holding a room slot and up to SLOW_BYTES of unsent snapshots. Every HEARTBEAT_MS each
+// socket gets a WebSocket ping (browsers answer it themselves, even in a background tab); one that sent nothing and
+// answered no ping since the last round is cut off. Caddy only tunnels the frames, so the ping reaches the real client.
+setInterval(() => {
+  let cut = 0;
+  for (const c of clients.values()) {
+    if (!c.alive) { cut++; c.ws.terminate(); continue; }   // fires 'close': the room slot is freed there
+    c.alive = false;
+    try { c.ws.ping(); } catch { }
+  }
+  if (cut) console.log(`heartbeat: closed ${cut} dead socket${cut > 1 ? 's' : ''}`);
+}, HEARTBEAT_MS);
 
 /* ---------------- housekeeping ---------------- */
 let logT = performance.now(), pruneT = performance.now();

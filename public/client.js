@@ -953,6 +953,9 @@ class Game {
     // how late this one came compared with the fastest (jitter): an envelope that rises at once and sinks slowly
     const late = off - this.toff, j = this._jit ?? 0.02;
     this._jit = late > j ? j + (late - j) * 0.5 : j + (late - j) * 0.01;
+    { const N = this._netT || (this._netT = { gap: 0, g100: 0, late: 0, newest: 0 });   // for the 'perf' report: snapshot gaps
+      if (this._snapAt) { const g = (nowS - this._snapAt) * 1000; if (g > N.gap) N.gap = g; if (g > 100) N.g100++; }
+      if (late * 1000 > N.late) N.late = late * 1000; this._snapAt = nowS; if (st > N.newest) N.newest = st; }
     const myId = v.getUint16(o, true); o += 2;
     const camX = v.getFloat32(o, true); o += 4; const camY = v.getFloat32(o, true); o += 4;
     const myScales = v.getUint32(o, true); o += 4; const myProg = v.getFloat32(o, true); o += 4; const myTow = v.getUint8(o); o += 1; const mySta = v.getUint8(o); o += 1;
@@ -1163,6 +1166,8 @@ class Game {
     if (p._predSnap && p._predSnap !== last) {           // a new snapshot: keep the picture continuous, fade the correction
       const o = sim(p._predSnap, p._predSpd);
       e.x += o.x - r.x; e.y += o.y - r.y; e.a += angDiff(r.a, o.a);
+      const E = this._corrT || (this._corrT = { n: 0, sum: 0, max: 0, amax: 0 }), d = Math.hypot(o.x - r.x, o.y - r.y), da = Math.abs(angDiff(r.a, o.a));
+      if (d < 300) { E.n++; E.sum += d; if (d > E.max) E.max = d; if (da > E.amax) E.amax = da; }   // for the 'perf' report
     }
     p._predSnap = last; p._predSpd = vel;
     if (Math.hypot(e.x, e.y) > 300) { e.x = 0; e.y = 0; e.a = 0; }   // respawn / teleport: jump
@@ -1347,6 +1352,7 @@ class Game {
       this.toffS = this.toffS === undefined || Math.abs(d) > 0.25 ? this.toff : this.toffS + clamp(d, -dt * 0.05, dt * 0.05);
     }
     const rt = performance.now() / 1000 - (this.toffS ?? this.toff ?? 0) - this.interp, s = this._s || (this._s = {});
+    if (this._netT && this._netT.newest && rt > this._netT.newest) this._netT.under = (this._netT.under || 0) + 1;   // drawn past the newest snapshot: others stall
     if (this.fish.some(f => f.goneAt && rt >= f.goneAt)) {
       this.fish = this.fish.filter(f => { if (!f.goneAt || rt < f.goneAt) return true; if (this.fishMap.get(f.id) === f) this.fishMap.delete(f.id); return false; });
       if (this.player && !this.fishMap.has(this.player.id)) this.player = null;
@@ -1952,8 +1958,18 @@ class Game {
       this.sendJSON({ t: 'perf', fps: r1(pf.fps), avg: r1(pf.avg), work: r1(pf.work), q: this.quality, raf: r1(this._rafAvg), cap: this.fpsCap ? 1 : 0,
         dpr: r1(window.devicePixelRatio), w: this.w, h: this.h, cw: this.canvas.width, ch: this.canvas.height, st: this.state === 'playing' ? 1 : 0,
         net: r1(P.net), upd: r1(P.upd), bg: r1(P.bg), items: r1(P.items), misc: r1(P.misc), fish: r1(P.fish), fx: r1(P.fx), ui: r1(P.ui), hud: r1(P.hud),
-        pk: r1(K.gap), pw: r1(K.work), nf: this.drawList.length, nd: this._nDetail || 0, np: this.particles.length, ni: this.items.length, touch: this.input.touchMode ? 1 : 0 });
+        pk: r1(K.gap), pw: r1(K.work), nf: this.drawList.length, nd: this._nDetail || 0, np: this.particles.length, ni: this.items.length, touch: this.input.touchMode ? 1 : 0,
+        ...this.netReport() });
     }
+  }
+  // network / prediction numbers for the 'perf' report, reset after each report (10 s windows)
+  netReport() {
+    const N = this._netT || {}, E = this._corrT || { n: 0 }, r1 = v => Math.round((v || 0) * 10) / 10;
+    const o = { ping: Math.round(this.ping || 0), jit: Math.round((this._jit || 0) * 1000), itp: Math.round(this.interp * 1000), sg: Math.round(N.gap || 0),
+      sg100: N.g100 || 0, sl: Math.round(N.late || 0), und: N.under || 0, ec: r1(E.n ? E.sum / E.n : 0), em: r1(E.max), ea: r1((E.amax || 0) * 180 / Math.PI) };
+    if (this._netT) { N.gap = 0; N.g100 = 0; N.late = 0; N.under = 0; }
+    this._corrT = null;
+    return o;
   }
   // keep the picture alive: lost canvases are rebuilt, a broken camera / position is reset
   healthCheck() {
@@ -2392,7 +2408,9 @@ class Game {
     const pf = this.perf;
     if (!(rawMs > 0) || rawMs > 250) return;            // tab hidden / first frame: ignore
     if (this.promo) return;                             // ?promo filming: keep full quality
-    pf.avg += (rawMs - pf.avg) * 0.05;
+    // a lone hitch (loading sprites on join, a GC, a lost frame) counts as one 50 ms frame: before, a single 200 ms frame
+    // lifted the average past 22 ms and dropped a 60 FPS phone to the lowest quality at the start of every game for a minute+
+    pf.avg += (Math.min(rawMs, 50) - pf.avg) * 0.05;
     pf.fps = 1000 / pf.avg;
     pf.check += rawMs / 1000;
     if (pf.check < 1.5) return;
