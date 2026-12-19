@@ -24,6 +24,39 @@ function readView(c, m) {
   c.ox = clamp(n(m.ox, c.ox || 0), -3600, 3600); c.oy = clamp(n(m.oy, c.oy || 0), -2400, 2400);
   c.rd = clamp(n(m.rd, c.rd || 0), 0, RADAR_MAX);
 }
+// Downlink pacing. The client echoes (k) the server time of the newest snapshot it has received; now - k is the round trip
+// plus whatever is queued on the way down (TCP buffers here, in Caddy, in the cell network). On a link slower than our
+// ~8.5 KB/s that queue only grows: ping rose from 1.5 s to 26 s within 2 minutes at 5 KB/s, while bufferedAmount (behind
+// Caddy and megabytes of kernel buffers) never showed it. So: queue = lag - its recent floor (the plain round trip);
+// over PACE_UP s, send only every 2nd, 3rd, 4th snapshot; back down one step once it drained below PACE_DOWN s.
+// While a queue builds, the link is saturated, so the bytes it delivered per second (from the acks: every sent snapshot's
+// time + running byte count is remembered) are its capacity: pick at once the rate that fills PACE_FILL of it (half while
+// draining a queue over PACE_JUMP s). One step faster only after PACE_HOLD s with a drained queue (probing too soon refilled
+// it: ping waves). PACE_MAX 8 = ~4 Hz; the client widens its interpolation to the snapshot spacing it sees.
+const PACE_UP = 0.3, PACE_DOWN = 0.1, PACE_JUMP = 1, PACE_HOLD = 3, PACE_MAX = 8, PACE_FILL = 0.75;
+function readAck(c, m, now) {
+  const k = m.k; if (typeof k !== 'number' || !(k > 0) || k > now + 1) return;
+  const lag = now - k - (c.every - 1) * NET.SNAP_EVERY / NET.TICK_HZ;   // minus the spacing of paced snapshots (k is that stale)
+  // floor: follows a lower lag at once, a higher one only by 5 ms per second (a lasting queue must not become the floor)
+  c.lagMin = c.lagMin < 0 ? lag : Math.min(lag, c.lagMin + Math.max(0, now - c.ackT) * 0.005);
+  c.ackT = now; c.queue = lag - c.lagMin;
+  // delivered bytes: the running count at the newest sent snapshot not newer than k
+  const sl = c.sentLog; let del = -1;
+  while (sl.length >= 4 && sl[2] <= k) sl.splice(0, 2);                   // [t0, bytes0, t1, bytes1, ...]: drop what is acked
+  if (sl.length >= 2 && sl[0] <= k) del = sl[1];
+  if (del >= 0) {
+    if (c.delT <= 0) { c.delT = now; c.delB = del; }
+    else if (now - c.delT >= 0.5) { const r = (del - c.delB) / (now - c.delT); c.cap = c.cap > 0 ? c.cap * 0.6 + r * 0.4 : r; c.delT = now; c.delB = del; }
+  }
+  if (c.queue >= PACE_DOWN) c.okT = now;                                  // last time the queue was not drained
+  if (now - c.paceT < 0.5) return;
+  if (c.queue > PACE_UP && c.every < PACE_MAX) {
+    const fill = c.queue > PACE_JUMP ? PACE_FILL * 0.5 : PACE_FILL;      // a long queue: leave room to drain it
+    const need = c.cap > 0 ? Math.ceil(c.snapB * NET.TICK_HZ / NET.SNAP_EVERY / (fill * c.cap)) : c.every + 1;
+    c.every = clamp(Math.max(c.every + 1, need), 1, PACE_MAX); c.paceT = now;
+  }
+  else if (c.every > 1 && now - c.okT > PACE_HOLD && now - c.paceT > PACE_HOLD) { c.every--; c.paceT = now; }
+}
 const ROOM_ID = workerData.id;
 
 /* ---------------- outbox: everything for the main thread, flushed once per loop ---------------- */
@@ -72,6 +105,7 @@ class Room {
       id: cid, v2: !!v2, fish: null, lastFishId: 0, spectate: null, attract: null, joinedOnce: false, slow: false,
       hw: 1400, hh: 800, camX: undefined, camY: undefined,
       ring: null, mark: 0, parts: [], names: new Map(), tmpFish: [], fishList: [], torps: [], evs: [], adds: [], moves: [], gone: [],
+      every: 1, lagMin: -1, ackT: 0, paceT: 0, okT: 0, queue: 0, evq: [], sentB: 0, sentLog: [], snapB: 0, cap: 0, delT: 0, delB: 0,   // downlink pacing (see readAck)
     };
     this.clients.set(cid, c);
     sendRaw(c, this.welcome);
@@ -161,6 +195,15 @@ class Room {
   // kill feed / leaderboard (parts), new fish names and visible events; several are batched as {t:'b', l:[...]}
   snapshot(c, parts) {
     if (c.slow) return;                 // its socket is backed up: skip this frame, deltas stay consistent
+    if (c.every > 1 && (this.tick / NET.SNAP_EVERY) % c.every !== 0) {   // paced (slow link): skip, keep its events for the next
+      const cx = c.camX ?? WORLD.w / 2, cy = c.camY ?? WORLD.h / 2, ex = clamp(c.hw || 1400, 300, 3600) + 400, ey = clamp(c.hh || 800, 300, 2400) + 400;
+      for (const e of this.world.events) {
+        if (e.to !== undefined) { if (e.to !== c.lastFishId) continue; }
+        else if (!(Math.abs(e.x - cx) < ex && Math.abs(e.y - cy) < ey)) continue;
+        if (c.evq.length < 60) c.evq.push(e._j || (e._j = JSON.stringify(e)));
+      }
+      return;
+    }
     const w = this.world, me = c.fish && c.fish.alive ? c.fish : null;
     const foc = this.focus(c);
     if (foc) { c.camX = foc.x; c.camY = foc.y; }
@@ -233,6 +276,7 @@ class Room {
     }
     // events this client can see (or that are addressed to it); each is stringified once per snapshot (e._j)
     const myId = c.lastFishId, ex = hw + 400, ey = hh + 400, evs = c.evs; evs.length = 0;
+    if (c.evq.length) { for (const j of c.evq) evs.push(j); c.evq.length = 0; }   // held back while paced
     for (const e of w.events) {
       if (e.to !== undefined) { if (e.to !== myId) continue; }
       else if (!(Math.abs(e.x - cx) < ex && Math.abs(e.y - cy) < ey)) continue;
@@ -291,6 +335,8 @@ class Room {
     // + its exact swim velocity: the prediction no longer has to guess it from two snapshots (up to 80% smaller corrections)
     v.setInt16(o, me ? clamp(Math.round(me.vx), -32000, 32000) : 0, true); v.setInt16(o + 2, me ? clamp(Math.round(me.vy), -32000, 32000) : 0, true); o += 4;
     sendBin(c, buf);
+    c.sentB += size; c.snapB = c.snapB ? c.snapB * 0.9 + size * 0.1 : size;   // for pacing (readAck)
+    c.sentLog.push(w.time, c.sentB); if (c.sentLog.length > 400) c.sentLog.splice(0, 2);
   }
   // a parsed JSON message from one client (already size- and rate-limited by the main thread)
   // demo director for filming trailers: only on a server started with DEMO=1 (never in production)
@@ -357,7 +403,7 @@ class Room {
         break;
       }
       case 'in': {
-        c.hw = clamp(num(m.hw, c.hw), 300, 3600); c.hh = clamp(num(m.hh, c.hh), 300, 2400); readView(c, m);
+        c.hw = clamp(num(m.hw, c.hw), 300, 3600); c.hh = clamp(num(m.hh, c.hh), 300, 2400); readView(c, m); readAck(c, m, this.world.time);
         const f = c.fish; if (!f || !f.alive) return;
         f.ctrl.angle = num(m.a, f.ctrl.angle) % TAU;
         f.ctrl.throttle = clamp(num(m.th, 1), 0, 1);
@@ -366,7 +412,7 @@ class Room {
         if (m.f) f.ctrl.fire = true;
         break;
       }
-      case 'view': c.hw = clamp(num(m.hw, c.hw), 300, 3600); c.hh = clamp(num(m.hh, c.hh), 300, 2400); readView(c, m); break;
+      case 'view': c.hw = clamp(num(m.hw, c.hw), 300, 3600); c.hh = clamp(num(m.hh, c.hh), 300, 2400); readView(c, m); readAck(c, m, this.world.time); break;
       case 'ping': send(c, { t: 'pong', c: num(m.c, 0) }); break;
       case 'emote': {       // already checked against the account; at most one every 1.5 s
         const f = c.fish, i = Math.floor(num(m.i, -1));

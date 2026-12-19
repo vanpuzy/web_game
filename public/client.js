@@ -948,10 +948,14 @@ class Game {
     const v = new DataView(buf); let o = base;
     if (v.getUint8(o) !== MSG_SNAP) return; o += 1;
     const st = v.getFloat64(o, true); o += 8;
+    this._lastSt = st;   // echoed to the server (k) in every input: it paces snapshots to what this link can carry
     const nowS = performance.now() / 1000, off = nowS - st;
     if (this.toff === undefined || off < this.toff) this.toff = off; else this.toff += (off - this.toff) * 0.02;   // track the fastest delivery
     // how late this one came compared with the fastest (jitter): an envelope that rises at once and sinks slowly
     const late = off - this.toff, j = this._jit ?? 0.02;
+    // spacing of the snapshots (1/30 s, wider when the server paces a slow link): the interpolation must cover it
+    if (this._stPrev !== undefined && st > this._stPrev) { const g = Math.min(0.5, st - this._stPrev); this._gapS = this._gapS === undefined ? g : this._gapS + (g - this._gapS) * (g > this._gapS ? 0.3 : 0.05); }
+    this._stPrev = st;
     this._jit = late > j ? j + (late - j) * 0.5 : j + (late - j) * 0.01;
     { const N = this._netT || (this._netT = { gap: 0, g100: 0, late: 0, newest: 0 });   // for the 'perf' report: snapshot gaps
       if (this._snapAt) { const g = (nowS - this._snapAt) * 1000; if (g > N.gap) N.gap = g; if (g > 100) N.g100++; }
@@ -1052,16 +1056,18 @@ class Game {
     const hw = Math.round(this.w / 2 / this.cam.zoom + 120), hh = Math.round(this.h / 2 / this.cam.zoom + 120);
     const ox = Math.round(this.cam.lx || 0), oy = Math.round(this.cam.ly || 0), rd = this.input.touchMode ? RADAR_MARGIN : 0;
     if (this.state !== 'playing' || !this.player) {
-      if (now - this.lastSend > 500) { this.lastSend = now; this.sendJSON({ t: 'view', hw, hh, ox, oy, rd }); }
+      if (now - this.lastSend > 500) { this.lastSend = now; this.sendJSON({ t: 'view', hw, hh, ox, oy, rd, k: +(this._lastSt || 0).toFixed(3) }); }
       return;
     }
     const c = this.ctrl, ls = this._sent || (this._sent = { a: 9, th: -1, d: -1, aim: 9 });
     const changed = Math.abs(angDiff(ls.a, c.angle)) > 0.004 || Math.abs(ls.th - c.throttle) > 0.02 || ls.d !== (c.dash ? 1 : 0) || Math.abs(angDiff(ls.aim, c.aim)) > 0.01;
     // at most ~33 inputs/s (was every 15 ms, ~60-66/s: twice what the server needs with 30 Hz snapshots; every input is
     // a socket read on the main thread plus a message to the room). The newest input is always the one applied.
-    if (!force && (now - this.lastSend < (OLDNET ? 15 : 30) || (!changed && now - this.lastSend < 100))) return;
+    // a slow link (high ping): fewer, so the inputs don't queue on a weak 4G uplink either (the newest one wins anyway)
+    const gap = OLDNET ? 15 : this.ping > 300 ? 66 : this.ping > 150 ? 45 : 30;
+    if (!force && (now - this.lastSend < gap || (!changed && now - this.lastSend < 100))) return;
     this.lastSend = now; ls.a = c.angle; ls.th = +c.throttle.toFixed(2); ls.d = c.dash ? 1 : 0; ls.aim = c.aim;
-    this.sendJSON({ t: 'in', a: +c.angle.toFixed(3), th: +c.throttle.toFixed(2), d: c.dash ? 1 : 0, f: c.fire ? 1 : 0, aim: +c.aim.toFixed(3), hw, hh, ox, oy, rd });
+    this.sendJSON({ t: 'in', a: +c.angle.toFixed(3), th: +c.throttle.toFixed(2), d: c.dash ? 1 : 0, f: c.fire ? 1 : 0, aim: +c.aim.toFixed(3), hw, hh, ox, oy, rd, k: +(this._lastSt || 0).toFixed(3) });
     c.fire = false;
   }
   // one-hand mode: fire the towed torpedo by itself once a fish is in range ahead (within ~35 deg of the heading),
@@ -1341,7 +1347,8 @@ class Game {
   updateEntities(dt) {
     this._dt = dt;
     { // adaptive interpolation delay, changed slowly (a few % of real time) so nothing visibly speeds up or slows down
-      const want = clamp(1 / 30 + (this._jit ?? 0.02) + 0.012, INTERP_MIN, INTERP_MAX), cur = this.interp;
+      const gap = Math.max(1 / 30, this._gapS || 0);
+      const want = clamp(gap + (this._jit ?? 0.02) + 0.012, INTERP_MIN, Math.max(INTERP_MAX, gap + 0.08)), cur = this.interp;
       this.interp = want > cur ? Math.min(want, cur + dt * 0.05) : Math.max(want, cur - dt * 0.02);
     }
     // toff follows the fastest snapshot at once (a fast one snaps it down by up to the jitter, 10-40 ms on Wi-Fi / 4G).
