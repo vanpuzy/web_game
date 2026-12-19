@@ -20,6 +20,7 @@ import * as accounts from './accounts.js';
 import * as metrics from './metrics.js';
 import * as social from './social.js';
 import * as payments from './payments.js';
+import * as geo from './geo.js';
 
 const PORT = +process.env.PORT || 3000;
 const DEV_STARS = +process.env.DEV_STARS || 0;      // testing only: every account gets topped up to this many ★
@@ -50,6 +51,11 @@ const server = http.createServer((req, res) => {
   if (url.pathname === '/health') {
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ ok: true, cores: CORES, rooms: rooms.map(r => ({ id: r.id, clients: r.clients.size, players: r.stats.players || 0, fish: r.stats.fish || 0, sim: r.stats.sim, send: r.stats.send })) }));
+    return;
+  }
+  if (url.pathname === '/api/geo') {     // picks the guide language: Vietnamese for players in Viet Nam (see geo.js)
+    res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store', 'access-control-allow-origin': '*' });
+    res.end(JSON.stringify({ vn: geo.isVN(geo.clientIp(req)) }));
     return;
   }
   if (url.pathname === '/favicon.ico') { res.writeHead(204); res.end(); return; }

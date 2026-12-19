@@ -5,12 +5,34 @@ import { drawHat, hatPlace, spearLook, nameColor, trailParticle, killBurst, draw
 import { Store } from './store.js';
 import { Ads } from './ads.js';
 const { EMOTES, TAUNTS, COS,
-  ITEM_ID, TAU, rand, randi, clamp, lerp, pick, angDiff, dist2, segPointDist2, segSegDist2, WORLD, AREA_K, SCALE_PER, NIBBLE_PCT, SPECIES_PRICE, SPECIES_TIER, FREE_SPECIES, BOOST_FLOOR, BOOST_MULT, boostBurn, boostSizeK, swimSizeK, scaleCost, PLANKTON_TARGET, RICH_CHANCE, FOOD_MULT, DROP_PIECES, QUALITY, TORPEDO_TARGET, MAX_FISH, GENIUS_BOT_CHANCE, DUMB_BOT_CHANCE, BOT_COUNT, TORPEDO_SPEED, TORPEDO_RANGE, TORPEDO_LIFE, TORPEDO_VALUES, PLANKTON_HUES, STYLES, TAILS, PALETTES, SNOUT, levelOf, levelMin, levelHue, BASE_SPEED, fishTurn, fishKB, compact, SKIN_HUES, BOT_NAMES, SpatialHash, Plankton, ScaleOrb, Rock, Torpedo, BODY_CIRCLES, makeHB, computeHB, fishRadius, torpedoRadius, Fish, BotController, World, NET, MSG_SNAP, MSG_SNAP_J, FISH_BYTES, TORP_BYTES, ADD_BYTES, MOVE_BYTES, GONE_BYTES, SNAP_HEADER, qAng16, dqAng16, qAng8, dqAng8, qHue, dqHue, qPos, sanitizeName,
+  ITEM_ID, TAU, rand, randi, clamp, lerp, pick, angDiff, dist2, segPointDist2, segSegDist2, WORLD, AREA_K, SCALE_PER, NIBBLE_PCT, SPECIES_PRICE, SPECIES_TIER, FREE_SPECIES, BOOST_FLOOR, BOOST_MULT, boostBurn, boostScaleRate, boostSizeK, swimSizeK, scaleCost, PLANKTON_TARGET, RICH_CHANCE, FOOD_MULT, DROP_PIECES, QUALITY, TORPEDO_TARGET, MAX_FISH, GENIUS_BOT_CHANCE, DUMB_BOT_CHANCE, BOT_COUNT, TORPEDO_SPEED, TORPEDO_RANGE, TORPEDO_LIFE, TORPEDO_VALUES, PLANKTON_HUES, STYLES, TAILS, PALETTES, SNOUT, levelOf, levelMin, levelHue, BASE_SPEED, fishTurn, fishKB, compact, SKIN_HUES, BOT_NAMES, SpatialHash, Plankton, ScaleOrb, Rock, Torpedo, BODY_CIRCLES, makeHB, computeHB, fishRadius, torpedoRadius, Fish, BotController, World, NET, MSG_SNAP, MSG_SNAP_J, FISH_BYTES, TORP_BYTES, ADD_BYTES, MOVE_BYTES, GONE_BYTES, SNAP_HEADER, qAng16, dqAng16, qAng8, dqAng8, qHue, dqHue, qPos, sanitizeName,
 } = SH;
 // The game server. The website is served by the server itself (same origin); the iOS / Android app
 // loads these files from inside the app, so mobile/www/config.js sets window.SPEARFISH_SERVER to the server's address.
 const APP_SERVER = String(window.SPEARFISH_SERVER || '').replace(/\/+$/, '');
 const SERVER_ORIGIN = APP_SERVER || location.origin;
+// Guide texts in English or Vietnamese (players in Viet Nam by IP, see server/geo.js; the menu has a switch too).
+// The new-player tutorial itself runs inside the first game (tutSteps), on the website only.
+const GUIDE = {
+  en: {
+    other: 'Tiếng Việt', howto: '❓ How to play',
+    howtoBody: `🐟 Eat <b>plankton</b> to grow. ~5 plankton = <b>+1 Scale</b> (more as you grow). Gold plankton swirl in the whirlpool.<br>
+      🗡️ Spear the <b>glowing belly</b> of other fish. Bigger fish: you steal your scales' worth. Smaller fish: they're done.<br>
+      ⭐ Every life earns <b>stars</b> (size, kills, time survived). Spend them on new fish, styles, VIP and the season pass.<br>
+      😀 Keys <b>1–9</b> send emotes. Chain kills for <b>Double kill, Rampage, Boss slayer</b>: your best moments are clipped automatically.<br>
+      🚀 Swim over a <b>torpedo</b> with value ≤ your scales to tow it. <b>Right-click / Space</b> fires it.<br>
+      💨 <b>Hold left mouse / Shift</b> to boost: it burns your own scales, so eat first. Keep your own belly away from spears.`,
+  },
+  vi: {
+    other: 'English', howto: '❓ Hướng dẫn chơi',
+    howtoBody: `🐟 Ăn <b>phù du</b> để lớn. ~5 hạt = <b>+1 Vảy</b> (càng lớn càng cần nhiều). Phù du vàng xoay quanh vùng xoáy nước.<br>
+      🗡️ Đâm vào <b>bụng phát sáng</b> của cá khác. Cá to hơn: bạn cướp được số vảy bằng số vảy của mình. Cá nhỏ hơn: hạ gục luôn.<br>
+      ⭐ Mỗi lượt chơi đều nhận <b>sao</b> (theo kích thước, số cá hạ, thời gian sống). Dùng sao mua cá mới, kiểu dáng, VIP và vé mùa.<br>
+      😀 Phím <b>1–9</b> gửi biểu cảm. Hạ liên tiếp để có <b>Double kill, Rampage, Boss slayer</b>: khoảnh khắc đẹp nhất được tự động quay lại.<br>
+      🚀 Bơi qua <b>ngư lôi</b> có giá trị ≤ số vảy của bạn để kéo theo. <b>Chuột phải / Space</b> để bắn.<br>
+      💨 <b>Giữ chuột trái / Shift</b> để lao nhanh: tốn vảy của chính bạn, nên ăn trước đã. Giữ bụng mình tránh xa mũi giáo.`,
+  },
+};
 // already full screen: the native app, a home-screen install, or the Fullscreen API
 const isStandalone = () => !!APP_SERVER || !!navigator.standalone || matchMedia('(display-mode: fullscreen), (display-mode: standalone)').matches;
 // anonymous id for this browser / app install, made once: lets the server count returning players (D1 / D7 retention)
@@ -771,9 +793,11 @@ function swimWave(f, x) {   // the swim-wave part alone; reaches past the body s
 }
 const bendY = (f, x) => { const u = clamp((SPINE_PIVOT * f.R - x) / (SPINE_LEN * f.R), 0, 1.15); return f.R * u * u * (f.bend || 0); };
 function spineY(f, x) { return bendY(f, x) + swimWave(f, x); }
-// touch camera: zoom-out per unit of radius (PC 0.012), look-ahead share of the way to the screen edge,
+// camera zoom-out per unit of radius: PC ZOOM_GROW, touch TOUCH_ZOOM_GROW. Since 2026-12-19 it zooms out less (was 0.012 / 0.019):
+// a 700-scale fish zoomed out to 0.28 and swam across the screen at a third of a fresh fish's speed (it felt slower and
+// slower the longer you played); now 0.40 on a PC (0.30 on touch). Touch camera: look-ahead share of the way to the screen edge,
 // and how far past the screen (world px) the server sends fish so off-screen threats can be shown as edge arrows
-const TOUCH_ZOOM_GROW = 0.019, LOOK_AHEAD = 0.4, RADAR_MARGIN = 250;
+const ZOOM_GROW = 0.0068, TOUCH_ZOOM_GROW = 0.0108, LOOK_AHEAD = 0.4, RADAR_MARGIN = 250;
 const OWN_FIN_TOP = new Set([1, 6, 10, 12, 18, 19, 20]), OWN_FIN_BOTTOM = new Set([6, 12, 19, 20]);
 const escHTML = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
@@ -786,8 +810,7 @@ class Game {
     // opaque: every frame paints the whole background, so the browser needn't blend the canvas with the page behind it
     this.ctx = this.canvas.getContext('2d', { alpha: false });
     // the browser can drop the GPU canvas (driver reset, alt-tab, low video memory): rebuild the sprites when it comes back
-    this.canvas.addEventListener('contextlost', e => { e.preventDefault && e.preventDefault(); this.lastErr = 'canvas lost'; });
-    this.canvas.addEventListener('contextrestored', () => this.rebuildSprites('restored'));
+    this.bindCanvas();
     const coarse = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
     this.quality = coarse ? 1 : 0; this.qual = QUALITY[this.quality];
     this.perf = { avg: 16.7, check: 0, good: 0, fails: QUALITY.map(() => 0), fps: 60, showFps: !/[?&](nofps|promo)\b/.test(location.search) };
@@ -805,6 +828,7 @@ class Game {
     this.lb = { top: [], n: 0, h: 0, me: 0, mm: { f: [], t: [] } };
     this.zoneS = this.zoneT = WORLD.w; this.frenzy = null; this.tip = null; this.tipGap = 1; this.aliveT = 0;
     try { this.tipsSeen = new Set(JSON.parse(localStorage.getItem('spearfish_tips') || '[]')); } catch (e) { this.tipsSeen = new Set(); }
+    try { this.vn = localStorage.getItem('spearfish_lang') === 'vi'; } catch (e) { this.vn = false; }   // refreshed from the server's IP check in initLang()
     this.deathTimer = -1; this.death = null;
     this.selectedHue = SKIN_HUES[0];
     this.aimAngle = 0; this.lastSend = 0; this.ping = 0; this.toff = undefined; this.roomId = 0; this.interp = INTERP;
@@ -876,6 +900,7 @@ class Game {
         break;
       case 'joined':
         this.myId = m.id; this.state = 'playing'; this.deathTimer = -1; this.death = null; this.aliveT = 0; this.tip = null; this.tipGap = 1;
+        this.startTut(); if (this.tut) Object.assign(this.tut, { t: 0, ok: 0, s0: -1 });   // a death mid-tutorial: carry on at the same step
         this.input.firePressed = false;
         this.resetClips(); this.lastRid = null; this.myKills = 0; this.lastKillT = 0; this.updateShareUI();
         if (this.rec && this.recOn) this.rec.start(this.canvas, this.recFmt);
@@ -1185,6 +1210,8 @@ class Game {
     // a fast swing can carry the spear right across a small fish between two frames: then stay where we were last frame
     // (the spear rests against the fish until the server pushes it aside)
     const sp = this._solidPrev;
+    // push budget, as on the server (World.separate): per frame, at most PUSH_MAX px/s beyond how fast the fish really close in
+    this._pushLeft = (SH.PUSH_MAX + (p.lastSpeed || 0) + this.nearSpeed(p)) * dt;
     if (sp && Math.abs(sp.x - p.x) + Math.abs(sp.y - p.y) < 150 && this.sweptThrough(p)) {   // (not across a respawn / teleport)
       const da = angDiff(p.angle, sp.a), dx = sp.x - p.x, dy = sp.y - p.y;
       e.a += da; e.x += dx; e.y += dy; p.angle += da; p.x += dx; p.y += dy;
@@ -1225,6 +1252,7 @@ class Game {
     const pex = P.tx - P.bx, pey = P.ty - P.by, pL2 = pex * pex + pey * pey || 1, pL = Math.sqrt(pL2);
     for (const f of this.drawList) {
       if (f === p || !f.alive || !f._sc || f._scN !== P.n) continue;
+      if (f.R < p.R * 0.6) continue;   // a much smaller fish: the server's push budget lets a swinging spear slide over it, don't stall the turn
       const reach = (p.R + f.R) * SNOUT + 40;
       if (Math.abs(f.x - p.x) > reach || Math.abs(f.y - p.y) > reach) continue;
       if (this.mayEnterBelly(S, f)) continue;
@@ -1281,7 +1309,7 @@ class Game {
     const H = this._swH;
     if (H && this.time - H.t < 0.3 && bx * H.x + by * H.y < 0) return null;
     this._swH = { x: bx, y: by, t: this.time };
-    const m = Math.hypot(bx, by), cap = Math.max(p.R * 2, 60);
+    const m = Math.hypot(bx, by), cap = Math.min(Math.max(p.R * 2, 60), this.usePush(m));
     if (m > cap) { bx *= cap / m; by *= cap / m; }
     p.x += bx; p.y += by; p.px = p.x; p.py = p.y;
     return { x: bx, y: by };
@@ -1297,6 +1325,23 @@ class Game {
   }
   // push your (predicted) fish out of the other fish on screen: your spear vs their bodies, your body vs their bodies and
   // spears. Only your fish moves (the others are drawn where the server had them). A spear going into a belly may enter.
+  // the fastest other fish near p (px/s), for the push budget
+  nearSpeed(p) {
+    let v = 0;
+    for (const f of this.drawList) {
+      if (f === p || !f.alive) continue;
+      const reach = (p.R + f.R) * SNOUT + 40;
+      if (Math.abs(f.x - p.x) > reach || Math.abs(f.y - p.y) > reach) continue;
+      if (f.lastSpeed > v) v = f.lastSpeed;
+    }
+    return v;
+  }
+  // take up to `want` px from this frame's push budget; returns how much may be used
+  usePush(want) {
+    const left = this._pushLeft ?? Infinity, use = Math.min(want, Math.max(0, left));
+    this._pushLeft = left - use;
+    return use;
+  }
   solidSelf(p) {
     const R = p.R, c = Math.cos(p.angle), sn = Math.sin(p.angle), sk = SH.snoutK(R);
     const bx = p.x + c * R * 1.1, by = p.y + sn * R * 1.1, tx = p.x + c * R * sk, ty = p.y + sn * R * sk;
@@ -1337,7 +1382,7 @@ class Game {
       }
     }
     if (!px && !py) return null;
-    const m = Math.hypot(px, py), cap = Math.max(R, 40);       // never jump further than about one body radius per frame
+    const m = Math.hypot(px, py), cap = Math.min(Math.max(R, 40), this.usePush(m));   // about one body radius per frame at most, within the push budget
     if (m > cap) { px *= cap / m; py *= cap / m; }
     p.x += px; p.y += py; p.px = p.x; p.py = p.y;
     return { x: px, y: py };
@@ -1585,7 +1630,7 @@ class Game {
       case 'hook': this.emit(e.x, e.y, 0, 0, 0.5, e.r, 180, 100, 70, 'ring', 0, 120); break;
       case 'hooked':
         this.text(e.x, e.y, `Torpedo ${e.v} hooked!`, '#7fe7ff', 17, 1.2); this.sfx('hook');
-        if (this.input.touchMode && !this.input.oneHand && !this.aimHintShown && p) { this.aimHintShown = true; this.text(p.x, p.y + p.R * 2.4, 'Tap FIRE to shoot · drag it to aim', '#ffd9a8', 15, 2.6); }
+        if (this.input.touchMode && !this.input.oneHand && !this.aimHintShown && p) { this.aimHintShown = true; this.text(p.x, p.y + p.R * 2.4, this.tr('Tap FIRE to shoot · drag it to aim', 'Chạm FIRE để bắn · kéo nút để ngắm'), '#ffd9a8', 15, 2.6); }
         break;
       case 'need': this.text(e.x, e.y, `Need ${e.v} Scales`, '#ff9d7a', 16, 1.1); this.sfx('deny'); break;
       case 'gain': this.playerGain(e.n); break;
@@ -1979,9 +2024,31 @@ class Game {
     return o;
   }
   // keep the picture alive: lost canvases are rebuilt, a broken camera / position is reset
+  bindCanvas() {
+    this.canvas.addEventListener('contextlost', e => { e.preventDefault && e.preventDefault(); this.lastErr = 'canvas lost'; });
+    this.canvas.addEventListener('contextrestored', () => this.rebuildSprites('restored'));
+  }
+  // The main canvas stays lost: after a GPU / audio device reset (sleep, driver hiccup) Chrome sometimes never restores it,
+  // and every draw call does nothing: a blank screen while the game and its sounds go on (seen 2026-12-19, hundreds of
+  // "sprites rebuilt: lost" in the console). Swap in a fresh <canvas>: it gets a new context. (Input listens on window.)
+  replaceCanvas() {
+    const old = this.canvas, c = document.createElement('canvas');
+    c.id = old.id; c.className = old.className; c.style.cssText = old.style.cssText;
+    old.replaceWith(c);
+    this.canvas = c; this.ctx = c.getContext('2d', { alpha: false });
+    this.bindCanvas(); this.resize();
+    if (this.rec && this.rec.on && this.recOn) try { this.rec.start(this.canvas, this.recFmt); } catch (e) { /* ignore */ }   // the clip recorder filmed the old one
+    this.rebuildSprites('canvas replaced');
+  }
   healthCheck() {
-    const ctx = this.ctx;
-    if ((ctx.isContextLost && ctx.isContextLost()) || spritesLost()) { this.rebuildSprites('lost'); return; }
+    const ctx = this.ctx, now = performance.now();
+    if (ctx.isContextLost && ctx.isContextLost()) {   // give the browser 2 s to restore it by itself, then replace it
+      if (!this._lostT) this._lostT = now;
+      else if (now - this._lostT > 2000) { this._lostT = 0; this.replaceCanvas(); }
+      return;
+    }
+    this._lostT = 0;
+    if (spritesLost()) { this.rebuildSprites('lost'); return; }
     const c = this.cam, p = this.player;
     if (p && ![p.x, p.y, p.angle, p.R].every(Number.isFinite)) {
       const z = p.buf && p.buf[p.buf.length - 1];
@@ -1993,10 +2060,10 @@ class Game {
   }
   rebuildSprites(why) {
     purgeSprites(); this.dotPat = null;
-    for (const f of this.fish) f._body = null;
+    for (const f of this.fish) { f._body = null; f._lbl = null; }   // body and name-tag bitmaps may be gone too
     for (const r of this.rocks) r.sprite = this.rockSprite(r);
     this.lastErr = 'canvas restored (' + why + ')'; this.rebuilds = (this.rebuilds || 0) + 1;
-    console.warn('sprites rebuilt:', why);
+    if (this.rebuilds <= 5) console.warn('sprites rebuilt:', why);
   }
   // profiler for the F readout: ms per part of the frame (smoothed), so a slow device shows where its time goes
   pm(k) {
@@ -2046,7 +2113,7 @@ class Game {
     const touch = this.input.touchMode;
     if (p) {
       // touch: same close-up for a fresh fish, but zoom out faster as it grows, so a mid-size fish sees about as much as on a PC
-      tx = p.x; ty = p.y; zt = base / (1 + (p.R - 12) * (touch ? TOUCH_ZOOM_GROW : 0.012)) * (1 - 0.07 * p.boostGlow);
+      tx = p.x; ty = p.y; zt = base / (1 + (p.R - 12) * (touch ? TOUCH_ZOOM_GROW : ZOOM_GROW)) * (1 - 0.07 * p.boostGlow);
       // touch: look-ahead, the camera slides toward where the fish is heading (more sea in front, less behind)
       let lx = 0, ly = 0;
       if (touch && p.alive) {
@@ -2286,6 +2353,12 @@ class Game {
       this.ads.beforeLife(!!(this.prof && this.prof.noAds), () => this.start());
     };
     document.getElementById('playBtn').onclick = play;
+    document.getElementById('langBtn').onclick = () => {
+      this.sfx('click'); this.vn = !this.vn;
+      try { localStorage.setItem('spearfish_lang', this.vn ? 'vi' : 'en'); localStorage.setItem('spearfish_lang_set', '1'); } catch (e) { /* ignore */ }
+      this.applyLang();
+    };
+    this.initLang();
     document.getElementById('adDoubleBtn').onclick = () => { this.sfx('click'); this.adReady(false); this.ads.watchReward(); };
     document.getElementById('dailyBtn').onclick = () => { this.sfx('click'); this.openDaily(true); };
     document.getElementById('dailyX').onclick = () => this.openDaily(false);
@@ -2829,22 +2902,158 @@ class Game {
       this.showBanner('FOOD RAIN!', 'Gold food is falling · go grab it', 45, true); this.sfx('streak2');
     }
   }
+  tr(en, vi) { return this.vn ? vi : en; }
+  // guide language: Vietnamese for players in Viet Nam (server checks the IP), English elsewhere.
+  // A choice made with the menu's language button wins over the IP check.
+  initLang() {
+    this.applyLang();
+    let manual = false; try { manual = localStorage.getItem('spearfish_lang_set') === '1'; } catch (e) { /* ignore */ }
+    if (manual) return;
+    fetch(SERVER_ORIGIN + '/api/geo', { cache: 'no-store' }).then(r => r.json()).then(d => {
+      this.vn = !!d.vn; try { localStorage.setItem('spearfish_lang', this.vn ? 'vi' : 'en'); } catch (e) { /* ignore */ }
+      this.applyLang();
+    }).catch(() => { /* offline / old server: keep the last language */ });
+  }
+  applyLang() {
+    const G = GUIDE[this.vn ? 'vi' : 'en'];
+    document.documentElement.lang = this.vn ? 'vi' : 'en';
+    document.getElementById('howtoSum').textContent = G.howto;
+    document.getElementById('howtoBody').innerHTML = G.howtoBody;
+    document.getElementById('langBtn').textContent = '🌐 ' + G.other;
+  }
+  // shown once: remembered in localStorage + a cookie (some in-app browsers drop one of them) + this page's memory,
+  // and never for a player whose account already has games on it
+  guideSeen() {
+    if (this.guided || (this.profile && this.profile.games > 0)) return true;
+    try { if (localStorage.getItem('spearfish_guided') === '1') return true; } catch (e) { /* ignore */ }
+    return /(?:^|;\s*)spearfish_guided=1/.test(document.cookie);
+  }
+  markGuideSeen() {
+    this.guided = true;
+    try { localStorage.setItem('spearfish_guided', '1'); } catch (e) { /* ignore */ }
+    try { document.cookie = 'spearfish_guided=1; max-age=63072000; path=/; SameSite=Lax'; } catch (e) { /* ignore */ }
+  }
+  /* ---------- new-player tutorial, inside the first game (website only; the app keeps the short tips below) ----------
+     one step at a time: the hint stays up until the player has done it (or a time limit passes), then a ✓ and the next.
+     Shown once: marked as seen when it starts, and it carries on over a death within the same visit. */
+  tutSteps() {
+    const touch = this.input.touchMode, one = this.input.oneHand, T = (en, vi) => this.tr(en, vi);
+    return [
+      { k: 'move', max: 8, hl: touch && !one ? 'move' : null,
+        text: !touch ? T('Move the mouse: your fish swims toward it', 'Di chuột: cá sẽ bơi theo con trỏ')
+          : one ? T('Put your thumb anywhere and drag to swim', 'Đặt ngón tay bất kỳ đâu rồi kéo để bơi')
+          : T('Drag the stick with your left thumb to swim', 'Kéo cần điều khiển bằng ngón cái trái để bơi') },
+      { k: 'eat', max: 25, text: T('Eat the glowing food to grow · follow the arrow', 'Ăn thức ăn phát sáng để lớn · bơi theo mũi tên') },
+      { k: 'boost', max: 15, hl: touch && !one ? 'boost' : null, sub: T('it burns a little of your size', 'tốn một ít kích thước của bạn'),
+        text: !touch ? T('Hold the left mouse button to sprint', 'Giữ chuột trái để lao nhanh')
+          : one ? T('Drag past the ring to sprint', 'Kéo ra ngoài vòng tròn để lao nhanh')
+          : T('Hold BOOST with your right thumb to sprint', 'Giữ nút BOOST bằng ngón cái phải để lao nhanh') },
+      { k: 'belly', max: 7, text: T('Stab the BLINKING BELLY of other fish with your spear!', 'Dùng giáo đâm vào BỤNG ĐANG NHẤP NHÁY của cá khác!') },
+      { k: 'size', max: 6, text: T('Red names are bigger: keep your belly away · green names are prey', 'Tên đỏ là cá to hơn: giữ bụng tránh xa · tên xanh lá là con mồi') },
+    ];
+  }
+  startTut() {
+    if (APP_SERVER || this.tut || this.guideSeen()) return;
+    this.markGuideSeen();
+    this.tut = { i: 0, t: 0, ok: 0, s0: -1 };
+  }
+  updateTut(dt) {
+    const tu = this.tut, p = this.player; if (!p || !p.alive) return;
+    const steps = this.tutSteps();
+    if (tu.ok > 0) {   // the ✓ moment between two steps
+      if ((tu.ok -= dt) <= 0) { tu.i++; tu.t = 0; tu.s0 = -1; if (tu.i >= steps.length) this.endTut(); }
+      return;
+    }
+    const st = steps[tu.i];
+    if (tu.s0 < 0) Object.assign(tu, { s0: p.scales, x: p.x, y: p.y, dash: 0, food: null, foodT: 0, belly: false });
+    tu.t += dt;
+    let done = false;
+    if (st.k === 'move') done = Math.hypot(p.x - tu.x, p.y - tu.y) > 450;
+    else if (st.k === 'eat') {
+      done = p.scales > tu.s0;
+      if ((tu.foodT -= dt) <= 0) {   // the arrow points at the nearest food, picked 4 times a second
+        tu.foodT = 0.25; let bd = Infinity; tu.food = null;
+        for (const it of this.items) { if (it.kind !== 'plankton') continue; const d = dist2(it.x, it.y, p.x, p.y); if (d < bd) { bd = d; tu.food = it; } }
+      }
+    } else if (st.k === 'boost') { if (p.dashing) tu.dash += dt; done = tu.dash > 0.6; }
+    else if (st.k === 'belly') {
+      if (!tu.belly) {   // waits (up to 20 s) for another fish on screen, then makes its belly blink
+        const f = this.findBellyTarget();
+        if (f) { this.bellyGuide = { id: f.id, t: 4 }; tu.belly = true; tu.t = 0; }
+        else if (tu.t < 20) return; else tu.belly = true;
+      }
+    }
+    if (done) { this.sfx('click'); this.text(p.x, p.y - p.R * 2.2, '✓', '#5dff9a', 26, 0.9); tu.ok = 0.7; }
+    else if (tu.t > st.max) tu.ok = 0.01;
+  }
+  endTut() {
+    this.tut = null;
+    for (const k of ['eat', 'boost', 'belly', 'size']) this.tipsSeen.add(k);   // the short tips below don't repeat these
+    try { localStorage.setItem('spearfish_tips', JSON.stringify([...this.tipsSeen])); } catch (e) { /* ignore */ }
+    this.showBanner(this.tr("YOU'RE READY!", 'SẴN SÀNG RỒI!'), this.tr('Grow big and spear the biggest fish', 'Lớn thật nhanh và hạ những con cá lớn nhất'), 140, true);
+    this.tipGap = 4;
+  }
+  drawTut(ctx) {
+    const tu = this.tut, p = this.player; if (!tu || !p || this.state !== 'playing') return;
+    const steps = this.tutSteps(), st = steps[Math.min(tu.i, steps.length - 1)];
+    if (st.k === 'belly' && !tu.belly) return;
+    const W = this.w, H = this.h, ok = tu.ok > 0, a = clamp(tu.t / 0.3, 0, 1), y = this.input.touchMode ? H * 0.3 : 78;
+    ctx.save(); ctx.globalAlpha = ok ? 1 : a; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    // the hint: "2/5" + text, a smaller second line, and a dot per step
+    const head = ok ? '✓ ' + st.text : `${tu.i + 1}/${steps.length} · ${st.text}`;
+    let fs = Math.min(19, W / 24); ctx.font = `800 ${fs}px "Segoe UI",sans-serif`;
+    const tw = ctx.measureText(head).width;
+    if (tw + 40 > W * 0.96) { fs = Math.max(10, fs * (W * 0.96 - 40) / tw); ctx.font = `800 ${fs}px "Segoe UI",sans-serif`; }
+    const bw = Math.min(W * 0.96, ctx.measureText(head).width + 40), bh = st.sub ? 62 : 48;
+    this.roundRect(ctx, W / 2 - bw / 2, y - 24, bw, bh, 16);
+    ctx.fillStyle = ok ? 'rgba(10,60,35,0.85)' : 'rgba(3,20,38,0.82)'; ctx.fill();
+    ctx.strokeStyle = ok ? 'rgba(93,255,154,0.8)' : `rgba(255,211,92,${0.5 + 0.3 * Math.sin(this.time * 5)})`; ctx.lineWidth = 2; ctx.stroke();
+    ctx.fillStyle = ok ? '#b9ffd2' : '#fff6d8'; ctx.fillText(head, W / 2, y - 6);
+    if (st.sub) { ctx.font = `600 ${Math.min(13, fs * 0.75)}px "Segoe UI",sans-serif`; ctx.fillStyle = '#9fc3d6'; ctx.fillText(st.sub, W / 2, y + 12); }
+    for (let i = 0; i < steps.length; i++) {
+      ctx.beginPath(); ctx.arc(W / 2 + (i - (steps.length - 1) / 2) * 12, y + bh - 31, 3, 0, TAU);
+      ctx.fillStyle = i < tu.i || (i === tu.i && ok) ? '#5dff9a' : i === tu.i ? '#ffd35c' : 'rgba(255,255,255,0.25)'; ctx.fill();
+    }
+    // a pulsing ring on the touch control to use
+    if (st.hl && !ok) {
+      const b = this.input.buttons()[st.hl], k = 1 + 0.12 * Math.sin(this.time * 6);
+      if (b) { ctx.beginPath(); ctx.arc(b.x, b.y, b.r * 1.25 * k, 0, TAU); ctx.strokeStyle = 'rgba(255,211,92,0.9)'; ctx.lineWidth = 4; ctx.stroke(); }
+    }
+    // an arrow from your fish to the nearest food
+    if (st.k === 'eat' && !ok && tu.food) {
+      const [px, py] = this.w2s(p.x, p.y), [fx, fy] = this.w2s(tu.food.x, tu.food.y), d = Math.hypot(fx - px, fy - py);
+      const r0 = p.R * 1.6 * this.cam.zoom + 26;
+      if (d > r0 + 20) {
+        const ang = Math.atan2(fy - py, fx - px), pulse = 1 + 0.15 * Math.sin(this.time * 7);
+        ctx.translate(px + Math.cos(ang) * r0, py + Math.sin(ang) * r0); ctx.rotate(ang); ctx.scale(pulse, pulse);
+        ctx.fillStyle = '#ffd35c'; ctx.strokeStyle = 'rgba(60,30,0,0.8)'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(16, 0); ctx.lineTo(-10, -12); ctx.lineTo(-4, 0); ctx.lineTo(-10, 12); ctx.closePath(); ctx.fill(); ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+  // the nearest other fish on screen, smaller ones first: the "stab here" example
+  findBellyTarget() {
+    const p = this.player, near = 700 * 700 / Math.max(0.3, this.cam.zoom) ** 2;
+    let best = null, bd = near, bigger = false;
+    for (const f of this.fish) {
+      if (f === p || !f.alive || f.goneAt || !this.onScreen(f.x, f.y, -20)) continue;
+      const d = dist2(f.x, f.y, p.x, p.y), big = f.scales > p.scales;
+      if (d < bd || (bigger && !big && d < near)) { if (!best || !big || bigger) { best = f; bd = d; bigger = big; } }   // prefer prey (smaller) fish
+    }
+    return best;
+  }
   // short hints for new players, each shown once per device
   updateTips(dt) {
     // first look at another fish: its belly blinks for 3 s with an arrow ("stab here"). Client only, once per device.
     const g = this.bellyGuide;
     if (g) { g.t -= dt; const f = this.fishMap.get(g.id); if (g.t <= 0 || !f || !f.alive || f.goneAt) this.bellyGuide = null; }
-    else if (!this.tipsSeen.has('belly') && this.aliveT > 1.5 && this.player && this.player.alive) {
-      const p = this.player, near = 700 * 700 / Math.max(0.3, this.cam.zoom) ** 2;
-      let best = null, bd = near, bigger = false;
-      for (const f of this.fish) {
-        if (f === p || !f.alive || f.goneAt || !this.onScreen(f.x, f.y, -20)) continue;
-        const d = dist2(f.x, f.y, p.x, p.y), big = f.scales > p.scales;
-        if (d < bd || (bigger && !big && d < near)) { if (!best || !big || bigger) { best = f; bd = d; bigger = big; } }   // prefer prey (smaller) fish
-      }
+    if (this.tut) { if (this.aliveT > 0.6) this.updateTut(dt); return; }
+    if (!g && !this.tipsSeen.has('belly') && this.aliveT > 1.5 && this.player && this.player.alive) {
+      const best = this.findBellyTarget();
       if (best) {
         this.bellyGuide = { id: best.id, t: 3 };
-        this.tipsSeen.add('belly'); this.tip = { text: 'Stab the BLINKING BELLY with your spear!', t: 5 };
+        this.tipsSeen.add('belly'); this.tip = { text: this.tr('Stab the BLINKING BELLY with your spear!', 'Dùng giáo đâm vào CÁI BỤNG ĐANG NHẤP NHÁY!'), t: 5 };
         try { localStorage.setItem('spearfish_tips', JSON.stringify([...this.tipsSeen])); } catch (e) { /* ignore */ }
         return;
       }
@@ -2853,13 +3062,13 @@ class Game {
     if ((this.tipGap -= dt) > 0) return;
     const p = this.player, touch = this.input.touchMode, T = this.aliveT, others = (this.lb.hp || []).length > 1;
     const list = [
-      ['eat', T > 0.8, 'Eat the glowing food to grow'],
-      ['boost', p.massOK && T > 3, touch ? (this.input.oneHand ? 'Drag past the ring to sprint · it burns a little of your size' : 'Hold BOOST to sprint · it burns a little of your size') : 'Hold the left mouse button to sprint · it burns a little of your size'],
-      ['belly', T > 12, 'Stab the ORANGE BELLY of other fish with your spear'],
-      ['size', T > 22, 'Red names are bigger: one belly hit kills you · green names are your prey'],
-      ['torp', p.scales >= 5 && T > 30, 'Swim into a torpedo with a GREEN ring to tow it'],
-      ['fire', !!p.towed, touch ? (this.input.oneHand ? 'Swim at a fish: your torpedo fires by itself' : 'Tap FIRE to launch your torpedo') : 'Right-click or Space fires your torpedo'],
-      ['players', others && T > 40, 'Cyan diamonds on the radar are other players'],
+      ['eat', T > 0.8, this.tr('Eat the glowing food to grow', 'Ăn thức ăn phát sáng để lớn')],
+      ['boost', p.massOK && T > 3, touch ? (this.input.oneHand ? this.tr('Drag past the ring to sprint · it burns a little of your size', 'Kéo ra ngoài vòng tròn để lao nhanh · tốn một ít kích thước') : this.tr('Hold BOOST to sprint · it burns a little of your size', 'Giữ BOOST để lao nhanh · tốn một ít kích thước')) : this.tr('Hold the left mouse button to sprint · it burns a little of your size', 'Giữ chuột trái để lao nhanh · tốn một ít kích thước')],
+      ['belly', T > 12, this.tr('Stab the ORANGE BELLY of other fish with your spear', 'Dùng giáo đâm vào BỤNG CAM của cá khác')],
+      ['size', T > 22, this.tr('Red names are bigger: one belly hit kills you · green names are your prey', 'Tên đỏ là cá to hơn: bị đâm bụng là thua · tên xanh lá là con mồi')],
+      ['torp', p.scales >= 5 && T > 30, this.tr('Swim into a torpedo with a GREEN ring to tow it', 'Bơi vào ngư lôi có vòng XANH LÁ để kéo theo')],
+      ['fire', !!p.towed, touch ? (this.input.oneHand ? this.tr('Swim at a fish: your torpedo fires by itself', 'Bơi về phía cá khác: ngư lôi tự bắn') : this.tr('Tap FIRE to launch your torpedo', 'Chạm FIRE để phóng ngư lôi')) : this.tr('Right-click or Space fires your torpedo', 'Bấm chuột phải hoặc Space để bắn ngư lôi')],
+      ['players', others && T > 40, this.tr('Cyan diamonds on the radar are other players', 'Hình thoi xanh lơ trên radar là người chơi khác')],
     ];
     for (const [k, ok, text] of list) {
       if (!ok || this.tipsSeen.has(k)) continue;
@@ -2873,8 +3082,10 @@ class Game {
     const W = this.w, H = this.h, a = clamp(tp.t / 0.4, 0, 1) * clamp((5 - tp.t) / 0.3, 0, 1);
     const y = this.input.touchMode ? H * 0.36 : 70;
     ctx.globalAlpha = a; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.font = `700 ${Math.min(17, W / 26)}px "Segoe UI",sans-serif`;
-    const txt = '💡 ' + tp.text, bw = ctx.measureText(txt).width + 32;
+    let fs = Math.min(17, W / 26); ctx.font = `700 ${fs}px "Segoe UI",sans-serif`;
+    const txt = '💡 ' + tp.text, tw = ctx.measureText(txt).width;
+    if (tw + 32 > W * 0.96) { fs = Math.max(10, fs * (W * 0.96 - 32) / tw); ctx.font = `700 ${fs}px "Segoe UI",sans-serif`; }
+    const bw = Math.min(W * 0.96, ctx.measureText(txt).width + 32);
     this.roundRect(ctx, W / 2 - bw / 2, y - 18, bw, 36, 18);
     ctx.fillStyle = 'rgba(3,20,38,0.78)'; ctx.fill(); ctx.strokeStyle = 'rgba(255,211,92,0.55)'; ctx.lineWidth = 1.5; ctx.stroke();
     ctx.fillStyle = '#fff6d8'; ctx.fillText(txt, W / 2, y + 1);
@@ -3506,7 +3717,7 @@ class Game {
       this.blitHud(ctx, this.hudLayer('perf', String(this._pfK), W, 50, g => this.drawPerfReadout(g, W, 0)), 0, touch ? 112 : 6, W, 50);
     }
     if (touch && this.state === 'playing' && p && p.alive) this.drawSticks(ctx, p);
-    this.drawFrenzyArrow(ctx); this.drawTip(ctx);
+    this.drawFrenzyArrow(ctx); this.drawTip(ctx); this.drawTut(ctx);
     this.drawBanner(ctx);
   }
   // F readout: every value is coloured by how much of the frame it costs (budget 16.7 ms = 60 FPS):
@@ -3685,7 +3896,7 @@ class Game {
     ctx.textAlign = 'left'; ctx.fillStyle = col;
     ctx.fillText(!can ? `BOOST · ${p.massOK ? 'tired' : 'needs ' + BOOST_FLOOR + '+'}` : p.dashing ? 'BOOSTING' : 'BOOST', x + 10, y + 11);
     ctx.textAlign = 'right'; ctx.fillStyle = '#e8f7ff';
-    ctx.fillText(`−${boostBurn(p.R).toFixed(1)}/s`, x + w - 10, y + 11);
+    ctx.fillText(`−${boostScaleRate(p.scales).toFixed(1)}/s`, x + w - 10, y + 11);
     this.bar(ctx, x + 10, y + 19, w - 20, 6, p.fuel, col, dark);   // stamina
   }
   drawBottomBar(ctx, p, touch) {
@@ -3715,9 +3926,9 @@ class Game {
     this.bar(ctx, bx + bwid * 0.55, y + 48, bwid * 0.45, 7, (p.scales - levelMin(L)) / (levelMin(L + 1) - levelMin(L)), tierCol, tierCol);
     // boost reserve: boosting burns your own scales
     // boost: no time limit, it slowly eats plankton (bar = reserve before you hit the minimum size)
-    const can = p.canBoost(), burn = boostBurn(p.R).toFixed(1);
+    const can = p.canBoost(), burn = boostScaleRate(p.scales).toFixed(1);   // scales per second
     ctx.fillStyle = can ? (p.dashing ? '#ffb36b' : '#9fc3d6') : '#ff8a7a';
-    ctx.fillText(!can ? `BOOST · ${p.boostWhy()}` : p.dashing ? `BOOSTING · −${burn} plankton/s` : (touch ? `BOOST · −${burn}/s` : `BOOST: hold click · −${burn}/s`), bx, y + 72);
+    ctx.fillText(!can ? `BOOST · ${p.boostWhy()}` : p.dashing ? `BOOSTING · −${burn} scales/s` : (touch ? `BOOST · −${burn}/s` : `BOOST: hold click · −${burn}/s`), bx, y + 72);
     const sw = bwid * 0.45;
     this.bar(ctx, bx, y + 80, sw, 8, p.fuel, p.dashing ? '#ffc27a' : can ? '#6fd3ff' : '#ff7a6a', p.dashing ? '#d66a1e' : can ? '#1d7fc4' : '#a63a2e');
     // torpedo indicator

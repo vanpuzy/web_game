@@ -142,6 +142,18 @@ class Room {
       if ((c.fish && c.fish.alive) || c.camX === undefined) continue;
       const p = c.vpt || (c.vpt = { x: 0, y: 0 }); p.x = c.camX; p.y = c.camY; vw.push(p);
     }
+    // every camera's view rectangle (+ its radar margin): new bots are born outside all of them (World.freeSpot),
+    // so no player ever sees a bot pop into the sea out of nowhere
+    const views = w.views || (w.views = []); let nv = 0;
+    for (const c of this.clients.values()) {
+      const foc = this.focus(c), cx = foc ? foc.x : c.camX, cy = foc ? foc.y : c.camY;
+      if (cx === undefined || cy === undefined) continue;
+      const hw = clamp(c.hw || 1400, 300, 3600), hh = clamp(c.hh || 800, 300, 2400), rd = c.rd || 0;
+      const vx = cx + clamp(c.ox || 0, -hw, hw), vy = cy + clamp(c.oy || 0, -hh, hh);
+      const v = views[nv] || (views[nv] = { x0: 0, y0: 0, x1: 0, y1: 0 }); nv++;
+      v.x0 = vx - hw - rd; v.x1 = vx + hw + rd; v.y0 = vy - hh - rd; v.y1 = vy + hh + rd;
+    }
+    views.length = nv;
     w.update(STEP);
     this.tick++; this.ticks++;
     // humans that died this tick: death screen + spectate the killer

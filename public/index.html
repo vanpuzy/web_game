@@ -234,6 +234,7 @@
   .dd.now{border-color:#ffd76a;box-shadow:0 0 12px rgba(255,215,106,.5);background:rgba(255,215,106,.12)}
   .dd.big{border-color:rgba(255,95,168,.6)}
   #dailyClaim:disabled{opacity:.55;cursor:default}
+  #langBtn{display:block;margin:8px auto 0;background:none;border:none;color:#7fb3c9;font-size:12px;cursor:pointer;text-decoration:underline}
   #dailyMsg{min-height:18px;margin-top:8px;font-size:13px}#dailyMsg.good{color:#5dff9a}#dailyMsg.bad{color:#ff8a8a}
   .dx{position:absolute;top:10px;right:12px;background:none;border:none;color:#9fc3d6;font-size:20px;cursor:pointer}
 </style>
@@ -265,14 +266,8 @@
     <div id="roomInfo"></div>
     <label class="rec"><input type="checkbox" id="recToggle"> 🎬 Record clips (best moments + last seconds)
       <select id="recFmt" aria-label="Clip shape"><option value="wide">Wide</option><option value="tall">9:16 (TikTok)</option></select></label>
-    <details class="tips"><summary>❓ How to play</summary>
-      🐟 Eat <b>plankton</b> to grow. ~5 plankton = <b>+1 Scale</b> (more as you grow). Gold plankton swirl in the whirlpool.<br>
-      🗡️ Spear the <b>glowing belly</b> of other fish. Bigger fish: you steal your scales' worth. Smaller fish: they're done.<br>
-      ⭐ Every life earns <b>stars</b> (size, kills, time survived). Spend them on new fish, styles, VIP and the season pass.<br>
-      😀 Keys <b>1–9</b> send emotes. Chain kills for <b>Double kill, Rampage, Boss slayer</b>: your best moments are clipped automatically.<br>
-      🚀 Swim over a <b>torpedo</b> with value ≤ your scales to tow it. <b>Right-click / Space</b> fires it.<br>
-      💨 <b>Hold left mouse / Shift</b> to boost: it burns your own scales, so eat first. Keep your own belly away from spears.
-    </details>
+    <details class="tips" id="howto"><summary id="howtoSum">❓ How to play</summary><div id="howtoBody"></div></details>
+    <button id="langBtn"></button>
   </div>
 </div>
 
