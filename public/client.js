@@ -647,6 +647,37 @@ function mulberry32(a) { return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = 
    of them holds 4-8 s of the latest footage. On death we keep that one.
    ===================================================================== */
 const REC_SEG = 8000, REC_W = 960, REC_FPS = 30;
+// the badge stamped top-left on every exported clip, so people who see it on TikTok / Facebook know where to play:
+// fish icon + JABFISH.IO + the address. The address is the site the game is served from (www. dropped), else
+// playjabfish.com (localhost, an IP, the app). The CrazyGames copy points to CrazyGames instead of the website.
+const REC_SITE = (() => {
+  if (onCG) return 'Play free on CrazyGames';
+  const h = location.hostname.replace(/^www\./, '');
+  return /^[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}$/i.test(h) && !/crazygames/i.test(h) ? h : 'playjabfish.com';
+})();
+const REC_LOGO = new Image();
+REC_LOGO.src = new URL('./icon-192.png', import.meta.url).href;   // relative to client.js: works on the site and in the CrazyGames build
+function drawRecBadge(c, x, y, u) {
+  const ic = 46 * u, pad = 8 * u, gap = 9 * u;
+  c.textAlign = 'left'; c.textBaseline = 'alphabetic';
+  const f1 = `900 ${24 * u}px "Segoe UI",system-ui,sans-serif`, f2 = `800 ${15 * u}px "Segoe UI",system-ui,sans-serif`;
+  c.font = f1; const w1 = c.measureText('JABFISH.IO').width;
+  c.font = f2; const w2 = c.measureText(REC_SITE).width;
+  const logo = REC_LOGO.complete && REC_LOGO.naturalWidth > 0;
+  const bw = pad * 2 + (logo ? ic + gap : 0) + Math.max(w1, w2), bh = ic + pad * 2;
+  c.fillStyle = 'rgba(1,10,24,.62)';
+  c.beginPath(); if (c.roundRect) c.roundRect(x, y, bw, bh, 12 * u); else c.rect(x, y, bw, bh); c.fill();
+  let tx = x + pad;
+  if (logo) {
+    c.save(); c.beginPath(); if (c.roundRect) c.roundRect(tx, y + pad, ic, ic, 10 * u); else c.rect(tx, y + pad, ic, ic); c.clip();
+    c.drawImage(REC_LOGO, tx, y + pad, ic, ic); c.restore();
+    tx += ic + gap;
+  }
+  c.font = f1; c.lineWidth = 4 * u; c.strokeStyle = 'rgba(0,10,25,.7)';
+  c.strokeText('JABFISH.IO', tx, y + pad + 23 * u); c.fillStyle = '#7fe7ff'; c.fillText('JABFISH.IO', tx, y + pad + 23 * u);
+  c.font = f2; c.fillStyle = '#ffd76a'; c.fillText(REC_SITE, tx, y + pad + 42 * u);
+  c.textBaseline = 'middle';
+}
 class ReplayRecorder {
   static supported() {
     return typeof MediaRecorder !== 'undefined' && typeof HTMLCanvasElement !== 'undefined' && !!HTMLCanvasElement.prototype.captureStream;
@@ -709,9 +740,8 @@ class ReplayRecorder {
       c.fillStyle = g; c.fillRect(0, 0, w, 150 * u);
       g = c.createLinearGradient(0, h - 230 * u, 0, h); g.addColorStop(0, 'rgba(1,10,24,0)'); g.addColorStop(1, 'rgba(1,10,24,.9)');
       c.fillStyle = g; c.fillRect(0, h - 230 * u, w, 230 * u);
+      drawRecBadge(c, 24 * u, 24 * u, 1.7 * u);   // big enough to read on a phone
       c.textAlign = 'center';
-      c.font = `900 ${52 * u}px "Segoe UI",system-ui,sans-serif`; c.fillStyle = '#7fe7ff'; c.fillText('JABFISH.IO', w / 2, 62 * u);
-      c.font = `700 ${22 * u}px "Segoe UI",system-ui,sans-serif`; c.fillStyle = '#ffb36b'; c.fillText('play free in your browser', w / 2, 104 * u);
       if (ii.name) {
         c.font = `900 ${46 * u}px "Segoe UI",system-ui,sans-serif`; c.fillStyle = '#ffffff'; c.fillText(ii.name, w / 2, h - 140 * u);
         c.font = `800 ${32 * u}px "Segoe UI",system-ui,sans-serif`; c.fillStyle = '#ffd76a';
@@ -725,9 +755,7 @@ class ReplayRecorder {
         c.fillStyle = 'rgba(1,10,24,.65)'; c.fillRect(10 * u, h - 40 * u, tw + 20 * u, 30 * u);
         c.fillStyle = '#ffffff'; c.fillText(t, 20 * u, h - 25 * u);
       }
-      c.textAlign = 'right'; c.font = `900 ${Math.round(h * 0.035)}px "Segoe UI",system-ui,sans-serif`;
-      c.fillStyle = 'rgba(0,0,0,.45)'; c.fillText('Jabfish.io', w - 10, h - 20 * u);
-      c.fillStyle = 'rgba(140,240,255,.9)'; c.fillText('Jabfish.io', w - 12, h - 22 * u);
+      drawRecBadge(c, 12 * u, 12 * u, u);
     }
   }
   // a highlight: hand back the longest running segment and keep recording (that slot restarts)
