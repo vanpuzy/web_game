@@ -4,6 +4,7 @@ import * as SH from './shared.js';
 import { drawHat, hatPlace, spearLook, nameColor, trailParticle, killBurst, drawShapeParticle } from './cosmetics.js';
 import { Store } from './store.js';
 import { Ads } from './ads.js';
+import { onCG, CG } from './crazygames.js';
 const { EMOTES, TAUNTS, COS,
   ITEM_ID, TAU, rand, randi, clamp, lerp, pick, angDiff, dist2, segPointDist2, segSegDist2, WORLD, AREA_K, SCALE_PER, NIBBLE_PCT, SPECIES_PRICE, SPECIES_TIER, FREE_SPECIES, BOOST_FLOOR, BOOST_MULT, boostBurn, boostScaleRate, boostSizeK, swimSizeK, scaleCost, PLANKTON_TARGET, RICH_CHANCE, FOOD_MULT, DROP_PIECES, QUALITY, TORPEDO_TARGET, MAX_FISH, GENIUS_BOT_CHANCE, DUMB_BOT_CHANCE, BOT_COUNT, TORPEDO_SPEED, TORPEDO_RANGE, TORPEDO_LIFE, TORPEDO_VALUES, PLANKTON_HUES, STYLES, TAILS, PALETTES, SNOUT, levelOf, levelMin, levelHue, BASE_SPEED, fishTurn, fishKB, compact, SKIN_HUES, BOT_NAMES, SpatialHash, Plankton, ScaleOrb, Rock, Torpedo, BODY_CIRCLES, makeHB, computeHB, fishRadius, torpedoRadius, Fish, BotController, World, NET, MSG_SNAP, MSG_SNAP_J, FISH_BYTES, TORP_BYTES, ADD_BYTES, MOVE_BYTES, GONE_BYTES, SNAP_HEADER, qAng16, dqAng16, qAng8, dqAng8, qHue, dqHue, qPos, sanitizeName,
 } = SH;
@@ -274,7 +275,7 @@ class Input {
       }
       if (e.code === 'Space') { this.firePressed = true; e.preventDefault(); }
       if (e.key === 'Shift') this.dashKey = true;
-      if (e.code === 'KeyF') game.perf.showFps = !game.perf.showFps;   // FPS / quality readout
+      if (e.code === 'KeyF' && (e.ctrlKey || e.metaKey)) { game.perf.showFps = !game.perf.showFps; e.preventDefault(); }   // Ctrl+F: FPS / quality readout (not the browser's find box)
       if (e.code === 'KeyM') game.toggleMute();
       if (/^Digit[1-9]$/.test(e.code) && game.state === 'playing') game.sendEmote(+e.code.slice(5) - 1);
       if (e.code === 'Enter' && game.state !== 'playing') game.start();
@@ -379,8 +380,11 @@ class Sound {
     this.ambT = 3; this.whaleT = rand(12, 25);
     this.muted = false;
     try { this.muted = localStorage.getItem('spearfish_muted') === '1'; } catch (e) { /* ignore */ }
+    this.hush = { ad: false, cg: false };   // silenced from outside: an ad playing, CrazyGames' "mute audio" setting
   }
-  get on() { return !!this.ctx && !this.muted && this.ctx.state === 'running'; }
+  get silent() { return this.muted || this.hush.ad || this.hush.cg; }
+  get on() { return !!this.ctx && !this.silent && this.ctx.state === 'running'; }
+  setHush(k, v) { this.hush[k] = !!v; if (this.master) this.master.gain.setTargetAtTime(this.silent ? 0 : 0.85, this.ctx.currentTime, 0.05); }
   // browsers only allow audio after a user gesture: call from click / touchend / keydown
   unlock() {
     if (!this.ctx) {
@@ -393,7 +397,7 @@ class Sound {
       try { this.ctx = new AC(); } catch (e) { return; }
       const c = this.ctx;
       // graph: voices -> bus -> (dry + reverb) -> underwater lowpass -> compressor -> master
-      this.master = c.createGain(); this.master.gain.value = this.muted ? 0 : 0.85;
+      this.master = c.createGain(); this.master.gain.value = this.silent ? 0 : 0.85;
       const comp = c.createDynamicsCompressor();
       comp.threshold.value = -18; comp.ratio.value = 5; comp.attack.value = 0.004; comp.release.value = 0.25;
       const water = c.createBiquadFilter(); water.type = 'lowpass'; water.frequency.value = 5200; water.Q.value = 0.5;
@@ -441,7 +445,7 @@ class Sound {
   setMuted(m) {
     this.muted = m;
     try { localStorage.setItem('spearfish_muted', m ? '1' : '0'); } catch (e) { /* ignore */ }
-    if (this.master) this.master.gain.setTargetAtTime(m ? 0 : 0.85, this.ctx.currentTime, 0.05);
+    if (this.master) this.master.gain.setTargetAtTime(this.silent ? 0 : 0.85, this.ctx.currentTime, 0.05);
   }
   // looping layers: deep ocean rumble, and a rushing-water layer that swells while the player boosts
   startLoops() {
@@ -812,8 +816,15 @@ class Game {
     // the browser can drop the GPU canvas (driver reset, alt-tab, low video memory): rebuild the sprites when it comes back
     this.bindCanvas();
     const coarse = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
-    this.quality = coarse ? 1 : 0; this.qual = QUALITY[this.quality];
-    this.perf = { avg: 16.7, check: 0, good: 0, fails: QUALITY.map(() => 0), fps: 60, showFps: !/[?&](nofps|promo)\b/.test(location.search) };
+    // starting quality: weak hardware (4 GB Chromebooks, low-end laptops) starts a step or two down, so the first seconds
+    // don't stutter while trackPerf measures; a level this device settled on last visit wins (trackPerf still moves it)
+    const mem = navigator.deviceMemory || 0, cores = navigator.hardwareConcurrency || 0;
+    let q = coarse ? 1 : 0;
+    if ((mem && mem <= 4) || (cores && cores <= 4)) q = Math.max(q, 1);
+    if ((mem && mem <= 2) || (cores && cores <= 2)) q = Math.max(q, 2);
+    try { const s = localStorage.getItem('spearfish_q'); if (s !== null && QUALITY[+s]) q = +s; } catch (e) { /* ignore */ }
+    this.quality = q; this.qual = QUALITY[q];
+    this.perf = { avg: 16.7, check: 0, good: 0, fails: QUALITY.map(() => 0), fps: 60, showFps: /[?&]fps\b/.test(location.search) };   // hidden until Ctrl+F (or ?fps in the address)
     this.promo = /[?&]promo\b/.test(location.search);   // trailer filming: no HUD (see drawHUD)
     if (this.promo) document.body.classList.add('promo');
     this.detailSet = new Set(); this.drawList = [];
@@ -834,7 +845,8 @@ class Game {
     this.aimAngle = 0; this.lastSend = 0; this.ping = 0; this.toff = undefined; this.roomId = 0; this.interp = INTERP;
     this.motes = Array.from({ length: 70 }, () => ({ x: Math.random(), y: Math.random(), z: rand(0.2, 1), s: rand(0.6, 2) }));
     this.sound = new Sound();
-    this.ads = new Ads(on => { const s = this.sound; if (s.master) s.master.gain.setTargetAtTime(on || s.muted ? 0 : 0.85, s.ctx.currentTime, 0.05); });
+    this.ads = new Ads(on => this.sound.setHush('ad', on));
+    if (onCG) this.ads.setupCG();
     this.input = new Input(this);
     this.rec = ReplayRecorder.supported() ? new ReplayRecorder() : null;
     try { this.recOn = !!this.rec && localStorage.getItem('spearfish_rec') !== '0'; } catch (e) { this.recOn = !!this.rec; }
@@ -847,10 +859,61 @@ class Game {
     this.readLoginReturn();
     this.store = new Store(this);
     this.setupUI();
-    this.connect();
+    if (onCG) this.setupCG(); else this.connect();
     this.last = performance.now();
     this.fpsCap = !/[?&]uncapped\b/.test(location.search);
     requestAnimationFrame(t => this.loop(t));
+  }
+
+  // CrazyGames "disable chat" setting (e.g. younger players): other players' typed names are shown as "Player"
+  hideName(id, human) { return onCG && !!human && id !== this.myId && CG.disableChat; }
+
+  /* ---------- CrazyGames build (public/crazygames.js); the website never gets here ---------- */
+  setupCG() {
+    const pn = document.getElementById('privNote'); if (pn) pn.classList.remove('hidden');   // CrazyGames: data notice in the menu
+    CG.ready.then(ok => {
+      // invite links come from the SDK (CrazyGames' own link, ?room=): without it the buttons would do nothing, so hide them
+      if (!ok) for (const id of ['inviteBtn', 'inviteBtn2']) { const b = document.getElementById(id); if (b) b.style.display = 'none'; }
+      if (ok) {
+        CG.loading(true);
+        // opened from a CrazyGames invite link / the "join" button: that room
+        const r = CG.inviteParam('room');
+        if (r && /^[A-Za-z0-9]{3,12}$/.test(r)) { this.roomCode = r.toUpperCase(); this.invited = true; }
+        CG.onJoinRoom(code => {   // a friend's room picked in the CrazyGames UI while the game is open: reconnect into it
+          if (!code || !/^[A-Za-z0-9]{3,12}$/.test(code) || code.toUpperCase() === this.roomCode) return;
+          this.roomCode = code.toUpperCase(); this.invited = true;
+          if (this.ws) this.ws.close();
+        });
+        // CrazyGames' own device type decides the controls (its docs: not touch detection); a real mouse still switches
+        const dev = CG.deviceType;
+        if (dev === 'desktop') this.input.setTouchMode(false);
+        else if (dev === 'mobile' || dev === 'tablet') this.input.setTouchMode(true);
+        this.initLang();   // now from CrazyGames' locale
+        this.sound.setHush('cg', CG.muteAudio);
+        CG.onSettings(st => this.sound.setHush('cg', !!(st && st.muteAudio)));
+        CG.onLogin(() => { this.cgAuthed = false; this.cgAuth(); });
+      }
+      this.connect();
+    });
+  }
+  // CrazyGames account: the server checks the token and links it to this player's account (server/crazygames.js)
+  async cgAuth() {
+    if (!CG.ok || this.cgAuthed || !this.profile) return;
+    this.cgAuthed = true;
+    const u = this.cgUser = await CG.user();
+    if (!u) {
+      // logged out on CrazyGames (that reloads the page): don't keep showing the last CrazyGames account on this device
+      if (this.profile.links.crazygames) { try { localStorage.removeItem('spearfish_token'); } catch (e) { /* ignore */ } if (this.ws) this.ws.close(); }
+      this.updateAcctUI(); return;
+    }
+    // logged in on CrazyGames: play under the CrazyGames username, so friends recognise each other (CrazyGames requirement)
+    const ni = document.getElementById('nameInput');
+    if (ni && u.username) ni.value = sanitizeName(u.username);
+    this.updateAcctUI();
+    // every start, even when this device's account is already linked: it may be linked to a different CrazyGames user
+    // (shared computer). The server checks the token and switches to the right account (server/index.js 'cgAuth').
+    const jwt = await CG.token();
+    if (jwt) this.sendJSON({ t: 'cgAuth', jwt });
   }
 
   /* ---------- networking ---------- */
@@ -864,7 +927,8 @@ class Game {
       this.retry = 0; this.setNet('');
       // our account (stars + unlocked species) is kept by the server; this browser only remembers the secret token
       let token = null; try { token = localStorage.getItem('spearfish_token'); } catch (e) { /* ignore */ }
-      this.sendJSON({ t: 'hello', token, did: deviceId() }); this.pingTimer = setInterval(() => this.sendJSON({ t: 'ping', c: performance.now() }), 2000); };
+      this.cgAuthed = false;
+      this.sendJSON({ t: 'hello', token, did: deviceId(), pf: onCG ? 'crazygames' : undefined }); this.pingTimer = setInterval(() => this.sendJSON({ t: 'ping', c: performance.now() }), 2000); };
     ws.onmessage = e => {
       // when the message reached the page (not when this busy main thread got to it): keeps a slow frame out of the ping
       const now = performance.now(), ts = e.timeStamp; this._rxT = ts > now - 1000 && ts <= now ? ts : now;
@@ -877,7 +941,7 @@ class Game {
       this._netMs = (this._netMs || 0) + performance.now() - now;   // decoding network messages (shown on the F readout)
     };
     ws.onclose = () => {
-      clearInterval(this.pingTimer);
+      clearInterval(this.pingTimer); CG.gameplay(false); CG.leftRoom();
       this.resetWorld();
       if (this.state === 'playing' || this.state === 'dying' || this.state === 'joining') this.backToMenu();
       const wait = Math.min(5000, 600 * 1.6 ** (this.retry = (this.retry || 0) + 1)) * (0.75 + Math.random() * 0.5);
@@ -905,10 +969,12 @@ class Game {
         this.resetClips(); this.lastRid = null; this.myKills = 0; this.lastKillT = 0; this.updateShareUI();
         if (this.rec && this.recOn) this.rec.start(this.canvas, this.recFmt);
         this.showBanner('DIVE IN!', 'Spear bellies, tow torpedoes, grow huge', 195);
+        CG.gameplay(true);
         this.showTouchUI(this.input.touchMode);
         break;
       case 'names':
-        for (const [id, name, human, cos] of m.l) {
+        for (let [id, name, human, cos] of m.l) {
+          if (this.hideName(id, human)) name = 'Player';
           this.names.set(id, { name, human: !!human, cos: cos || null });
           const f = this.fishMap.get(id); if (f) { f.name = name; f.human = !!human; f.cos = cos || null; }
         }
@@ -919,6 +985,7 @@ class Game {
         else if (m.want && m.ok && this.invited) this.shopMsg('You joined your friend\'s room 🎉', true);
         this.invited = false;
         this.updateRoomInfo(m.players);
+        CG.room(m.code);
         break;
       case 'storeRes': this.store.onResult(m); break;
       case 'checkoutRes': this.store.onCheckout(m); break;
@@ -940,16 +1007,28 @@ class Game {
           id: m.id, stars: m.stars, owned: new Set(m.owned), name: m.name, links: m.links || {}, providers: m.providers || [],
           best: m.best, games: m.games || 0, kills: m.kills || 0, runs: m.runs || [],
         };
-        if (m.gained !== undefined) { this.lastGain = m.gained; this.updateDeathStars(); }
+        if (m.gained !== undefined) { this.lastGain = m.gained; this.lastPlay = m.playBonus || 0; this.lastGameNo = m.gameNo || 0; this.updateDeathStars(); }
         if (m.rid) { this.lastRid = m.rid; this.updateShareUI(); }
         this.prof = { ...m, stars: m.stars };
         this.ads.setup(m.ads);
-        if (!this.ads.cfg) this.prof.ads = null;      // the app (or a server without ads): don't sell "Remove ads" here
+        if (!this.ads.cfg) this.prof.ads = null;      // the app, CrazyGames (its own ads) or a server without ads: don't sell "Remove ads" here
         if (m.vipBonus) this.lastGainVip = m.vipBonus;
         if (m.paid) { this.sfx('evolve'); this.shopMsg(`Payment received: you now have ${m.stars.toLocaleString()} ★`, true); this.store.msg('Payment received, thank you! ★ added.', true); }
         this.updateShopUI(); this.updateAcctUI(); this.store.render(); this.updateEmoteBar();
         if (this.loginNote) { this.shopMsg(...this.loginNote); this.loginNote = null; }
+        if (!this._firstProfile) {   // first profile of this visit: a brand-new player skips the menu (and any pop-up)
+          this._firstProfile = true;
+          if (this.state === 'menu' && !this.guideSeen() && !(APP_SERVER && !onCG)) this._newPlayer = true;
+        }
         this.updateDaily();
+        if (onCG) {
+          const first = !this._cgLoaded;
+          if (first) { this._cgLoaded = true; CG.loading(false); }   // the game is ready to play
+          // after cgAuth: a logged-in CrazyGames player starts under their CrazyGames username
+          this.cgAuth().finally(() => {
+            if (first && this.state === 'menu' && (this._newPlayer || CG.instantMultiplayer)) this.start();   // straight in
+          });
+        } else if (this._newPlayer && !this._autoStarted && this.state === 'menu') { this._autoStarted = true; this.start(); }
         break;
       case 'adRes':
         if (m.ok) { this.sfx('evolve'); this.adBonus = m.stars; this.updateDeathStars(); }
@@ -1567,6 +1646,7 @@ class Game {
         this.sfx(st[4]); this.shake(st[3] >= 4 ? 16 : 9); this.buzz(st[3] >= 4 ? 120 : 60);
         for (let i = 0; i < 15; i++) { const a = rand(0, TAU), sp = rand(120, 420); this.emit(p.x, p.y, Math.cos(a) * sp, Math.sin(a) * sp, rand(0.6, 1.2), rand(4, 9), st[2], 100, 65, 'star', 2); }
         this.highlight(st[0].replace('!', ''), st[3]);
+        if (e.k === 'boss' || e.k === 'king') CG.happytime();   // CrazyGames: only for the rare big moments
         break;
       }
       case 'feast': {     // a big fish burst: feeding frenzy
@@ -1647,7 +1727,7 @@ class Game {
     if (this.state === 'playing' || this.state === 'joining') return;
     if (!this.ws || this.ws.readyState !== 1) { this.setNet('Not connected to the server yet…'); return; }
     if (!this.owns(this.selectedStyle)) { this.buySelected(); return; }      // PLAY button reads "UNLOCK" for a locked species
-    this.lastGain = undefined; this.lastGainVip = 0; this.adBonus = 0; this.adOffered = false; this.adReady(false);
+    this.lastGain = undefined; this.lastGainVip = 0; this.lastPlay = 0; this.lastGameNo = 0; this.adBonus = 0; this.adOffered = false; this.adReady(false);
     const ni = document.getElementById('nameInput');
     ni.blur();
     const name = sanitizeName(ni.value);
@@ -1659,6 +1739,7 @@ class Game {
   }
   backToMenu() {
     if (this.rec) this.rec.stop();
+    CG.gameplay(false);
     this.state = 'menu'; this.myId = 0; this.player = null; this.deathTimer = -1;
     document.getElementById('death').classList.add('hidden');
     document.getElementById('menu').classList.remove('hidden');
@@ -1714,6 +1795,12 @@ class Game {
   }
   updateAcctUI() {
     const p = this.profile, el = document.getElementById('acct'); if (!p || !el) return;
+    if (onCG) {   // CrazyGames: its own accounts only (no Facebook / TikTok there)
+      let h = this.cgUser ? `<span>✔ ${escHTML(this.cgUser.username || 'CrazyGames')}</span>`
+        : CG.accounts && !this.cgUser ? '<button class="lbtn ghost" data-cglogin="1">Log in to save your ★</button>' : '';
+      if (p.games) h += '<button class="lbtn ghost" data-hist="1">📜 My scores</button>';
+      el.innerHTML = h; this.renderHist(); return;
+    }
     const linked = Object.keys(p.links).filter(k => p.links[k]);
     const offer = [...new Set(['facebook', ...p.providers])];
     let h = linked.length ? `<span>✔ ${linked.map(k => PROVIDER_NAME[k] || k).join(' + ')}</span>`
@@ -1729,13 +1816,14 @@ class Game {
     const ago = ms => { const d = (Date.now() - ms) / 1000; return d < 3600 ? `${Math.max(1, Math.round(d / 60))}m ago` : d < 86400 ? `${Math.round(d / 3600)}h ago` : `${Math.round(d / 86400)}d ago`; };
     el.innerHTML = `<div class="sum">🏆 Best ${p.best ? p.best.peak.toLocaleString() : 0} scales · ${p.games} games · ${p.kills} kills</div><table>`
       + p.runs.map(r => `<tr><td>${ago(r.at)}</td><td>${escHTML(STYLES[r.style] || '')}</td><td class="n">${r.peak}</td><td class="n">${r.kills} ⚔</td><td class="n">${mmss(r.secs)}</td>`
-        + `<td><a href="${SERVER_ORIGIN}/s/${encodeURIComponent(r.rid)}" target="_blank" rel="noopener">share</a></td></tr>`).join('') + '</table>';
+        + (onCG ? '' : `<td><a href="${SERVER_ORIGIN}/s/${encodeURIComponent(r.rid)}" target="_blank" rel="noopener">share</a></td>`) + '</tr>').join('') + '</table>';
     if (!p.games) el.classList.add('hidden');
   }
   // our fish died (called INTERP s after the message, when the delayed picture reaches the kill)
   onDied(m) {
     if (this.state !== 'playing') return;
     this.death = m; this.deathTimer = 1.3; this.state = 'dying';
+    CG.gameplay(false);
     this.myId = 0; this.player = null;
     this.buzz(90); this.showTouchUI(false); this.hideTaunts();
     this._hl = null;   // a pending highlight is in the death clip anyway
@@ -1806,13 +1894,13 @@ class Game {
     this.renderClipTabs(); this.updateShareUI();
   }
   /* ---------- invite friends: /r/<room code> ---------- */
-  inviteURL() { return `${SERVER_ORIGIN}/r/${this.roomCode || ''}`; }
+  inviteURL() { return onCG ? CG.inviteLink({ room: this.roomCode || '' }) || '' : `${SERVER_ORIGIN}/r/${this.roomCode || ''}`; }
   updateRoomInfo(players) {
     const el = document.getElementById('roomInfo');
     if (el && this.roomCode) el.textContent = `Room ${this.roomCode}${players !== undefined ? ` · ${players + 1} online` : ''}`;
   }
   async invite() {
-    if (!this.roomCode) return;
+    if (!this.roomCode || !this.inviteURL()) return;
     const url = this.inviteURL(), text = 'Join me in Jabfish.io! Same ocean, let\'s hunt together 🐟🗡️';
     try {
       if (navigator.share) { await navigator.share({ title: 'Jabfish.io', text, url }); return; }
@@ -1864,7 +1952,8 @@ class Game {
       el.innerHTML = list.slice(0, 9).map((i, n) => `<button data-emote="${n}" title="Key ${n + 1}">${EMOTES[i]}<small>${n + 1}</small></button>`).join('');
     }
   }
-  shareURL() { return this.lastRid ? `${SERVER_ORIGIN}/s/${this.lastRid}` : SERVER_ORIGIN + '/'; }
+  // CrazyGames: no links out of the site, so a run is shared as an invite link into this room
+  shareURL() { return onCG ? this.inviteURL() : this.lastRid ? `${SERVER_ORIGIN}/s/${this.lastRid}` : SERVER_ORIGIN + '/'; }
   shareText() {
     const d = this.death || {};
     if (this.replayLabel && this.replayLabel.startsWith('🏆')) return `${this.replayLabel.slice(2).trim()}! ${d.peak || 0} scales, ${d.kills || 0} kills in Jabfish.io. Can you beat me?`;
@@ -1875,8 +1964,8 @@ class Game {
     const show = (id, on) => { const el = document.getElementById(id); if (el) el.style.display = on ? '' : 'none'; };
     show('shareBtn', !!navigator.share && (!!this.replay || !!this.lastRid));
     show('saveBtn', !!this.replay);
-    show('linkBtn', !!this.lastRid);
-    show('fbBtn', !!this.lastRid);
+    show('linkBtn', !!this.lastRid && !!this.shareURL());
+    show('fbBtn', !!this.lastRid && !onCG);
     const sm = document.getElementById('shareMsg'); if (sm) sm.textContent = '';
   }
   shareMsg(t) { const el = document.getElementById('shareMsg'); if (el) el.textContent = t; }
@@ -1912,7 +2001,9 @@ class Game {
     btn.innerHTML = d.done ? `🎁 Daily · day ${d.streak}` : `🎁 Daily reward <b>+${d.rewards[d.slot]} ★</b>`;
     this.renderDaily();
     // first profile of the visit with an uncollected reward: open the check-in by itself (once)
-    if (!d.done && !this._dailyShown && this.state === 'menu') { this._dailyShown = true; setTimeout(() => this.openDaily(true), 500); }
+    // CrazyGames: no pop-up before PLAY (players must reach gameplay in at most 1 click); the daily button stays in the menu
+    // nor on a new player's first visit: they came to play, the check-in waits for the next visit (the button is there)
+    if (!d.done && !this._dailyShown && this.state === 'menu' && !onCG && !this._newPlayer) { this._dailyShown = true; setTimeout(() => this.openDaily(true), 500); }
   }
   renderDaily() {
     const d = this.prof && this.prof.daily, el = document.getElementById('dailyDays'); if (!d || !el) return;
@@ -1946,18 +2037,30 @@ class Game {
   }
   updateDeathStars() {
     const el = document.getElementById('deathStars'); if (!el) return;
-    const bonus = [this.lastGainVip ? `VIP +${this.lastGainVip}` : '', this.adBonus ? `ad +${this.adBonus}` : ''].filter(Boolean).join(', ');
+    // games-today bonus: shown from the 2nd counted game of the day (playBonus in shared.js)
+    const bonus = [this.lastPlay ? `🔥 game ${this.lastGameNo} today +${this.lastPlay}` : '', this.lastGainVip ? `VIP +${this.lastGainVip}` : '', this.adBonus ? `ad +${this.adBonus}` : ''].filter(Boolean).join(', ');
     el.textContent = this.lastGain > 0 ? `+${this.lastGain + (this.adBonus || 0)} ★ earned${bonus ? ` (${bonus})` : ''} · ${(this.profile ? this.profile.stars : 0).toLocaleString()} ★ total` : '';
+    // from the 2nd game of the day: what the next game adds, while it still grows
+    const nxt = this.lastPlay ? SH.playBonus(this.lastGameNo + 1) : 0;
+    if (this.lastGain > 0 && nxt > this.lastPlay) el.textContent += ` · next game +${nxt} ★`;
     // this life's ★ are in: offer the rewarded ad that doubles them (once per life)
     if (this.lastGain > 0 && !this.adOffered && this.ads.ready) {
       this.adOffered = true;
-      this.ads.offerReward(ok => this.adReady(ok), () => this.sendJSON({ t: 'adDouble' }));
+      this.ads.offerReward(ok => this.adReady(ok), () => this.sendJSON({ t: 'adDouble' }),
+        () => this.adUnavailable());
     }
   }
   adReady(ok) {
     const b = document.getElementById('adDoubleBtn'); if (!b) return;
-    if (ok) b.innerHTML = `📺 Watch an ad · <b>+${this.lastGain} ★</b> (×2)`;
+    clearTimeout(this._adNoT); b.disabled = false;
+    if (ok) b.innerHTML = `📺 Watch an ad · <b>+${this.lastGain - (this.lastPlay || 0)} ★</b> (×2)`;   // the ad doubles the life's ★, not the games-today bonus
     b.classList.toggle('hidden', !ok);
+  }
+  // the rewarded ad was asked for but none came: say so on the button for a moment (no reward), then hide it
+  adUnavailable() {
+    const b = document.getElementById('adDoubleBtn'); if (!b) return;
+    b.textContent = 'No ad available right now'; b.disabled = true; b.classList.remove('hidden');
+    clearTimeout(this._adNoT); this._adNoT = setTimeout(() => this.adReady(false), 3000);
   }
   updateShopUI() {
     const p = this.profile;
@@ -2224,6 +2327,7 @@ class Game {
       if (mine) { ctx.fillStyle = 'rgba(127,231,255,0.16)'; ctx.fillRect(x + 4, ry - lh / 2 + 1, w - 8, lh - 2); }
       ctx.textAlign = 'left'; ctx.font = `${mine ? 800 : 600} 13px "Segoe UI",sans-serif`;
       ctx.fillStyle = rank === 1 ? '#ffd35c' : mine ? '#fff' : human ? '#e8fbff' : '#cfe6f2';
+      if (!mine && this.hideName(id, human)) name = 'Player';
       if (name.length > 12) name = name.slice(0, 11) + '…';
       ctx.fillText(`${rank}. ${name}`, x + 12, ry);
       ctx.textAlign = 'right'; ctx.fillStyle = `hsl(${levelHue(level)},90%,72%)`;
@@ -2348,7 +2452,7 @@ class Game {
     // so it gets a one-line tip to add the game to the home screen, which opens it full screen.
     // an ad between games may come first (public/ads.js); not before the UNLOCK prompt of a locked species
     const play = () => {
-      if (this.input.touchMode) goFullscreen();
+      if (this.input.touchMode && !onCG) goFullscreen();   // CrazyGames has its own full-screen button
       if (this.state === 'playing' || this.state === 'joining' || !this.ws || this.ws.readyState !== 1 || !this.owns(this.selectedStyle)) { this.start(); return; }
       this.ads.beforeLife(!!(this.prof && this.prof.noAds), () => this.start());
     };
@@ -2372,7 +2476,8 @@ class Game {
     // accounts + sharing
     document.getElementById('acct').onclick = e => {
       const b = e.target.closest('button'); if (!b) return;
-      if (b.dataset.login) { this.sendJSON({ t: 'login', provider: b.dataset.login }); b.disabled = true; setTimeout(() => { b.disabled = false; }, 3000); }
+      if (b.dataset.cglogin) { b.disabled = true; CG.login().then(() => { b.disabled = false; }); }
+      else if (b.dataset.login) { this.sendJSON({ t: 'login', provider: b.dataset.login }); b.disabled = true; setTimeout(() => { b.disabled = false; }, 3000); }
       else if (b.dataset.hist) document.getElementById('hist').classList.toggle('hidden');
     };
     document.getElementById('shareBtn').onclick = () => this.shareRun();
@@ -2511,6 +2616,7 @@ class Game {
   }
   setQuality(q) {
     this.quality = q; this.qual = QUALITY[q];
+    try { localStorage.setItem('spearfish_q', String(q)); } catch (e) { /* ignore */ }   // next visit starts here
     if (!this.perf.lastDown) this.perf.avg = 16.7;   // keep the measured average when judging a step down
     this.resize();
   }
@@ -2909,6 +3015,12 @@ class Game {
     this.applyLang();
     let manual = false; try { manual = localStorage.getItem('spearfish_lang_set') === '1'; } catch (e) { /* ignore */ }
     if (manual) return;
+    // CrazyGames: English unless CrazyGames says the player's language is Vietnamese (no IP check there)
+    if (onCG) {
+      this.vn = /^vi\b/i.test(CG.locale);
+      try { localStorage.setItem('spearfish_lang', this.vn ? 'vi' : 'en'); } catch (e) { /* ignore */ }
+      this.applyLang(); return;
+    }
     fetch(SERVER_ORIGIN + '/api/geo', { cache: 'no-store' }).then(r => r.json()).then(d => {
       this.vn = !!d.vn; try { localStorage.setItem('spearfish_lang', this.vn ? 'vi' : 'en'); } catch (e) { /* ignore */ }
       this.applyLang();
@@ -2953,7 +3065,7 @@ class Game {
     ];
   }
   startTut() {
-    if (APP_SERVER || this.tut || this.guideSeen()) return;
+    if ((APP_SERVER && !onCG) || this.tut || this.guideSeen()) return;   // CrazyGames: new players, so the tutorial too
     this.markGuideSeen();
     this.tut = { i: 0, t: 0, ok: 0, s0: -1 };
   }
@@ -3698,19 +3810,34 @@ class Game {
     const touch = this.input.touchMode, W = this.w, H = this.h;
     const small = W < 700, phone = touch && Math.min(W, H) < 500;
     const p = this.player, showStam = this.state === 'playing' && p && p.alive && !touch;   // on touch the ACTION stick's ring shows it
-    const mm = phone ? 78 : touch ? small ? 120 : 160 : 170;
+    // HUD scale for smaller windows (CrazyGames' iframe is often 907×510 or 821×462): full size from ~1280×760 up, down to
+    // 0.8 (13 px text -> ~10.5 px, still readable at devicePixelRatio 1). Fewer leaderboard rows on short screens.
+    const hs = phone ? 1 : clamp(Math.min(W / 1280, H / 760), 0.8, 1);
+    const rows = H < 600 ? 5 : H < 800 ? 6 : 8;
+    const mm = phone ? 78 : Math.round((touch ? small ? 120 : 160 : 170) * hs);
     if (this.promo) { this.drawBanner(ctx); return; }   // ?promo: filming trailers, only the sea, the fish and the big texts
     if (phone) {
       // phones: small HUD in the corners so the sea and the fish get the screen
       ctx.save(); ctx.translate(W - 8, 8); ctx.scale(0.8, 0.8);
       this.drawLeaderboard(ctx, -160, 0, 160, 3);
       ctx.restore();
-    } else this.drawLeaderboard(ctx, W - (small ? 170 : 216) - 12, 12, small ? 170 : 216, small || (touch && H < 520) ? 5 : 8);   // short touch screens: keep clear of FIRE
+    } else {   // top-right corner, scaled from that corner
+      const lw = small ? 170 : 216;
+      ctx.save(); ctx.translate(W - 12, 12); ctx.scale(hs, hs);
+      this.drawLeaderboard(ctx, -lw, 0, lw, small ? Math.min(5, rows) : rows);
+      ctx.restore();
+    }
     if (touch) this.drawMinimap(ctx, phone ? 8 : 12, phone ? 8 : 12, mm);
-    else this.drawMinimap(ctx, W - 182, H - 182, mm);
+    else this.drawMinimap(ctx, W - mm - 12, H - mm - 12, mm);
     // boost panel: right above the minimap (below it on touch, where the minimap sits top-left)
-    if (showStam) this.drawStamina(ctx, p, touch ? 12 : W - 182, touch ? 12 + mm + 6 : H - 182 - 36, mm);
-    if (this.state === 'playing' && p && p.alive) this.drawBottomBar(ctx, p, touch);
+    if (showStam) this.drawStamina(ctx, p, touch ? 12 : W - mm - 12, touch ? 12 + mm + 6 : H - mm - 12 - 36, mm);
+    if (this.state === 'playing' && p && p.alive) {
+      if (!touch && hs < 1) {   // desktop: the bottom bar shrinks toward the bottom centre
+        ctx.save(); ctx.translate(W / 2, H); ctx.scale(hs, hs); ctx.translate(-W / 2, -H);
+        this.drawBottomBar(ctx, p, touch);
+        ctx.restore();
+      } else this.drawBottomBar(ctx, p, touch);
+    }
     if (this.perf.showFps) {   // 27 pieces of measured text: repainted 4x a second, not every frame
       const now = performance.now();
       if (!(now - this._pfT < 250)) { this._pfT = now; this._pfK = (this._pfK || 0) + 1; }

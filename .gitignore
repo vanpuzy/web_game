@@ -1,6 +1,9 @@
 # dependencies
 node_modules/
 
+# builds (npm run build:crazygames)
+dist/
+
 # runtime data / secrets
 data/
 .env

@@ -5,6 +5,7 @@ import {
   seasonReward, sanitizeName,
 } from './shared.js';
 import { nameColor } from './cosmetics.js';
+import { onCG } from './crazygames.js';
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const fmt = n => Math.round(n).toLocaleString('en-US');
@@ -92,6 +93,9 @@ export class Store {
   }
 
   starsTab(p) {
+    // CrazyGames: payments outside CrazyGames' own (Xsolla, invite-only) aren't allowed, so no star packs there
+    if (onCG) return `<p class="stnote">Stars ★ buy everything in the game: fish, styles, VIP and the season pass.</p>
+      <p class="stnote">Earn ★ every game you play, with the 🎁 daily reward, and by watching an ad on the score screen to double a game's ★.</p>`;
     const packs = STAR_PACKS.filter(k => !(k.once && p.starter));
     // inside the iOS / Android app, money purchases must go through App Store / Google Play billing (not wired yet)
     const inApp = !!window.SPEARFISH_SERVER, off = !p.pay || inApp;

@@ -5,6 +5,9 @@
   "scripts": {
     "start": "node --env-file-if-exists=.env server/index.js",
     "dev": "node --env-file-if-exists=.env --watch server/index.js",
+    "build:crazygames": "node --env-file-if-exists=.env tools/build-crazygames.mjs",
+    "build:crazygames:local": "node tools/build-crazygames.mjs --server=http://localhost:3000",
+    "preview:crazygames": "node tools/preview-crazygames.mjs",
     "deploy": "git push origin main && ssh root@spearsea.duckdns.org /root/web_game/tools/deploy.sh"
   },
   "repository": {

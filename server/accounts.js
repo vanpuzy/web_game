@@ -3,7 +3,8 @@
 // The client can never grant itself anything.
 //
 // A browser gets a secret token on its first visit (localStorage) and sends it back on every connect.
-// Logging in with Facebook / TikTok links that identity to the account, so it can be recovered on any device.
+// Logging in with Facebook / TikTok (or a CrazyGames account, in the CrazyGames build) links that identity to the account,
+// so it can be recovered on any device.
 // Guest accounts are only written to the database once they earn or own something.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -13,6 +14,7 @@ import { DatabaseSync } from 'node:sqlite';
 import {
   STYLES, SPECIES_PRICE, FREE_SPECIES, COS, COS_SLOTS, FREE_COSMETICS, PREMIUM_PRICE, VIP_DAYS, STAR_PACKS,
   monthIndex, vipItemFor, seasonNumber, seasonEnds, seasonReward, SEASON_TIERS, SEASON_XP_PER_TIER, DAILY_REWARDS, dayIndex, DAY_TZ_H,
+  playBonus, PLAY_BONUS_MIN_SECS,
 } from '../public/shared.js';
 
 const DATA_DIR = process.env.DATA_DIR || path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'data');
@@ -32,6 +34,8 @@ db.exec(`
 // columns added after the first release
 const cols = new Set(db.prepare('PRAGMA table_info(accounts)').all().map(c => c.name));
 if (!cols.has('extra')) db.exec('ALTER TABLE accounts ADD COLUMN extra TEXT');   // JSON: cosmetics, loadout, VIP, season pass...
+if (!cols.has('cg_id')) db.exec('ALTER TABLE accounts ADD COLUMN cg_id TEXT');    // CrazyGames user id (server/crazygames.js)
+db.exec('CREATE UNIQUE INDEX IF NOT EXISTS accounts_cg ON accounts (cg_id)');
 db.exec(`CREATE TABLE IF NOT EXISTS orders (
   id TEXT PRIMARY KEY, account_id TEXT NOT NULL, pack TEXT NOT NULL, usd_cents INTEGER NOT NULL, stars INTEGER NOT NULL,
   status TEXT NOT NULL, provider TEXT NOT NULL, ref TEXT, created INTEGER NOT NULL, paid INTEGER)`);
@@ -42,10 +46,11 @@ const q = {
   byId: db.prepare('SELECT * FROM accounts WHERE id = ?'),
   byFb: db.prepare('SELECT * FROM accounts WHERE fb_id = ?'),
   byTt: db.prepare('SELECT * FROM accounts WHERE tt_id = ?'),
-  upsert: db.prepare(`INSERT INTO accounts (id, token, stars, earned, owned, name, fb_id, tt_id, created, seen, extra)
-    VALUES (:id, :token, :stars, :earned, :owned, :name, :fb, :tt, :created, :seen, :extra)
+  byCg: db.prepare('SELECT * FROM accounts WHERE cg_id = ?'),
+  upsert: db.prepare(`INSERT INTO accounts (id, token, stars, earned, owned, name, fb_id, tt_id, cg_id, created, seen, extra)
+    VALUES (:id, :token, :stars, :earned, :owned, :name, :fb, :tt, :cg, :created, :seen, :extra)
     ON CONFLICT(id) DO UPDATE SET token = :token, stars = :stars, earned = :earned, owned = :owned, name = :name,
-      fb_id = :fb, tt_id = :tt, seen = :seen, extra = :extra`),
+      fb_id = :fb, tt_id = :tt, cg_id = :cg, seen = :seen, extra = :extra`),
   addOrder: db.prepare('INSERT INTO orders (id, account_id, pack, usd_cents, stars, status, provider, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'),
   order: db.prepare('SELECT * FROM orders WHERE id = ?'),
   payOrder: db.prepare("UPDATE orders SET status = 'paid', paid = ?, ref = ? WHERE id = ? AND status = 'pending'"),
@@ -71,7 +76,7 @@ function fromRow(r) {
   if (!r) return null;
   const cached = cache.get(r.token); if (cached) return cached;
   const a = { id: r.id, token: r.token, stars: r.stars, earned: r.earned, owned: new Set(JSON.parse(r.owned)), name: r.name || '',
-    fb: r.fb_id || null, tt: r.tt_id || null, created: r.created, seen: r.seen, saved: true };
+    fb: r.fb_id || null, tt: r.tt_id || null, cg: r.cg_id || null, created: r.created, seen: r.seen, saved: true };
   readExtra(a, r.extra);
   cache.set(a.token, a);
   return a;
@@ -84,14 +89,15 @@ function readExtra(a, json) {
   a.noAds = !!x.noAds; a.vipUntil = x.vipUntil || 0; a.vipClaimed = x.vipClaimed || 0; a.starter = !!x.starter;
   a.season = x.season && x.season.m ? x.season : null;
   a.daily = x.daily && Number.isInteger(x.daily.d) ? x.daily : { d: -1, n: 0 };   // last check-in day + streak length
+  a.plays = x.plays && Number.isInteger(x.plays.d) ? x.plays : null;               // games counted today, for playBonus
 }
 const writeExtra = a => JSON.stringify({ cos: [...a.cos].filter(id => !FREE_COSMETICS.includes(id)), load: a.load, noAds: a.noAds,
-  vipUntil: a.vipUntil, vipClaimed: a.vipClaimed, starter: a.starter, season: a.season, daily: a.daily });
-function worthSaving(a) { return a.saved || a.stars > 0 || a.earned > 0 || a.owned.size > FREE_SPECIES.length || a.fb || a.tt || a.cos.size > FREE_COSMETICS.length; }
+  vipUntil: a.vipUntil, vipClaimed: a.vipClaimed, starter: a.starter, season: a.season, daily: a.daily, plays: a.plays });
+function worthSaving(a) { return a.saved || a.stars > 0 || a.earned > 0 || a.owned.size > FREE_SPECIES.length || a.fb || a.tt || a.cg || a.cos.size > FREE_COSMETICS.length; }
 function save(a) {
   if (!worthSaving(a)) return;
   q.upsert.run({ id: a.id, token: a.token, stars: a.stars, earned: a.earned, owned: JSON.stringify([...a.owned]), name: a.name || null,
-    fb: a.fb, tt: a.tt, created: a.created, seen: a.seen, extra: writeExtra(a) });
+    fb: a.fb, tt: a.tt, cg: a.cg || null, created: a.created, seen: a.seen, extra: writeExtra(a) });
   a.saved = true;
 }
 export function flush() { /* every change is written right away; kept for callers */ }
@@ -102,7 +108,7 @@ export function flush() { /* every change is written right away; kept for caller
   if (!fs.existsSync(old) || q.count.get().n > 0) return;
   try {
     const list = JSON.parse(fs.readFileSync(old, 'utf8'));
-    for (const a of list) { const b = { ...a, owned: new Set(a.owned), name: '', fb: null, tt: null, saved: true }; readExtra(b, null); save(b); }
+    for (const a of list) { const b = { ...a, owned: new Set(a.owned), name: '', fb: null, tt: null, cg: null, saved: true }; readExtra(b, null); save(b); }
     fs.renameSync(old, old + '.imported');
     console.log(`accounts: imported ${list.length} from accounts.json`);
   } catch (e) { console.error('accounts: import failed', e.message); }
@@ -115,7 +121,7 @@ export function getOrCreate(token) {
     const a = cache.get(token) || fromRow(q.byToken.get(token));
     if (a) { a.seen = Date.now(); return a; }
   }
-  const a = { id: newId(), token: newToken(), stars: 0, earned: 0, owned: new Set(FREE_SPECIES), name: '', fb: null, tt: null,
+  const a = { id: newId(), token: newToken(), stars: 0, earned: 0, owned: new Set(FREE_SPECIES), name: '', fb: null, tt: null, cg: null,
     created: Date.now(), seen: Date.now(), saved: false };
   readExtra(a, null);
   while (q.byId.get(a.id)) a.id = newId();
@@ -142,7 +148,7 @@ export function profile(a) {
   const best = a.saved ? q.best.get(a.id) : null, st = a.saved ? q.stats.get(a.id) : { games: 0, kills: 0 };
   return {
     t: 'profile', id: a.id, token: a.token, stars: a.stars, owned: [...a.owned], name: a.name,
-    links: { facebook: !!a.fb, tiktok: !!a.tt },
+    links: { facebook: !!a.fb, tiktok: !!a.tt, crazygames: !!a.cg },
     best: best ? { rid: best.rid, peak: best.peak, kills: best.kills, secs: best.secs, at: best.at } : null,
     games: st.games, kills: st.kills,
     runs: a.saved ? q.recent.all(a.id).map(r => ({ rid: r.rid, at: r.at, style: r.style, peak: r.peak, kills: r.kills, secs: r.secs, stars: r.stars, how: r.how, by: r.by_name })) : [],
@@ -197,8 +203,9 @@ export function setName(a, name) { if (a && name && name !== a.name) { a.name = 
 // Social login: link provider identity `ext` to the guest account `a`, or, if that identity already has an
 // account, merge the guest's progress into it and return that one (the browser then switches to its token).
 export function linkIdentity(a, provider, ext, displayName) {
-  const col = provider === 'facebook' ? 'fb' : 'tt';
-  const owner = [...cache.values()].find(x => x[col] === ext) || fromRow((provider === 'facebook' ? q.byFb : q.byTt).get(ext));
+  const col = provider === 'facebook' ? 'fb' : provider === 'crazygames' ? 'cg' : 'tt';
+  const byExt = provider === 'facebook' ? q.byFb : provider === 'crazygames' ? q.byCg : q.byTt;
+  const owner = [...cache.values()].find(x => x[col] === ext) || fromRow(byExt.get(ext));
   if (owner && owner !== a) {
     if (a) {
       owner.stars += a.stars; owner.earned += a.earned;
@@ -207,6 +214,7 @@ export function linkIdentity(a, provider, ext, displayName) {
       owner.noAds = owner.noAds || a.noAds; owner.starter = owner.starter || a.starter;
       owner.vipUntil = Math.max(owner.vipUntil, a.vipUntil);
       if (a.daily && a.daily.d > owner.daily.d) owner.daily = a.daily;
+      if (a.plays && (!owner.plays || a.plays.d > owner.plays.d || (a.plays.d === owner.plays.d && a.plays.n > owner.plays.n))) owner.plays = a.plays;
       if (a.season && (!owner.season || owner.season.m < a.season.m)) owner.season = a.season;
       else if (a.season && owner.season.m === a.season.m) { owner.season.xp += a.season.xp; owner.season.prem = owner.season.prem || a.season.prem; }
       if (a.saved) { q.moveRuns.run(owner.id, a.id); q.del.run(a.id); }
@@ -258,13 +266,20 @@ function seasonState(a) {
   const s = season(a), tier = Math.min(SEASON_TIERS, Math.floor(s.xp / SEASON_XP_PER_TIER));
   return { m: s.m, n: seasonNumber(s.m), ends: seasonEnds(s.m), xp: s.xp, tier, prem: s.prem, cf: s.cf, cp: s.cp };
 }
-// ★ for one finished life: VIP adds 50%; season XP counts the ★ before the bonus
-export function rewardRun(a, base, vipBonus) {
-  if (!a || !(base > 0)) return { stars: 0, bonus: 0 };
+// ★ for one finished life: VIP adds 50%; season XP counts the ★ before the bonuses.
+// play: the games-today bonus (playBonus), for a life of PLAY_BONUS_MIN_SECS s or more; game: that life's number today
+export function rewardRun(a, base, vipBonus, secs = 0) {
+  if (!a || !(base > 0)) return { stars: 0, bonus: 0, play: 0, game: 0 };
   const bonus = vipActive(a) ? Math.floor(base * vipBonus) : 0;
+  let play = 0, game = 0;
+  if (secs >= PLAY_BONUS_MIN_SECS) {
+    const today = dayIndex();
+    if (!a.plays || a.plays.d !== today) a.plays = { d: today, n: 0 };
+    game = ++a.plays.n; play = playBonus(game);
+  }
   season(a).xp += base;
-  a.stars += base + bonus; a.earned += base + bonus; save(a);
-  return { stars: base + bonus, bonus };
+  a.stars += base + bonus + play; a.earned += base + bonus + play; save(a);
+  return { stars: base + bonus + play, bonus, play, game };
 }
 // buy with ★: 'cos:<id>' | 'noAds' | 'vip' | 'pass'. Returns an error code or null.
 export function storeBuy(a, item) {

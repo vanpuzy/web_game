@@ -216,6 +216,12 @@ export const FREE_SPECIES = SPECIES_PRICE.map((p, i) => p === 0 ? i : -1).filter
 // stars for one life: 1 per 5 peak scales + 3 per kill + 1 per 30 s survived, at most 500
 // (a decent 10-minute run with peak 200 and 5 kills: 40 + 15 + 20 = 75 ★)
 // + bounty: stars for taking down the #1 fish (bountyStars)
+// games-today bonus: the more games a player plays in a day, the more each one gives. Game n of the day (n >= 2) adds
+// (n - 1) x PLAY_BONUS_STEP ★, at most PLAY_BONUS_MAX (game 2: +1, game 3: +2 … game 11 and later: +10). A game counts
+// only if the fish lived PLAY_BONUS_MIN_SECS s (no farming by dying on purpose). The count restarts each day (dayIndex).
+// kept small on purpose: a long day (20 games) adds ~145 ★, a fraction of a 500 ★ fish, so ★ keep their value
+export const PLAY_BONUS_STEP = 1, PLAY_BONUS_MAX = 10, PLAY_BONUS_MIN_SECS = 30;
+export const playBonus = n => n >= 2 ? Math.min(PLAY_BONUS_MAX, (n - 1) * PLAY_BONUS_STEP) : 0;
 export const starsForRun = ({ peak = 0, kills = 0, secs = 0, bounty = 0 }) =>
   Math.max(0, Math.min(500, Math.floor(peak / 5) + kills * 3 + Math.floor(secs / 30) + Math.max(0, Math.min(300, +bounty || 0))));
 
@@ -2017,5 +2023,31 @@ export const dqAng8 = v => v / 255 * TAU;
 export const qHue = h => Math.round((((h % 360) + 360) % 360) / 360 * 255);
 export const dqHue = v => v / 255 * 360;
 export const qPos = v => Math.max(0, Math.min(65535, Math.round(v * NET.POSQ)));
-export const sanitizeName = s => String(s || '').replace(/[\u0000-\u001f\u007f<>]/g, '').trim().slice(0, 16) || 'Spearfish';
+// Player names are shown to everyone, so they get a profanity filter (CrazyGames requires moderation of player text; the
+// game is for 13+). A name with a listed word becomes the default name. Not exhaustive: a basic list, English + Vietnamese.
+//   NAME_BAD_ANY: matched anywhere, after lower-casing, leet digits -> letters and dropping everything but letters
+//   NAME_BAD_WORD: short words that hide inside innocent ones (grape, Essex, peacock): matched only as a whole word
+//   NAME_BAD_VI: Vietnamese, whole words on the text with its accents (without them, or as parts of words, they collide
+//     with ordinary words: lồng, đĩa, đụng); NAME_BAD_VI_ANY: phrases matched anywhere
+const NAME_BAD_ANY = ['fuck', 'fuk', 'shit', 'bitch', 'cunt', 'nigg', 'nigga', 'faggot', 'whore', 'slut', 'pussy', 'porn', 'hitler',
+  'nazi', 'asshole', 'penis', 'vagina', 'retard', 'rapist', 'molest', 'pedophil', 'dildo', 'blowjob', 'handjob', 'jizz', 'kkk',
+  'dcm', 'dmm', 'dkm', 'vcl', 'vkl', 'clgt', 'ditme', 'ditmen', 'dume', 'concac', 'occho'];
+const NAME_BAD_WORD = ['rape', 'sex', 'cock', 'dick', 'fag', 'cum', 'tits', 'pedo', 'anal', 'anus', 'ass', 'dit', 'cl', 'dm', 'vl', 'cc'];
+const NAME_BAD_VI = ['địt', 'đụ', 'lồn', 'cặc', 'buồi', 'đéo', 'đĩ', 'đmm', 'đcm'];
+const NAME_BAD_VI_ANY = ['óc chó', 'đ.m', 'địt', 'cặc', 'buồi'];
+const LEET = { 0: 'o', 1: 'i', 3: 'e', 4: 'a', 5: 's', 7: 't', 8: 'b', '@': 'a', $: 's', '!': 'i' };
+export function badName(s) {
+  const low = String(s || '').toLowerCase().normalize('NFC');
+  if (NAME_BAD_VI_ANY.some(w => low.includes(w))) return true;
+  if (low.split(/[^\p{L}]+/u).some(w => NAME_BAD_VI.includes(w))) return true;
+  const plain = low.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/[013457 8@$!]/g, ch => LEET[ch] || ch);
+  const words = plain.split(/[^a-z]+/).filter(Boolean);
+  if (words.some(w => NAME_BAD_WORD.includes(w))) return true;
+  const joined = words.join('');
+  return NAME_BAD_ANY.some(w => joined.includes(w));
+}
+export const sanitizeName = s => {
+  const n = String(s || '').replace(/[\u0000-\u001f\u007f<>]/g, '').trim().slice(0, 16);
+  return n && !badName(n) ? n : 'Spearfish';
+};
 

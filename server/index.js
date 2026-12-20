@@ -5,7 +5,7 @@
 // Env: PORT (default 3000), MAX_PLAYERS_PER_ROOM (default 150), MAX_ROOMS (default: CPU cores), LOG_EVERY (seconds, default 30),
 //      DATA_DIR (game.db, default ./data), ADMIN_TOKEN (enables POST /admin/grant; unset = disabled),
 //      PUBLIC_URL + FACEBOOK_APP_ID/SECRET and/or TIKTOK_CLIENT_KEY/SECRET (social login, see server/social.js),
-//      ADSENSE_CLIENT / ADS_TEST (web ads, see public/ads.js)
+//      ADSENSE_CLIENT / ADS_TEST (web ads, see public/ads.js), CRAZYGAMES_GAME_ID (CrazyGames accounts, see server/crazygames.js)
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -21,6 +21,7 @@ import * as metrics from './metrics.js';
 import * as social from './social.js';
 import * as payments from './payments.js';
 import * as geo from './geo.js';
+import * as crazy from './crazygames.js';
 
 const PORT = +process.env.PORT || 3000;
 const DEV_STARS = +process.env.DEV_STARS || 0;      // testing only: every account gets topped up to this many ★
@@ -178,11 +179,11 @@ function openRoom() {
     else if (m.t === 'award') {
       let a = lastAcct.get(m.cid); if (!a) return;
       while (a.merged) a = a.merged;
-      const { stars: n, bonus } = accounts.rewardRun(a, starsForRun(m), VIP_STAR_BONUS);
+      const { stars: n, bonus, play, game } = accounts.rewardRun(a, starsForRun(m), VIP_STAR_BONUS, m.secs);
       const rid = accounts.recordRun(a, { ...m, stars: n });
       metrics.run(lastDid.get(m.cid), a.id, m.secs);
-      a.adRun = n > 0 ? { at: Date.now(), stars: n } : null;      // the life a rewarded ad may double (memory only)
-      pushProfile(a, { gained: n, vipBonus: bonus, rid });
+      a.adRun = n > 0 ? { at: Date.now(), stars: n - play } : null;   // the life a rewarded ad may double (memory only; not the games-today bonus)
+      pushProfile(a, { gained: n, vipBonus: bonus, playBonus: play, gameNo: game, rid });
     }
   });
   r.worker.on('error', err => {
@@ -268,6 +269,7 @@ wss.on('connection', (ws, req) => {
     if (m.t === 'hello') {
       if (c.acct) return;
       c.acct = accounts.getOrCreate(m.token); lastAcct.set(c.id, c.acct);
+      c.pf = m.pf === 'crazygames' ? 'crazygames' : 'web';   // which build: CrazyGames has its own ads, and no outside payments
       c.did = metrics.cleanDid(m.did, c.acct.id); c.t0 = Date.now(); lastDid.set(c.id, c.did);
       metrics.session(c.did, c.acct.saved ? c.acct.id : null);
       // testing only: DEV_STARS=100000 tops every account up to that many ★ when it connects
@@ -276,7 +278,24 @@ wss.on('connection', (ws, req) => {
       return;
     }
     while (c.acct && c.acct.merged) { c.acct = c.acct.merged; lastAcct.set(c.id, c.acct); }   // logged in from another tab
+    // CrazyGames build: a CrazyGames user token -> link that CrazyGames account to this player (or switch to its account)
+    if (m.t === 'cgAuth') {
+      if (c.cgBusy || !c.acct || c.pf !== 'crazygames') return;
+      c.cgBusy = true;
+      crazy.verify(m.jwt).then(who => {
+        if (!who) { if (ws.readyState === 1) ws.send(JSON.stringify({ t: 'cgAuthRes', ok: false })); return; }
+        let guest = c.acct;
+        while (guest.merged) guest = guest.merged;
+        if (guest.cg && guest.cg !== who.id) guest = accounts.getOrCreate(null);   // this device's account belongs to another CrazyGames user
+        const a = accounts.linkIdentity(guest, 'crazygames', who.id, sanitizeName(who.name).slice(0, 16));
+        if (a !== guest) console.log(`login: crazygames -> account ${a.id} (merged guest ${guest.id})`);
+        c.acct = a; lastAcct.set(c.id, a);
+        pushProfile(a);
+      }).catch(e => console.error('cgAuth', e.message)).finally(() => { c.cgBusy = false; });
+      return;
+    }
     if (m.t === 'login') {
+      if (c.pf === 'crazygames') return;           // no outside logins in the CrazyGames build
       const url = social.loginUrl(String(m.provider), c.acct && c.acct.token, c.origin);
       ws.send(JSON.stringify({ t: 'loginUrl', provider: m.provider, url }));
       return;
@@ -309,13 +328,14 @@ wss.on('connection', (ws, req) => {
       // 10 minutes of it ending, at most AD_DOUBLES_PER_DAY a day, never more than that life earned (≤ 500 ★)
       const a = c.acct, r = a && a.adRun, day = Math.floor(Date.now() / 86400000);
       if (a && a.adDay !== day) { a.adDay = day; a.adN = 0; }
-      const err = !ADS ? 'off' : !r || Date.now() - r.at > AD_DOUBLE_MS ? 'none' : a.adN >= AD_DOUBLES_PER_DAY ? 'limit' : null;
+      const err = !ADS && c.pf !== 'crazygames' ? 'off' : !r || Date.now() - r.at > AD_DOUBLE_MS ? 'none' : a.adN >= AD_DOUBLES_PER_DAY ? 'limit' : null;
       let stars = 0;
       if (!err) { a.adRun = null; a.adN++; stars = accounts.addStars(a, r.stars); pushProfile(a); }
       ws.send(JSON.stringify({ t: 'adRes', ok: !err, err, stars }));
       return;
     }
     if (m.t === 'checkout') {    // real money -> ★
+      if (c.pf === 'crazygames') { ws.send(JSON.stringify({ t: 'checkoutRes', pack: m.pack, err: 'payments-off' })); return; }
       const acct = c.acct;
       payments.checkout(accounts, acct, m.pack, c.origin).then(r => { if (ws.readyState === 1) ws.send(JSON.stringify({ t: 'checkoutRes', pack: m.pack, ...r })); });
       return;

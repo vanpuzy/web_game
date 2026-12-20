@@ -49,6 +49,7 @@ Mở nhiều tab hoặc nhiều máy trong cùng mạng (`http://<ip-máy>:3000`
 
 - Mới vào chỉ có 5 loài miễn phí (Normal, Marlin, Swordfish, Tuna, Clownfish); 16 loài còn lại mở bằng sao: Common 500 ★, Rare 1.500 ★, Epic 4.000 ★, Legendary 10.000 ★ (Leviathan, Dragon, Arowana). Giá ở `SPECIES_PRICE` trong `public/shared.js`.
 - Mỗi lượt chơi (chết hoặc thoát) được `1 ★ / 5 vảy cao nhất + 3 ★ / mạng hạ + 1 ★ / 30 giây sống`, tối đa 500 ★ (`starsForRun`).
+- Thưởng theo số ván trong ngày (`playBonus`): ván thứ n trong ngày (n ≥ 2) cộng thêm (n − 1) × 1 ★, tối đa +10 ★/ván (cố ý nhỏ: 20 ván/ngày chỉ thêm ~145 ★); chỉ tính ván sống ≥ 30 giây, sang ngày mới đếm lại. Màn hình chết hiện từ ván thứ 2 ("🔥 game 3 today +2 · next game +3 ★"). Quảng cáo ×2 không nhân phần thưởng này.
 - Server quyết định mọi thứ: client chỉ giữ một token bí mật trong trình duyệt; chọn loài chưa mở thì server cho chơi cá Normal.
 - Tặng sao / loài cá (bán tay, hoặc sau này cổng thanh toán gọi vào), người chơi thấy ngay:
 
@@ -153,6 +154,25 @@ Thư mục `mobile/` đóng gói chính client web trong `public/` thành app đ
    - Chọn tài khoản Apple Developer, bấm Run để thử, hoặc **Product → Archive** để gửi lên App Store.
 
 Trong app, các gói mua ★ bằng tiền thật đang bị tắt: App Store và Google Play bắt buộc dùng hệ thống thanh toán trong app của họ, phần này chưa làm. Mua bằng ★ kiếm được khi chơi vẫn dùng bình thường.
+## Bản CrazyGames
+
+Cùng một mã nguồn, build riêng. Bản web (server phục vụ `public/`) không đổi gì; bản CrazyGames do `npm run build:crazygames` tạo ra:
+
+```
+CRAZYGAMES_SERVER=https://<server game> npm run build:crazygames   # bash; PowerShell: $env:CRAZYGAMES_SERVER="https://..."; npm run build:crazygames
+                                                                   # hoặc đặt CRAZYGAMES_SERVER / PUBLIC_URL trong .env
+```
+
+→ `dist/jabfish-crazygames.zip`, upload lên CrazyGames Developer Portal. File zip nạp SDK v3 và đặt `window.SPEARFISH_PLATFORM = 'crazygames'`; khi đó `public/crazygames.js` bật các thứ sau:
+
+- Quảng cáo dùng `SDK.ad.requestAd`: `midgame` khi bấm PLAY, `rewarded` để x2 ★ trên màn hình chết. Không tải AdSense, không bán "Remove ads".
+- Gửi `gameplayStart` / `gameplayStop` (khi vào trận / chết / về menu), `loadingStart` / `loadingStop`, tôn trọng cài đặt `muteAudio`.
+- Phòng: `updateRoom` + link mời CrazyGames (`?room=`), nút "join" từ giao diện CrazyGames, Instant Multiplayer (vào thẳng trận).
+- Tài khoản CrazyGames thay cho Facebook / TikTok. Server kiểm tra token (RS256, JWKS của CrazyGames, `gameId`) trong `server/crazygames.js`; cần `CRAZYGAMES_GAME_ID` trong `.env` của server.
+- Không nạp tiền bằng thẻ (Stripe) và không có link ra ngoài (chia sẻ dùng link mời CrazyGames).
+
+Test trên máy: `npm run build:crazygames:local` (dùng được trong PowerShell), rồi mở `dist/crazygames/` qua một web server tĩnh trên localhost. SDK chạy ở chế độ `local`, hiện chữ thay cho quảng cáo.
+
 ## Triển khai lên mạng
 
 Bất kỳ nơi nào chạy được Node.js lâu dài (VPS, Render, Railway, Fly.io…; **không** dùng được hosting tĩnh hay serverless vì cần WebSocket luôn mở):
